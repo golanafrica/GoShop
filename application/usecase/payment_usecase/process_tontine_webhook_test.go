@@ -8,7 +8,9 @@ import (
 
 	paymentusecase "Goshop/application/usecase/payment_usecase"
 	"Goshop/domain/entity"
+	"Goshop/infrastructure/payment"
 	mockrepo "Goshop/mocks/repository"
+	mockusecase "Goshop/mocks/usecase"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -471,4 +473,46 @@ func TestProcessTontineWebhookUsecase_VoucherCollision(t *testing.T) {
 
 	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
 	assert.NoError(t, err)
+}
+
+// ============================================================
+// TESTS : PR-8 WEBHOOK RECOVERY & IDEMPOTENCE
+// ============================================================
+
+func TestProcessWebhookUsecase_IdempotentAlreadyProcessed(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	paymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
+	registry := mockusecase.NewMockPaymentRegistry(ctrl)
+	db := mockrepo.NewMockDBExecutor(ctrl)
+	shopRepo := mockrepo.NewMockShopRepository(ctrl)
+	provider := mockusecase.NewMockProvider(ctrl)
+	txManager := mockrepo.NewMockTxManager(ctrl)
+
+	uc := paymentusecase.NewProcessWebhookUsecase(
+		paymentRepo, registry, txManager, db, shopRepo, nil, nil, nil, nil, nil,
+	)
+	ctx := context.Background()
+
+	event := &payment.WebhookEvent{
+		EventType:   "payment.success",
+		ExternalID:  "ext-duplicate-123",
+		ProviderRef: "prov-123",
+		Status:      entity.PaymentStatusSuccess,
+	}
+
+	registry.EXPECT().Get(entity.ProviderOrangeMoney).Return(provider, nil)
+	provider.EXPECT().ValidateWebhook(ctx, []byte("{}"), "sig").Return(event, nil)
+
+	// Simule le cas où le webhook a déjà été traité par une autre instance
+	// (rowsAffected = 0 déclenche ErrWebhookAlreadyProcessed dans recordWebhook)
+	db.EXPECT().ExecContext(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&mockResult{rowsAffected: 0}, nil)
+
+	err := uc.Execute(ctx, entity.ProviderOrangeMoney, []byte("{}"), "sig")
+
+	// Le usecase doit retourner l'erreur spécifique d'idempotence
+	assert.Error(t, err)
+	assert.True(t, errors.Is(err, paymentusecase.ErrWebhookAlreadyProcessed), "expected ErrWebhookAlreadyProcessed, got: %v", err)
 }

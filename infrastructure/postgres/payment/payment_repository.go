@@ -950,3 +950,59 @@ func (r *PaymentRepositoryPostgres) FindStuckPendingRefunds(
 
 	return refunds, rows.Err()
 }
+
+// FindStuckWebhooks retourne les webhooks non traités dont le claim est expiré
+// ou qui n’ont jamais été correctement claimés.
+// 🆕 PR-8 FIX
+func (r *PaymentRepositoryPostgres) FindStuckWebhooks(
+	ctx context.Context,
+	minAgeMinutes int,
+	limit int,
+) ([]*repository.StuckWebhook, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if minAgeMinutes <= 0 {
+		minAgeMinutes = 15 // 15 min par défaut pour éviter les faux positifs
+	}
+
+	// On utilise COALESCE(claimed_at, created_at) pour gérer les webhooks jamais claimés
+	query := `
+		SELECT provider, external_id, event_type, payload::text,
+		       COALESCE(processing_error, ''), claimed_at
+		FROM payment_webhooks
+		WHERE processed = false
+		  AND (
+		        claimed_at IS NULL
+		     OR claimed_at < NOW() - ($1 || ' minutes')::interval
+		  )
+		ORDER BY COALESCE(claimed_at, created_at) ASC
+		LIMIT $2
+	`
+
+	rows, err := r.queryContext(ctx, query, minAgeMinutes, limit)
+	if err != nil {
+		return nil, fmt.Errorf("find stuck webhooks: %w", err)
+	}
+	defer rows.Close()
+
+	var result []*repository.StuckWebhook
+	for rows.Next() {
+		var wh repository.StuckWebhook
+		var claimedAt sql.NullTime
+
+		if err := rows.Scan(
+			&wh.Provider, &wh.ExternalID, &wh.EventType,
+			&wh.Payload, &wh.ProcessingError, &claimedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan stuck webhook: %w", err)
+		}
+
+		if claimedAt.Valid {
+			wh.ClaimedAt = &claimedAt.Time
+		}
+		result = append(result, &wh)
+	}
+
+	return result, rows.Err()
+}

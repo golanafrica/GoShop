@@ -266,6 +266,21 @@ func (mr *MockPaymentRepositoryMockRecorder) FindStuckPendingRefunds(ctx, minAge
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindStuckPendingRefunds", reflect.TypeOf((*MockPaymentRepository)(nil).FindStuckPendingRefunds), ctx, minAgeMinutes, limit)
 }
 
+// FindStuckWebhooks mocks base method.
+func (m *MockPaymentRepository) FindStuckWebhooks(ctx context.Context, minAgeMinutes, limit int) ([]*repository.StuckWebhook, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FindStuckWebhooks", ctx, minAgeMinutes, limit)
+	ret0, _ := ret[0].([]*repository.StuckWebhook)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FindStuckWebhooks indicates an expected call of FindStuckWebhooks.
+func (mr *MockPaymentRepositoryMockRecorder) FindStuckWebhooks(ctx, minAgeMinutes, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindStuckWebhooks", reflect.TypeOf((*MockPaymentRepository)(nil).FindStuckWebhooks), ctx, minAgeMinutes, limit)
+}
+
 // ReverseRefundAmount mocks base method.
 func (m *MockPaymentRepository) ReverseRefundAmount(ctx context.Context, paymentID uuid.UUID, refundAmountCents int64, newStatus entity.PaymentStatus) (bool, error) {
 	m.ctrl.T.Helper()
