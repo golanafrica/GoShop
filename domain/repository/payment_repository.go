@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"time"
 
 	"Goshop/domain/entity"
 
@@ -17,6 +18,16 @@ import (
 
 // ErrPaymentNotFound signale une absence confirmée de paiement.
 var ErrPaymentNotFound = errors.New("payment not found")
+
+// StuckWebhook représente un webhook non finalisé nécessitant un rejeu
+type StuckWebhook struct {
+	Provider        entity.PaymentProvider
+	ExternalID      string
+	EventType       string
+	Payload         string
+	ProcessingError string
+	ClaimedAt       *time.Time
+}
 
 // PaymentRepository définit les opérations sur les paiements
 type PaymentRepository interface {
@@ -50,6 +61,9 @@ type PaymentRepository interface {
 	FindPaymentRefundByIdempotency(ctx context.Context, shopID uuid.UUID, key string) (*entity.PaymentRefund, error)
 	// 🆕 PR-7 FIX : Retrouver les remboursements coincés pour réconciliation manuelle ou automatique
 	FindStuckPendingRefunds(ctx context.Context, minAgeMinutes int, limit int) ([]*entity.PaymentRefund, error)
+
+	// 🆕 PR-8 FIX : Webhooks coincés (claim expiré ou jamais finalisés)
+	FindStuckWebhooks(ctx context.Context, minAgeMinutes int, limit int) ([]*StuckWebhook, error)
 }
 
 // PaymentFilters représente les filtres pour la recherche de paiements
