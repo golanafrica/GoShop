@@ -29,6 +29,7 @@ const (
 type WalletGraceExpiryScheduler struct {
 	db           *sql.DB
 	walletRepo   repository.MerchantWalletRepository
+	freezeRepo   repository.AccountFreezeRepository // 🆕 PR-9 FIX
 	notifService service.NotificationService
 	logger       zerolog.Logger
 }
@@ -36,12 +37,14 @@ type WalletGraceExpiryScheduler struct {
 func NewWalletGraceExpiryScheduler(
 	db *sql.DB,
 	walletRepo repository.MerchantWalletRepository,
+	freezeRepo repository.AccountFreezeRepository, // 🆕 PR-9 FIX
 	notifService service.NotificationService,
 	logger zerolog.Logger,
 ) *WalletGraceExpiryScheduler {
 	return &WalletGraceExpiryScheduler{
 		db:           db,
 		walletRepo:   walletRepo,
+		freezeRepo:   freezeRepo, // 🆕 PR-9 FIX
 		notifService: notifService,
 		logger:       logger.With().Str("scheduler", "wallet_grace_expiry").Logger(),
 	}
@@ -246,15 +249,33 @@ func (s *WalletGraceExpiryScheduler) executeJobRun(ctx context.Context, runID st
 	log.Info().Int("processed", processed).Int("skipped", skipped).Msg("✅ Job completed")
 }
 
+// 🆕 PR-9 FIX : Exécute réellement la suspension si la politique l'exige
 func (s *WalletGraceExpiryScheduler) processExpiredWallet(ctx context.Context, runID string, wallet *entity.MerchantWallet, policy string) error {
 	log := s.logger.With().Str("shop_id", wallet.ShopID).Logger()
 
-	if policy == "alert_only" {
-		if err := s.notifyAdmin(ctx, wallet); err != nil {
-			return fmt.Errorf("failed to notify admin, aborting action recording to allow retry: %w", err)
+	// 1. Exécuter la suspension automatique si configuré
+	if (policy == "auto_suspend" || policy == "auto_freeze") && s.freezeRepo != nil {
+		freeze, err := s.freezeRepo.FindActiveByShopID(ctx, wallet.ShopID)
+		if err != nil {
+			return fmt.Errorf("failed to find active freeze: %w", err)
+		}
+		if freeze != nil && freeze.ShouldSuspend() {
+			if err := freeze.ResolveSuspended("system_auto_suspend"); err != nil {
+				return fmt.Errorf("failed to resolve freeze as suspended: %w", err)
+			}
+			if err := s.freezeRepo.Update(ctx, freeze); err != nil {
+				return fmt.Errorf("failed to update freeze record: %w", err)
+			}
+			log.Info().Msg("🚨 Account freeze marked as permanently suspended")
 		}
 	}
 
+	// 2. Notification (toujours envoyée pour traçabilité)
+	if err := s.notifyAdmin(ctx, wallet); err != nil {
+		return fmt.Errorf("failed to notify admin, aborting action recording to allow retry: %w", err)
+	}
+
+	// 3. Enregistrement idempotent de l'action
 	if err := s.insertJobAction(ctx, runID, wallet.ShopID, wallet.FrozenUntil, "grace_expired_detected", policy); err != nil {
 		return fmt.Errorf("failed to insert job action: %w", err)
 	}
@@ -285,7 +306,7 @@ func (s *WalletGraceExpiryScheduler) notifyAdmin(ctx context.Context, wallet *en
 	)
 
 	req := &service.NotificationRequest{
-		Type:   service.NotificationType("wallet_grace_expired"),
+		Type:   "wallet_grace_expired",
 		ShopID: wallet.ShopID,
 		Data: map[string]interface{}{
 			"shop_id":      wallet.ShopID,
