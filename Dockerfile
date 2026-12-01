@@ -1,7 +1,6 @@
 # ==================================================================
 # STAGE 1 : BUILD
 # ==================================================================
-# Utilisation de Go 1.26.9 pour correspondre exactement au go.mod
 FROM golang:1.26.11-alpine AS builder
 
 RUN apk add --no-cache git ca-certificates tzdata
@@ -19,7 +18,6 @@ RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o ./bin/api ./cmd/a
 # ==================================================================
 # STAGE 2 : RUNTIME
 # ==================================================================
-# Alpine 3.20 : version stable, sécurisée et existante
 FROM alpine:3.21
 
 RUN apk --no-cache add ca-certificates tzdata
@@ -38,5 +36,9 @@ RUN mkdir -p /app/uploads && chown -R goshop:goshop /app/uploads
 USER goshop
 
 EXPOSE 8080
+
+# HEALTHCHECK aligné avec docker-compose.yml (/health/live)
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health/live || exit 1
 
 CMD ["./api"]
