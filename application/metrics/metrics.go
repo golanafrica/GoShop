@@ -1126,3 +1126,35 @@ var (
 		Help: "Total number of clawback operations executed",
 	})
 )
+
+// ================================
+// 🆕 MÉTRIQUES D'INVARIANT COMPTABLE & SCHEDULERS (PR-11)
+// ================================
+// Note : Ces métriques seront alimentées (.Set() / .Inc()) par les jobs
+// de réconciliation et les schedulers dans une PR suivante ou via des hooks existants.
+
+var (
+	// LedgerDiscrepancyShopsCount : Nombre de shops avec un écart (évite l'explosion de cardinalité)
+	LedgerDiscrepancyShopsCount = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "goshop_ledger_discrepancy_shops_count",
+		Help: "Number of shops with a discrepancy between wallet balance and ledger sum",
+	})
+
+	// MaxLedgerDiscrepancyCents : Écart maximal détecté en centimes
+	MaxLedgerDiscrepancyCents = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "goshop_max_ledger_discrepancy_cents",
+		Help: "Maximum discrepancy in cents detected across all shops",
+	})
+
+	// StuckWebhooksCount : Nombre de webhooks coincés
+	StuckWebhooksCount = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "goshop_stuck_webhooks_count",
+		Help: "Current number of webhooks stuck in processing or reconciliation_required state",
+	})
+
+	// SchedulerJobRunTotal : Suivi des exécutions de jobs planifiés
+	SchedulerJobRunTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "goshop_scheduler_job_run_total",
+		Help: "Total number of scheduler job runs by job name and status",
+	}, []string{"job_name", "status"})
+)
