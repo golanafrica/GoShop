@@ -217,6 +217,15 @@ Tables finance clés :
 
 ---
 
+---
+
+## 🚨 Production & Urgence
+
+Pour les déploiements, les vérifications de sécurité et les procédures d'intervention en cas d'incident, consultez impérativement le :
+👉 **[Production Runbook & Checklist](./PRODUCTION_CHECKLIST.md)**
+
+---
+
 ## 📚 Documentation
 
 | Doc | Lien |
