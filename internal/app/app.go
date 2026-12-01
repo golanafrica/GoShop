@@ -978,6 +978,7 @@ func (a *App) setupRouter() {
 	walletGraceExpirySched := appscheduler.NewWalletGraceExpiryScheduler(
 		a.DB,
 		walletRepo,
+		freezeRepo,
 		notifService,
 		a.Logger.Logger,
 	)
