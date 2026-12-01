@@ -250,5 +250,11 @@ func RegisterMetrics() {
 		prometheus.MustRegister(WebhookProcessingErrorsTotal)
 		prometheus.MustRegister(DebtSweepExecutedTotal)
 		prometheus.MustRegister(ClawbackExecutedTotal)
+
+		// ========== Invariant Comptable & Schedulers (PR-11) ==========
+		prometheus.MustRegister(LedgerDiscrepancyShopsCount)
+		prometheus.MustRegister(MaxLedgerDiscrepancyCents)
+		prometheus.MustRegister(StuckWebhooksCount)
+		prometheus.MustRegister(SchedulerJobRunTotal)
 	})
 }
