@@ -562,3 +562,64 @@ func TestRefundPaymentUsecase_ConcurrentReservationRejected(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "exceeds remaining refundable amount")
 }
+
+// ============================================================
+// TESTS : PR-2 FIX - Récupération après violation d'unicité
+// ============================================================
+
+func TestRefundPaymentUsecase_IdempotencyUniqueViolation_Recovery(t *testing.T) {
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t) // _ au lieu de mockTx
+	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	ctx := createTestContextForPayment()
+	shop, _ := tenant.FromContext(ctx)
+
+	successPayment := createSuccessfulPayment(shop.ID, 50000)
+	idemKey := "test-idempotency-key-" + uuid.New().String()
+
+	// 1. Lecture initiale du paiement
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(successPayment, nil)
+
+	// 2. La première lecture d'idempotence (dans la tx) ne trouve rien
+	mockPaymentRepo.EXPECT().
+		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, idemKey).
+		Return(nil, nil)
+
+	// 3. La création échoue avec une violation d'unicité (simule l'erreur 23505)
+	mockPaymentRepo.EXPECT().
+		CreatePaymentRefund(gomock.Any(), gomock.Any()).
+		Return(errors.New(`duplicate key value violates unique constraint "uq_payment_refund_idempotency" (23505)`))
+
+	// 4. 🆕 PR-2 FIX : La relecture DOIT se faire via le repo de BASE (sans WithTX)
+	// car la transaction est "aborted" côté PostgreSQL.
+	existingRefund := &entity.PaymentRefund{
+		PaymentID:      successPayment.ID,
+		AmountCents:    50000,
+		Status:         entity.PaymentRefundCompleted,
+		IdempotencyKey: idemKey,
+	}
+	mockPaymentRepo.EXPECT().
+		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, idemKey).
+		Return(existingRefund, nil)
+
+	// 5. On relit le paiement pour retourner la réponse idempotente
+	mockPaymentRepo.EXPECT().
+		FindByID(gomock.Any(), successPayment.ID).
+		Return(successPayment, nil)
+
+	// Note : Le Rollback est déjà mocké avec .AnyTimes() dans setupRefundTest
+
+	req := &paymentdto.RefundPaymentRequest{
+		PaymentID:      successPayment.ID.String(),
+		AmountCents:    50000,
+		Reason:         "Customer request",
+		IdempotencyKey: idemKey,
+	}
+
+	response, err := uc.Execute(ctx, req)
+
+	// Assertions
+	assert.NoError(t, err)
+	assert.NotNil(t, response)
+	// Le statut retourné doit être celui du paiement original, prouvant que la récupération a fonctionné
+	assert.Equal(t, entity.PaymentStatusSuccess, response.Status)
+}
