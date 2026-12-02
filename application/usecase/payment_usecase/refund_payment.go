@@ -151,9 +151,13 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 	}
 
 	if err := txPaymentRepo.CreatePaymentRefund(ctx, refundRow); err != nil {
-		// 🆕 PR-7 FIX : Gérer la race condition sur la contrainte unique d'idempotence
+		// 🆕 PR-2 FIX : Gérer la race condition sur la contrainte unique d'idempotence.
+		// En cas de violation (23505), la transaction PostgreSQL est "aborted".
+		// Toute requête sur cette transaction échouera. Il faut donc relire via le repo de base.
 		if strings.Contains(strings.ToLower(err.Error()), "unique") || strings.Contains(strings.ToLower(err.Error()), "23505") {
-			existing, checkErr := txPaymentRepo.FindPaymentRefundByIdempotency(ctx, shop.ID, idemKey)
+
+			// Lecture HORS de la transaction avortée (uc.paymentRepo au lieu de txPaymentRepo)
+			existing, checkErr := uc.paymentRepo.FindPaymentRefundByIdempotency(ctx, shop.ID, idemKey)
 			if checkErr != nil {
 				return nil, fmt.Errorf("failed to re-check idempotency after unique violation: %w", checkErr)
 			}
