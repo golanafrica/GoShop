@@ -147,11 +147,11 @@ func (s *CompensationPendingScheduler) tooRecent(w *entity.Withdrawal) bool {
 	return time.Since(*w.LastCompensationAt) < time.Duration(s.minAgeSeconds)*time.Second
 }
 
-// 🆕 PR-1 FIX : Processus 100% atomique avec une seule transaction
+// 🆕 PR-1 FIX : Processus 100% atomique pour le succès, avec persistance d'audit garantie en cas d'échec.
 func (s *CompensationPendingScheduler) processOne(ctx context.Context, w *entity.Withdrawal) error {
 	log := s.logger.With().Str("withdrawal_id", w.ID.String()).Logger()
 
-	// 1. Démarrer UNE SEULE transaction pour l'ensemble de l'opération
+	// 1. Démarrer UNE SEULE transaction pour l'opération financière
 	tx, err := s.txManager.BeginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin tx: %w", err)
@@ -194,12 +194,15 @@ func (s *CompensationPendingScheduler) processOne(ctx context.Context, w *entity
 		HoldAfterCredit: false,
 	}
 
-	// 5. 🆕 PR-1 FIX : Exécuter le crédit DANS la même transaction (pas Execute)
+	// 5. Exécuter le crédit DANS la même transaction
 	_, err = s.creditWalletUC.ProcessCreditWithinTx(shopCtx, tx, req)
 	if err != nil {
-		// Échec du crédit : on enregistre la tentative. Le defer tx.Rollback() annulera le crédit.
+		// 🆕 PR-1 FIX : Échec du crédit. On enregistre la tentative HORS de la transaction financière.
+		// On utilise s.withdrawalRepo (sans WithTX) pour que l'update soit auto-committé indépendamment.
+		// Le defer tx.Rollback() annulera proprement la transaction financière à la fin de la fonction.
 		currentW.RecordCompensationAttempt(err.Error())
-		if updErr := withdrawalRepoTx.Update(ctx, currentW); updErr != nil {
+
+		if updErr := s.withdrawalRepo.Update(ctx, currentW); updErr != nil {
 			log.Error().Err(updErr).Msg("CRITICAL: Failed to persist compensation attempt")
 			return fmt.Errorf("failed to persist compensation attempt for %s: %w", w.ID, updErr)
 		}
@@ -212,7 +215,7 @@ func (s *CompensationPendingScheduler) processOne(ctx context.Context, w *entity
 		return fmt.Errorf("credit reverse failed: %w", err)
 	}
 
-	// 6. Succès du crédit : on passe le retrait à 'failed' de manière atomique
+	// 6. Succès du crédit : on passe le retrait à 'failed' de manière atomique dans la MÊME tx
 	msg := "compensation resolved by retry job (payout reverse applied)"
 	if markErr := currentW.MarkFailed(msg); markErr != nil {
 		return fmt.Errorf("failed to mark withdrawal failed: %w", markErr)
@@ -222,7 +225,7 @@ func (s *CompensationPendingScheduler) processOne(ctx context.Context, w *entity
 		return fmt.Errorf("failed to update withdrawal status to failed: %w", updErr)
 	}
 
-	// 7. Commit de la transaction unique
+	// 7. Commit de la transaction unique (Crédit + Update statut = Atomique)
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit compensation tx: %w", err)
 	}

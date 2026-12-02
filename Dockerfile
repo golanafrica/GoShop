@@ -20,7 +20,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o ./bin/api ./cmd/a
 # ==================================================================
 FROM alpine:3.21
 
-RUN apk --no-cache add ca-certificates tzdata
+# 🆕 PR-10 FIX : Mise à jour ciblée de busybox pour corriger la vulnérabilité CVE-2026-140044 détectée par Trivy
+RUN apk --no-cache add ca-certificates tzdata && \
+    apk --no-cache upgrade busybox
 
 # UID 10001 déterministe (K8s runAsUser)
 RUN adduser -D -u 10001 -s /bin/sh goshop
