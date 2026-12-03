@@ -1,0 +1,110 @@
+package scheduler
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	paymentusecase "Goshop/application/usecase/payment_usecase"
+	"Goshop/domain/repository"
+
+	"github.com/rs/zerolog"
+)
+
+const webhookRecoveryAdvisoryLockID = 99997
+
+type WebhookRecoveryScheduler struct {
+	db               *sql.DB
+	paymentRepo      repository.PaymentRepository
+	processWebhookUC *paymentusecase.ProcessWebhookUsecase
+	logger           zerolog.Logger
+	maxPerRun        int
+	minAgeMinutes    int
+}
+
+func NewWebhookRecoveryScheduler(
+	db *sql.DB,
+	paymentRepo repository.PaymentRepository,
+	processWebhookUC *paymentusecase.ProcessWebhookUsecase,
+	logger zerolog.Logger,
+) *WebhookRecoveryScheduler {
+	return &WebhookRecoveryScheduler{
+		db:               db,
+		paymentRepo:      paymentRepo,
+		processWebhookUC: processWebhookUC,
+		logger:           logger.With().Str("scheduler", "webhook_recovery").Logger(),
+		maxPerRun:        50,
+		minAgeMinutes:    15,
+	}
+}
+
+func (s *WebhookRecoveryScheduler) Run(ctx context.Context) error {
+	log := s.logger.With().Time("started_at", time.Now().UTC()).Logger()
+	log.Info().Msg("Starting webhook recovery job")
+
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		log.Error().Err(err).Msg("Failed to acquire DB conn for advisory lock")
+		return fmt.Errorf("failed to acquire DB conn: %w", err)
+	}
+	defer conn.Close()
+
+	var acquired bool
+	err = conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, webhookRecoveryAdvisoryLockID).Scan(&acquired)
+	if err != nil {
+		log.Error().Err(err).Msg("Advisory lock error")
+		return fmt.Errorf("advisory lock error: %w", err)
+	}
+	if !acquired {
+		log.Info().Msg("Another instance holds the lock, skipping")
+		return nil
+	}
+	defer func() {
+		_, _ = conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, webhookRecoveryAdvisoryLockID)
+	}()
+
+	stuckWebhooks, err := s.paymentRepo.FindStuckWebhooks(ctx, s.minAgeMinutes, s.maxPerRun)
+	if err != nil {
+		log.Error().Err(err).Msg("FindStuckWebhooks failed")
+		return fmt.Errorf("FindStuckWebhooks failed: %w", err)
+	}
+
+	log.Info().Int("count", len(stuckWebhooks)).Msg("Loaded stuck webhooks")
+
+	recovered, failed := 0, 0
+	for _, wh := range stuckWebhooks {
+		if err := s.processOne(ctx, wh); err != nil {
+			log.Error().Err(err).Str("external_id", wh.ExternalID).Msg("Webhook recovery failed")
+			failed++
+		} else {
+			recovered++
+		}
+	}
+
+	log.Info().Int("recovered", recovered).Int("failed", failed).Msg("Webhook recovery job completed")
+	return nil
+}
+
+func (s *WebhookRecoveryScheduler) processOne(ctx context.Context, wh *repository.StuckWebhook) error {
+	log := s.logger.With().Str("external_id", wh.ExternalID).Logger()
+
+	var payloadMap map[string]interface{}
+	if err := json.Unmarshal([]byte(wh.Payload), &payloadMap); err != nil {
+		return fmt.Errorf("failed to unmarshal payload: %w", err)
+	}
+
+	rawPayload, ok := payloadMap["raw"].(string)
+	if !ok {
+		return fmt.Errorf("payload missing 'raw' key")
+	}
+
+	err := s.processWebhookUC.Execute(ctx, wh.Provider, []byte(rawPayload), wh.Signature)
+	if err != nil {
+		return fmt.Errorf("process webhook failed: %w", err)
+	}
+
+	log.Info().Msg("Webhook recovered successfully")
+	return nil
+}

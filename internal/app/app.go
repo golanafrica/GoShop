@@ -1010,6 +1010,15 @@ func (a *App) setupRouter() {
 	)
 	a.Logger.Info().Msg("✅ P1 Withdrawal reconciliation scheduler initialized")
 
+	// 🆕 PR-3 : Webhook Recovery Scheduler
+	webhookRecoverySched := appscheduler.NewWebhookRecoveryScheduler(
+		a.DB,
+		paymentRepo,
+		processWebhookUC,
+		a.Logger.Logger,
+	)
+	a.Logger.Info().Msg("✅ PR-3 Webhook recovery scheduler initialized")
+
 	refreshHandler := refreshhandler.NewRefreshHandler(refreshUsecase)
 
 	productHandler := productHandler.NewProductHandler(
@@ -1612,6 +1621,12 @@ func (a *App) setupRouter() {
 		notifRetrySchedule = "*/15 * * * *"
 	}
 
+	// 🆕 PR-3 : Configuration du planning de récupération des webhooks
+	webhookRecoverySchedule := os.Getenv("WEBHOOK_RECOVERY_SCHEDULE")
+	if webhookRecoverySchedule == "" {
+		webhookRecoverySchedule = "*/10 * * * *" // Toutes les 10 minutes par défaut
+	}
+
 	notificationRetrySched := appscheduler.NewNotificationRetryScheduler(
 		failedNotifRepo,
 		notifService,
@@ -1629,6 +1644,7 @@ func (a *App) setupRouter() {
 		withdrawalReconcilSched,
 		notificationRetrySched,
 		paymentReconcilSched,
+		webhookRecoverySched, // 🆕 PR-3
 		a.Logger.Logger,
 		cronSchedule,
 		onlinePaymentSchedule,
@@ -1640,6 +1656,7 @@ func (a *App) setupRouter() {
 		withdrawalReconcilSchedule,
 		notifRetrySchedule,
 		paymentReconcilSchedule,
+		webhookRecoverySchedule, // 🆕 PR-3
 	)
 
 	if err := a.Scheduler.Start(); err != nil {
@@ -1656,6 +1673,7 @@ func (a *App) setupRouter() {
 			Str("withdrawal_reconcil_schedule", withdrawalReconcilSchedule).
 			Str("notification_retry_schedule", notifRetrySchedule).
 			Str("payment_reconcil_schedule", paymentReconcilSchedule).
+			Str("webhook_recovery_schedule", webhookRecoverySchedule). // 🆕 PR-3
 			Msg("All schedulers started successfully")
 	}
 
@@ -1664,7 +1682,7 @@ func (a *App) setupRouter() {
 	duration := time.Since(startTime)
 	a.Logger.Info().
 		Dur("setup_duration_ms", duration).
-		Msg("✅ Router configuré avec succès (v5.2.0: Customer Reliability Score integrated + P2.3 Freeze Job API + PR6 Notification Retry + PR4 Payment Reconciliation + PR-H Financial Reconciliation)")
+		Msg("✅ Router configuré avec succès (v5.2.0: Customer Reliability Score integrated + P2.3 Freeze Job API + PR6 Notification Retry + PR4 Payment Reconciliation + PR-H Financial Reconciliation + PR-3 Webhook Recovery)")
 }
 
 func maskEmail(email string) string {

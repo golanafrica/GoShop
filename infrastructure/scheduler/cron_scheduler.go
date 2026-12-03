@@ -20,8 +20,9 @@ type CronScheduler struct {
 	walletGraceExpirySched      *appscheduler.WalletGraceExpiryScheduler
 	compensationPendingSched    *appscheduler.CompensationPendingScheduler
 	withdrawalReconcilSched     *appscheduler.WithdrawalReconciliationScheduler
-	notificationRetrySched      *appscheduler.NotificationRetryScheduler // 🆕 AJOUT PR 6
+	notificationRetrySched      *appscheduler.NotificationRetryScheduler
 	paymentReconcilSched        *appscheduler.PaymentReconciliationScheduler
+	webhookRecoverySched        *appscheduler.WebhookRecoveryScheduler // 🆕 PR-3
 	logger                      zerolog.Logger
 	scheduleCron                string
 	onlinePaymentSchedule       string
@@ -31,8 +32,9 @@ type CronScheduler struct {
 	walletGraceExpirySchedule   string
 	compensationPendingSchedule string
 	withdrawalReconcilSchedule  string
-	notificationRetrySchedule   string // 🆕 AJOUT PR 6
+	notificationRetrySchedule   string
 	paymentReconcilSchedule     string
+	webhookRecoverySchedule     string // 🆕 PR-3
 }
 
 // NewCronScheduler cree une nouvelle instance
@@ -45,8 +47,9 @@ func NewCronScheduler(
 	walletGraceExpirySched *appscheduler.WalletGraceExpiryScheduler,
 	compensationPendingSched *appscheduler.CompensationPendingScheduler,
 	withdrawalReconcilSched *appscheduler.WithdrawalReconciliationScheduler,
-	notificationRetrySched *appscheduler.NotificationRetryScheduler, // 🆕 AJOUT PR 6
+	notificationRetrySched *appscheduler.NotificationRetryScheduler,
 	paymentReconcilSched *appscheduler.PaymentReconciliationScheduler,
+	webhookRecoverySched *appscheduler.WebhookRecoveryScheduler, // 🆕 PR-3
 	logger zerolog.Logger,
 	scheduleCron string,
 	onlinePaymentSchedule string,
@@ -56,8 +59,9 @@ func NewCronScheduler(
 	walletGraceExpirySchedule string,
 	compensationPendingSchedule string,
 	withdrawalReconcilSchedule string,
-	notificationRetrySchedule string, // 🆕 AJOUT PR 6
+	notificationRetrySchedule string,
 	paymentReconcilSchedule string,
+	webhookRecoverySchedule string, // 🆕 PR-3
 ) *CronScheduler {
 
 	if scheduleCron == "" {
@@ -85,10 +89,13 @@ func NewCronScheduler(
 		withdrawalReconcilSchedule = "*/10 * * * *" // toutes les 10 min
 	}
 	if notificationRetrySchedule == "" {
-		notificationRetrySchedule = "*/15 * * * *" // 🆕 toutes les 15 min
+		notificationRetrySchedule = "*/15 * * * *" // toutes les 15 min
 	}
 	if paymentReconcilSchedule == "" {
 		paymentReconcilSchedule = "*/5 * * * *" // toutes les 5 min
+	}
+	if webhookRecoverySchedule == "" {
+		webhookRecoverySchedule = "*/10 * * * *" // 🆕 PR-3 : toutes les 10 min
 	}
 
 	return &CronScheduler{
@@ -101,8 +108,9 @@ func NewCronScheduler(
 		walletGraceExpirySched:      walletGraceExpirySched,
 		compensationPendingSched:    compensationPendingSched,
 		withdrawalReconcilSched:     withdrawalReconcilSched,
-		notificationRetrySched:      notificationRetrySched, // 🆕 AJOUT PR 6
-		paymentReconcilSched:        paymentReconcilSched,   // ✅ CORRECTION : Ajouté
+		notificationRetrySched:      notificationRetrySched,
+		paymentReconcilSched:        paymentReconcilSched,
+		webhookRecoverySched:        webhookRecoverySched, // 🆕 PR-3
 		logger:                      logger.With().Str("component", "cron_scheduler").Logger(),
 		scheduleCron:                scheduleCron,
 		onlinePaymentSchedule:       onlinePaymentSchedule,
@@ -112,8 +120,9 @@ func NewCronScheduler(
 		walletGraceExpirySchedule:   walletGraceExpirySchedule,
 		compensationPendingSchedule: compensationPendingSchedule,
 		withdrawalReconcilSchedule:  withdrawalReconcilSchedule,
-		notificationRetrySchedule:   notificationRetrySchedule, // 🆕 AJOUT PR 6
-		paymentReconcilSchedule:     paymentReconcilSchedule,   // ✅ CORRECTION : Ajouté
+		notificationRetrySchedule:   notificationRetrySchedule,
+		paymentReconcilSchedule:     paymentReconcilSchedule,
+		webhookRecoverySchedule:     webhookRecoverySchedule, // 🆕 PR-3
 	}
 }
 
@@ -128,8 +137,9 @@ func (s *CronScheduler) Start() error {
 		Str("wallet_grace_expiry_schedule", s.walletGraceExpirySchedule).
 		Str("compensation_pending_schedule", s.compensationPendingSchedule).
 		Str("withdrawal_reconcil_schedule", s.withdrawalReconcilSchedule).
-		Str("notification_retry_schedule", s.notificationRetrySchedule). // 🆕 AJOUT PR 6
-		Str("payment_reconcil_schedule", s.paymentReconcilSchedule).     // ✅ CORRECTION : Ajouté au log
+		Str("notification_retry_schedule", s.notificationRetrySchedule).
+		Str("payment_reconcil_schedule", s.paymentReconcilSchedule).
+		Str("webhook_recovery_schedule", s.webhookRecoverySchedule). // 🆕 PR-3
 		Msg("Starting cron scheduler")
 
 	// 1. COD
@@ -204,7 +214,7 @@ func (s *CronScheduler) Start() error {
 	if s.walletGraceExpirySched != nil {
 		_, err = s.cron.AddFunc(s.walletGraceExpirySchedule, func() {
 			s.logger.Info().Msg("Cron trigger: Wallet grace expiry check")
-			// ✅ CORRECTION : Run() ne prend pas d'argument et ne retourne pas d'erreur ici
+			// Run() ne prend pas d'argument et ne retourne pas d'erreur ici
 			s.walletGraceExpirySched.Run()
 		})
 		if err != nil {
@@ -254,13 +264,27 @@ func (s *CronScheduler) Start() error {
 		}
 	}
 
-	// 10. 🆕 AJOUT PR 6 : Notification Retry
+	// 10. Notification Retry
 	if s.notificationRetrySched != nil {
 		_, err = s.cron.AddFunc(s.notificationRetrySchedule, func() {
 			s.logger.Info().Msg("Cron trigger: Notification retry check")
 			ctx := context.Background()
 			if err := s.notificationRetrySched.Run(ctx); err != nil {
 				s.logger.Error().Err(err).Msg("Notification retry failed")
+			}
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	// 11. 🆕 PR-3 : Webhook Recovery
+	if s.webhookRecoverySched != nil {
+		_, err = s.cron.AddFunc(s.webhookRecoverySchedule, func() {
+			s.logger.Info().Msg("Cron trigger: Webhook recovery check")
+			ctx := context.Background()
+			if err := s.webhookRecoverySched.Run(ctx); err != nil {
+				s.logger.Error().Err(err).Msg("Webhook recovery failed")
 			}
 		})
 		if err != nil {
