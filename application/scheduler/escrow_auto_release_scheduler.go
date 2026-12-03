@@ -31,6 +31,7 @@ import (
 //  6. 🆕 PR-A : Validation stricte de toute transaction existante (statut, shop, montant brut, référence).
 //  7. 🆕 PR-5 : Verrouillage FOR UPDATE du wallet pour éviter les "lost updates" concurrents.
 //  8. 🆕 PR-6 : Échec explicite si platformRevenueRepo est nil alors qu'une commission est due.
+//  9. 🆕 PR-6 : Suppression de ReleaseFunds() et forçage explicite du statut EscrowReleased avant Update.
 // ============================================================
 
 type EscrowAutoReleaseScheduler struct {
@@ -216,18 +217,15 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 
 	// 🛡️ CAS TONTINE : crédit wallet géré ailleurs (idempotent). Claim ici uniquement.
 	if proof.TontineVoucherID != nil {
-		// 🛡️ PR-5 FIX : On ignore la valeur booléenne retournée car on veut TOUJOURS
-		// tenter de mettre à jour la proof (self-healing), même si le claim a déjà été fait
-		// par une exécution précédente qui a échoué à l'étape de l'update.
 		_, err = s.escrowRepo.ClaimRelease(ctx, escrow.ID, entity.EscrowAccountFundsHeld, merchantAmount)
 		if err != nil {
 			return 0, fmt.Errorf("claim release failed: %w", err)
 		}
 
 		itemLogger.Info().Msg("Tontine proof: escrow claimed (or already claimed), ensuring proof is updated")
-		if err := proof.ReleaseFunds(); err != nil {
-			itemLogger.Warn().Err(err).Msg("proof.ReleaseFunds in-memory failed")
-		}
+
+		// 🆕 PR-6 FIX : Forcer le statut avant Update pour garantir la cohérence
+		proof.EscrowStatus = entity.EscrowReleased
 		if err := s.deliveryProofRepo.Update(ctx, proof); err != nil {
 			itemLogger.Error().Err(err).
 				Str("proof_id", proof.ID).
@@ -289,9 +287,8 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 		return 0, fmt.Errorf("failed to credit merchant wallet after %d attempts: %w", s.maxRetries, lastErr)
 	}
 
-	if err := proof.ReleaseFunds(); err != nil {
-		itemLogger.Warn().Err(err).Msg("proof.ReleaseFunds in-memory failed (may already be released)")
-	}
+	// 🆕 PR-6 FIX : Forcer le statut avant Update pour garantir la cohérence
+	proof.EscrowStatus = entity.EscrowReleased
 	if err := s.deliveryProofRepo.Update(ctx, proof); err != nil {
 		itemLogger.Error().Err(err).
 			Str("proof_id", proof.ID).
