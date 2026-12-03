@@ -86,6 +86,21 @@ func (mr *MockPaymentRepositoryMockRecorder) CreatePaymentRefund(ctx, refund any
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreatePaymentRefund", reflect.TypeOf((*MockPaymentRepository)(nil).CreatePaymentRefund), ctx, refund)
 }
 
+// FindBestPaymentForOrder mocks base method.
+func (m *MockPaymentRepository) FindBestPaymentForOrder(ctx context.Context, orderID uuid.UUID) (*entity.Payment, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FindBestPaymentForOrder", ctx, orderID)
+	ret0, _ := ret[0].(*entity.Payment)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FindBestPaymentForOrder indicates an expected call of FindBestPaymentForOrder.
+func (mr *MockPaymentRepositoryMockRecorder) FindBestPaymentForOrder(ctx, orderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindBestPaymentForOrder", reflect.TypeOf((*MockPaymentRepository)(nil).FindBestPaymentForOrder), ctx, orderID)
+}
+
 // FindByID mocks base method.
 func (m *MockPaymentRepository) FindByID(ctx context.Context, id uuid.UUID) (*entity.Payment, error) {
 	m.ctrl.T.Helper()
@@ -189,21 +204,6 @@ func (m *MockPaymentRepository) FindCompletedWithoutCommission(ctx context.Conte
 func (mr *MockPaymentRepositoryMockRecorder) FindCompletedWithoutCommission(ctx, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindCompletedWithoutCommission", reflect.TypeOf((*MockPaymentRepository)(nil).FindCompletedWithoutCommission), ctx, limit)
-}
-
-// FindLatestByOrderID mocks base method.
-func (m *MockPaymentRepository) FindLatestByOrderID(ctx context.Context, orderID uuid.UUID) (*entity.Payment, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "FindLatestByOrderID", ctx, orderID)
-	ret0, _ := ret[0].(*entity.Payment)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// FindLatestByOrderID indicates an expected call of FindLatestByOrderID.
-func (mr *MockPaymentRepositoryMockRecorder) FindLatestByOrderID(ctx, orderID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindLatestByOrderID", reflect.TypeOf((*MockPaymentRepository)(nil).FindLatestByOrderID), ctx, orderID)
 }
 
 // FindPaymentRefundByIdempotency mocks base method.

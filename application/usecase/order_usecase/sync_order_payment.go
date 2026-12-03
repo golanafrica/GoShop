@@ -96,18 +96,18 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 		return nil, fmt.Errorf("access denied: order does not belong to tenant shop")
 	}
 
-	// 4. Récupérer le paiement le plus récent (🆕 PR-2 FIX : Sélection déterministe)
+	// 4. Récupérer le paiement le plus pertinent (🆕 PR-4 FIX : Priorité Success > Pending > Failed)
 	orderUUID, err := uuid.Parse(req.OrderID)
 	if err != nil {
 		return nil, fmt.Errorf("invalid order ID format: %w", err)
 	}
 
-	payment, err := uc.paymentRepo.FindLatestByOrderID(ctx, orderUUID)
+	payment, err := uc.paymentRepo.FindBestPaymentForOrder(ctx, orderUUID)
 	if err != nil {
 		if errors.Is(err, repository.ErrPaymentNotFound) {
 			return nil, fmt.Errorf("no payment found for order %s", req.OrderID)
 		}
-		return nil, fmt.Errorf("failed to find latest payment for order: %w", err)
+		return nil, fmt.Errorf("failed to find best payment for order: %w", err)
 	}
 
 	// 5. Si le payment est déjà success, vérifier l'escrow

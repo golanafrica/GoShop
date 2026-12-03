@@ -871,7 +871,9 @@ func (r *PaymentRepositoryPostgres) FindStuckPaymentsMissingProviderRef(
 
 // FindLatestByOrderID retourne le paiement le plus récent pour une commande donnée.
 // 🆕 PR-2 FIX : Remplace la sélection arbitraire payments[0] par une requête déterministe.
-func (r *PaymentRepositoryPostgres) FindLatestByOrderID(ctx context.Context, orderID uuid.UUID) (*entity.Payment, error) {
+// FindBestPaymentForOrder retourne le paiement le plus pertinent pour une commande.
+// Priorité : 1. success, 2. pending/processing (le plus récent), 3. failed/cancelled (le plus récent).
+func (r *PaymentRepositoryPostgres) FindBestPaymentForOrder(ctx context.Context, orderID uuid.UUID) (*entity.Payment, error) {
 	shopID, err := r.getShopID(ctx)
 	if err != nil {
 		return nil, err
@@ -886,7 +888,13 @@ func (r *PaymentRepositoryPostgres) FindLatestByOrderID(ctx context.Context, ord
 		       created_at, updated_at
 		FROM payments
 		WHERE order_id = $1 AND shop_id = $2
-		ORDER BY created_at DESC
+		ORDER BY
+			CASE
+				WHEN status = 'success' THEN 1
+				WHEN status IN ('pending', 'processing') THEN 2
+				ELSE 3
+			END ASC,
+			created_at DESC
 		LIMIT 1
 	`
 

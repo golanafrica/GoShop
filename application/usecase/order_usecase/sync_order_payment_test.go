@@ -110,8 +110,8 @@ func TestSyncOrderPayment_AlreadySuccess_PendingOrder_ConfirmsOrder(t *testing.T
 
 	mockOrderRepo.EXPECT().FindByID(gomock.Any(), order.ID).Return(order, nil)
 
-	// 🆕 PR-2 FIX : Utilisation de FindLatestByOrderID au lieu de FindByOrderID
-	mockPaymentRepo.EXPECT().FindLatestByOrderID(gomock.Any(), orderUUID).Return(payment, nil)
+	// 🆕 PR-4 FIX : Utilisation de FindBestPaymentForOrder pour une sélection déterministe par priorité
+	mockPaymentRepo.EXPECT().FindBestPaymentForOrder(gomock.Any(), orderUUID).Return(payment, nil)
 
 	mockEscrowRepo.EXPECT().FindByOrderID(gomock.Any(), order.ID).Return(escrow, nil)
 
@@ -159,7 +159,7 @@ func TestSyncOrderPayment_AlreadySuccess_ConfirmedOrder_NoOp(t *testing.T) {
 	ctx := tenant.WithTenant(context.Background(), shop)
 
 	mockOrderRepo.EXPECT().FindByID(gomock.Any(), order.ID).Return(order, nil)
-	mockPaymentRepo.EXPECT().FindLatestByOrderID(gomock.Any(), orderUUID).Return(payment, nil)
+	mockPaymentRepo.EXPECT().FindBestPaymentForOrder(gomock.Any(), orderUUID).Return(payment, nil)
 	mockEscrowRepo.EXPECT().FindByOrderID(gomock.Any(), order.ID).Return(escrow, nil)
 	// UpdateOrder NE doit PAS être appelé
 
@@ -200,7 +200,7 @@ func TestSyncOrderPayment_AlreadySuccess_OutForDeliveryOrder_NoOp(t *testing.T) 
 	ctx := tenant.WithTenant(context.Background(), shop)
 
 	mockOrderRepo.EXPECT().FindByID(gomock.Any(), order.ID).Return(order, nil)
-	mockPaymentRepo.EXPECT().FindLatestByOrderID(gomock.Any(), orderUUID).Return(payment, nil)
+	mockPaymentRepo.EXPECT().FindBestPaymentForOrder(gomock.Any(), orderUUID).Return(payment, nil)
 	mockEscrowRepo.EXPECT().FindByOrderID(gomock.Any(), order.ID).Return(escrow, nil)
 	// UpdateOrder NE doit PAS être appelé
 
@@ -215,7 +215,7 @@ func TestSyncOrderPayment_AlreadySuccess_OutForDeliveryOrder_NoOp(t *testing.T) 
 }
 
 // ============================================================
-// 🆕 TEST 4 : PR-2 FIX - UpdateOrder échoue → L'erreur est propagée, pas de faux positif
+// 🆕 TEST 4 : PR-4 FIX - UpdateOrder échoue → L'erreur est propagée, pas de faux positif
 // ============================================================
 func TestSyncOrderPayment_UpdateOrderFailure_ReturnsError(t *testing.T) {
 	ctrl := gomock.NewController(t)
@@ -242,10 +242,10 @@ func TestSyncOrderPayment_UpdateOrderFailure_ReturnsError(t *testing.T) {
 	ctx := tenant.WithTenant(context.Background(), shop)
 
 	mockOrderRepo.EXPECT().FindByID(gomock.Any(), order.ID).Return(order, nil)
-	mockPaymentRepo.EXPECT().FindLatestByOrderID(gomock.Any(), orderUUID).Return(payment, nil)
+	mockPaymentRepo.EXPECT().FindBestPaymentForOrder(gomock.Any(), orderUUID).Return(payment, nil)
 	mockEscrowRepo.EXPECT().FindByOrderID(gomock.Any(), order.ID).Return(escrow, nil)
 
-	// 🆕 PR-2 FIX : Simulation d'un échec d'écriture en base
+	// 🆕 PR-4 FIX : Simulation d'un échec d'écriture en base
 	mockOrderRepo.EXPECT().UpdateOrder(gomock.Any(), gomock.Any()).Return(errors.New("db connection lost"))
 
 	req := &orderusecase.SyncOrderPaymentRequest{OrderID: order.ID}
@@ -283,7 +283,9 @@ func TestSyncOrderPayment_NoPaymentsFound_ReturnsError(t *testing.T) {
 	ctx := tenant.WithTenant(context.Background(), shop)
 
 	mockOrderRepo.EXPECT().FindByID(gomock.Any(), order.ID).Return(order, nil)
-	mockPaymentRepo.EXPECT().FindLatestByOrderID(gomock.Any(), orderUUID).Return(nil, repository.ErrPaymentNotFound)
+
+	// 🆕 PR-4 FIX : FindBestPaymentForOrder au lieu de FindLatestByOrderID
+	mockPaymentRepo.EXPECT().FindBestPaymentForOrder(gomock.Any(), orderUUID).Return(nil, repository.ErrPaymentNotFound)
 
 	req := &orderusecase.SyncOrderPaymentRequest{OrderID: order.ID}
 	resp, err := uc.Execute(ctx, req)
