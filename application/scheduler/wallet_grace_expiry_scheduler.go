@@ -250,11 +250,17 @@ func (s *WalletGraceExpiryScheduler) executeJobRun(ctx context.Context, runID st
 }
 
 // 🆕 PR-9 FIX : Exécute réellement la suspension si la politique l'exige
+// 🆕 PR-5 FIX : Exécute réellement la suspension si la politique l'exige, avec fail-closed
 func (s *WalletGraceExpiryScheduler) processExpiredWallet(ctx context.Context, runID string, wallet *entity.MerchantWallet, policy string) error {
 	log := s.logger.With().Str("shop_id", wallet.ShopID).Logger()
 
-	// 1. Exécuter la suspension automatique si configuré
-	if (policy == "auto_suspend" || policy == "auto_freeze") && s.freezeRepo != nil {
+	// 1. Exécuter la suspension automatique si la politique l'exige
+	if policy == "auto_suspend" || policy == "auto_freeze" {
+		// 🆕 PR-5 FIX : Fail-closed
+		if s.freezeRepo == nil {
+			return fmt.Errorf("freezeRepo is not configured, cannot execute policy %s for shop %s", policy, wallet.ShopID)
+		}
+
 		freeze, err := s.freezeRepo.FindActiveByShopID(ctx, wallet.ShopID)
 		if err != nil {
 			return fmt.Errorf("failed to find active freeze: %w", err)
@@ -270,7 +276,7 @@ func (s *WalletGraceExpiryScheduler) processExpiredWallet(ctx context.Context, r
 		}
 	}
 
-	// 2. Notification (toujours envoyée pour traçabilité)
+	// 2. Notification
 	if err := s.notifyAdmin(ctx, wallet); err != nil {
 		return fmt.Errorf("failed to notify admin, aborting action recording to allow retry: %w", err)
 	}

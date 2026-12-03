@@ -69,3 +69,29 @@ func TestProcessExpiredWallet_AutoSuspend(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestProcessExpiredWallet_AutoSuspend_FailClosed(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockNotif := mockservice.NewMockNotificationService(ctrl)
+
+	sched := &WalletGraceExpiryScheduler{
+		freezeRepo:   nil,
+		notifService: mockNotif,
+		logger:       zerolog.Nop(),
+	}
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+	expiredAt := now.Add(-24 * time.Hour)
+	wallet := &entity.MerchantWallet{
+		ShopID:      "shop-123",
+		DebtCents:   50000,
+		FrozenUntil: &expiredAt,
+	}
+
+	err := sched.processExpiredWallet(ctx, "run-1", wallet, "auto_suspend")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "freezeRepo is not configured")
+}
