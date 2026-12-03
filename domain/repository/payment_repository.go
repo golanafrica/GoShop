@@ -37,7 +37,9 @@ type PaymentRepository interface {
 	FindByOrderID(ctx context.Context, orderID uuid.UUID) ([]*entity.Payment, error)
 
 	// 🆕 PR-2 FIX : Sélection déterministe du dernier paiement pour une commande
-	FindLatestByOrderID(ctx context.Context, orderID uuid.UUID) (*entity.Payment, error)
+	// 🆕 PR-4 FIX : Sélection par priorité métier (Success > Pending/Processing > Failed)
+	// Empêche qu'un paiement échoué récent ne masque un paiement déjà réussi.
+	FindBestPaymentForOrder(ctx context.Context, orderID uuid.UUID) (*entity.Payment, error)
 
 	FindByProviderRef(ctx context.Context, provider entity.PaymentProvider, providerRef string) (*entity.Payment, error)
 	FindByShop(ctx context.Context, shopID uuid.UUID, filters PaymentFilters) ([]*entity.Payment, error)
