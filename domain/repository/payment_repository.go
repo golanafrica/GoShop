@@ -25,6 +25,7 @@ type StuckWebhook struct {
 	ExternalID      string
 	EventType       string
 	Payload         string
+	Signature       string //  PR-3 FIX : Ajouté pour permettre la re-validation du webhook
 	ProcessingError string
 	ClaimedAt       *time.Time
 }
