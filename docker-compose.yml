@@ -15,7 +15,6 @@
       - 8.8.8.8
       - 1.1.1.1
     environment:
-      # Force les valeurs adaptées à Docker (écrase le .env)
       - APP_ENV=${APP_ENV:-development}
       - LOG_LEVEL=${LOG_LEVEL:-debug}
       - APP_PORT=8080
@@ -24,7 +23,7 @@
       - DB_PORT=5432
       - DB_PASSWORD=${DB_PASSWORD:-root}
       - DB_NAME=${DB_NAME:-goshop_db}
-      - DB_SSLMODE=disable
+      - DB_SSLMODE=${DB_SSLMODE:-disable}
       - REDIS_HOST=redis
       - REDIS_PORT=6379
     depends_on:
@@ -46,12 +45,11 @@
   # SERVICE : Migrations (one-shot)
   # -------------------------------
   migrate:
-    image: postgres:16-alpine
+    image: postgres:16.4-alpine
     container_name: goshop-migrate
     env_file:
       - .env
     environment:
-      # Force "db" pour le conteneur (ignore DB_HOST=127.0.0.1 du .env)
       - DB_HOST=db
       - DB_PORT=5432
       - DB_USER=${DB_USER:-postgres}
@@ -71,7 +69,7 @@
   # SERVICE : PostgreSQL
   # -------------------------------
   db:
-    image: postgres:16-alpine
+    image: postgres:16.4-alpine
     container_name: goshop-postgres
     env_file:
       - .env
@@ -80,7 +78,8 @@
       POSTGRES_PASSWORD: ${DB_PASSWORD:-root}
       POSTGRES_DB: ${DB_NAME:-goshop_db}
     ports:
-      - "5433:5432"
+      # 🆕 PR-7 FIX : Bind à 127.0.0.1 pour empêcher l'exposition publique
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_:/var/lib/postgresql/data
     healthcheck:
@@ -95,10 +94,11 @@
   # SERVICE : Redis
   # -------------------------------
   redis:
-    image: redis:7-alpine
+    image: redis:7.2.5-alpine
     container_name: goshop-redis
     ports:
-      - "6380:6379"
+      # 🆕 PR-7 FIX : Bind à 127.0.0.1 pour empêcher l'exposition publique
+      - "127.0.0.1:6380:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -111,10 +111,11 @@
   # SERVICE : Prometheus
   # -------------------------------
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v2.53.1
     container_name: goshop-prometheus
     ports:
-      - "9090:9090"
+      # 🆕 PR-7 FIX : Bind à 127.0.0.1 pour empêcher l'exposition publique
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
@@ -136,7 +137,8 @@
     image: grafana/loki:3.2.1
     container_name: goshop-loki
     ports:
-      - "3100:3100"
+      # 🆕 PR-7 FIX : Bind à 127.0.0.1 pour empêcher l'exposition publique
+      - "127.0.0.1:3100:3100"
     volumes:
       - ./loki-config.yaml:/etc/loki/local-config.yaml:ro
       - loki_data:/loki
@@ -150,12 +152,14 @@
     image: grafana/grafana:11.1.0
     container_name: goshop-grafana
     ports:
-      - "3000:3000"
+      # 🆕 PR-7 FIX : Bind à 127.0.0.1 pour empêcher l'exposition publique
+      - "127.0.0.1:3000:3000"
     env_file:
       - .env
     environment:
       - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      # 🆕 PR-7 FIX : Suppression du fallback 'admin'. Doit être défini dans .env
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD}
       - GF_USERS_ALLOW_SIGN_UP=false
       - GF_LOG_LEVEL=info
       - GF_INSTALL_PLUGINS=grafana-clock-panel
