@@ -156,7 +156,15 @@ func (s *CompensationPendingScheduler) processOne(ctx context.Context, w *entity
 	if err != nil {
 		return fmt.Errorf("failed to begin tx: %w", err)
 	}
-	defer tx.Rollback() //nolint:errcheck
+
+	// On ne fait plus de defer Rollback systématique : on gère explicitement
+	// pour pouvoir libérer le verrou avant la persistance d'échec.
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
 
 	withdrawalRepoTx := s.withdrawalRepo.WithTX(tx)
 
@@ -197,9 +205,11 @@ func (s *CompensationPendingScheduler) processOne(ctx context.Context, w *entity
 	// 5. Exécuter le crédit DANS la même transaction
 	_, err = s.creditWalletUC.ProcessCreditWithinTx(shopCtx, tx, req)
 	if err != nil {
-		// 🆕 PR-1 FIX : Échec du crédit. On enregistre la tentative HORS de la transaction financière.
-		// On utilise s.withdrawalRepo (sans WithTX) pour que l'update soit auto-committé indépendamment.
-		// Le defer tx.Rollback() annulera proprement la transaction financière à la fin de la fonction.
+		// 🆕 FIX P0 : Libérer le verrou AVANT de persister la tentative
+		_ = tx.Rollback()
+		committed = true // empêche le defer de refaire un Rollback
+
+		// Persister la tentative dans une transaction indépendante
 		currentW.RecordCompensationAttempt(err.Error())
 
 		if updErr := s.withdrawalRepo.Update(ctx, currentW); updErr != nil {
@@ -229,6 +239,7 @@ func (s *CompensationPendingScheduler) processOne(ctx context.Context, w *entity
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit compensation tx: %w", err)
 	}
+	committed = true
 
 	log.Info().Int64("amount_cents", w.AmountCents).Msg("Compensation resolved atomically - withdrawal marked failed, balance restored")
 	return nil
