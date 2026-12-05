@@ -615,28 +615,28 @@ func (r *PaymentRepositoryPostgres) AddRefundAmount(
 	ctx context.Context,
 	paymentID uuid.UUID,
 	refundAmountCents int64,
-	newStatus entity.PaymentStatus,
+	_ entity.PaymentStatus, // ignoré — le statut est calculé en SQL
 ) (bool, error) {
 	query := `
 		UPDATE payments
 		SET 
 			refunded_amount_cents = refunded_amount_cents + $1,
-			status = $2,
+			status = CASE
+				WHEN refunded_amount_cents + $1 >= amount_cents THEN 'refunded'
+				ELSE 'partially_refunded'
+			END,
 			updated_at = NOW()
-		WHERE id = $3
+		WHERE id = $2
 		  AND (amount_cents - refunded_amount_cents) >= $1
 	`
-
-	res, err := r.execContext(ctx, query, refundAmountCents, string(newStatus), paymentID)
+	res, err := r.execContext(ctx, query, refundAmountCents, paymentID)
 	if err != nil {
 		return false, fmt.Errorf("add refund amount: %w", err)
 	}
-
 	rows, err := res.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("check rows affected: %w", err)
 	}
-
 	return rows > 0, nil
 }
 
