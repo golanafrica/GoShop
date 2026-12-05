@@ -323,3 +323,28 @@ func (r *WithdrawalRepositoryPostgres) MarkFailedIfCompensationPending(ctx conte
 	}
 	return rows > 0, nil
 }
+
+func (r *WithdrawalRepositoryPostgres) RecordCompensationAttemptIfPending(ctx context.Context, withdrawalID uuid.UUID, reason string) (bool, error) {
+	query := `
+		UPDATE withdrawals
+		SET
+			compensation_attempts = COALESCE(compensation_attempts, 0) + 1,
+			last_compensation_at = NOW(),
+			failure_reason = $2,
+			updated_at = NOW()
+		WHERE id = $1
+		  AND status = 'compensation_pending'
+	`
+
+	result, err := r.db.ExecContext(ctx, query, withdrawalID, reason)
+	if err != nil {
+		return false, fmt.Errorf("failed to record compensation attempt: %w", err)
+	}
+
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("failed to get rows affected: %w", err)
+	}
+
+	return rows > 0, nil
+}
