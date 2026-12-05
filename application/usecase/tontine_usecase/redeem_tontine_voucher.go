@@ -73,16 +73,12 @@ func (uc *RedeemTontineVoucherUsecase) Execute(ctx context.Context, req *RedeemT
 		return nil, fmt.Errorf("voucher is not redeemable (status=%s)", voucher.Status)
 	}
 
-	// 1. Marquer redeemed en DB (atomique côté repo)
-	if err := uc.voucherRepo.Redeem(ctx, req.VoucherCode, req.RedeemedBy); err != nil {
-		return nil, fmt.Errorf("redeem voucher: %w", err)
-	}
-
 	released := int64(0)
 	available := int64(0)
 	held := int64(0)
 
-	// 2. Libérer le held si montant > 0
+	// 🆕 PR-3 Bis FIX : 1. Libérer le held EN PREMIER (si applicable)
+	// Cela garantit que si la libération échoue, le voucher reste "valid" et peut être réessayé.
 	if voucher.HeldAmountCents > 0 && uc.releaseHeldUC != nil {
 		refType := "tontine_voucher"
 		refID := voucher.ID
@@ -96,17 +92,27 @@ func (uc *RedeemTontineVoucherUsecase) Execute(ctx context.Context, req *RedeemT
 			Description:   &desc,
 		})
 		if err != nil {
-			// Voucher déjà redeemed : log critique, ne pas rollback le redeem
-			// (idempotence métier : un 2e redeem échouera ; held peut être corrigé admin)
 			logger.Error().Err(err).
 				Str("voucher", voucher.VoucherCode).
 				Int64("held_amount", voucher.HeldAmountCents).
-				Msg("❌ Voucher redeemed but failed to release held — manual reconciliation needed")
-			return nil, fmt.Errorf("voucher redeemed but release held failed: %w", err)
+				Msg("Failed to release held — voucher remains redeemable for retry")
+			return nil, fmt.Errorf("failed to release held funds: %w", err)
 		}
 		released = resp.ReleasedCents
 		available = resp.AvailableCents
 		held = resp.HeldCents
+	}
+
+	// 🆕 PR-3 Bis FIX : 2. Marquer redeemed UNIQUEMENT si la libération a réussi (ou s'il n'y avait rien à libérer)
+	if err := uc.voucherRepo.Redeem(ctx, req.VoucherCode, req.RedeemedBy); err != nil {
+		// Cas rare mais critique : fonds libérés mais mise à jour DB échouée.
+		// Nécessite une intervention manuelle pour marquer le voucher comme redeemed.
+		if voucher.HeldAmountCents > 0 {
+			logger.Error().Err(err).
+				Str("voucher", voucher.VoucherCode).
+				Msg("CRITICAL: held released but voucher redeem failed — manual reconciliation needed")
+		}
+		return nil, fmt.Errorf("redeem voucher: %w", err)
 	}
 
 	logger.Info().
