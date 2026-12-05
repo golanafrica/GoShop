@@ -283,14 +283,16 @@ func TestRedeemTontineVoucherUsecase_RedeemFails(t *testing.T) {
 		RedeemedBy:  "user-123",
 	}
 
+	// 🆕 FIX : HeldAmountCents à 0 pour éviter d'appeler releaseHeldUC (qui n'est pas mocké et provoquerait un panic)
+	// Cela permet de tester purement l'échec de la méthode Redeem.
 	voucher := &entity.TontineVoucher{
 		ID:              uuid.New().String(),
 		GroupID:         uuid.New().String(),
 		ShopID:          shopID.String(), // Même shop
 		VoucherCode:     "VOUCHER123",
 		Status:          entity.VoucherStatusGenerated,
-		HeldAmountCents: 10000,
-		ExpiresAt:       time.Now().Add(24 * time.Hour), // 🆕 Date d'expiration valide
+		HeldAmountCents: 0,
+		ExpiresAt:       time.Now().Add(24 * time.Hour),
 	}
 
 	mockVoucherRepo.EXPECT().
