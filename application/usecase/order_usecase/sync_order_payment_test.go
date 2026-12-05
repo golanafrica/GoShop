@@ -294,3 +294,44 @@ func TestSyncOrderPayment_NoPaymentsFound_ReturnsError(t *testing.T) {
 	assert.Contains(t, err.Error(), "no payment found for order")
 	assert.Nil(t, resp)
 }
+
+// ============================================================
+// 🆕 TEST PR-5 Bis : Erreur SQL sur FindByOrderID → fail-closed
+// ============================================================
+func TestSyncOrderPayment_SQLErrorOnEscrowLookup_FailClosed(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
+	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockDeliveryProofRepo := mockrepo.NewMockDeliveryProofRepository(ctrl)
+	mockPaymentRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockTxManager := mockrepo.NewMockTxManager(ctrl)
+
+	uc := orderusecase.NewSyncOrderPaymentUsecase(
+		mockOrderRepo, mockPaymentRepo, mockEscrowRepo, mockDeliveryProofRepo,
+		mockPaymentRegistry, nil, mockTxManager,
+	)
+
+	shop := createSyncTestShop()
+	order := createSyncTestOrder(shop.ID.String(), string(entity.OrderStatusPending))
+	orderUUID, _ := uuid.Parse(order.ID)
+	payment := createSyncTestPayment(orderUUID, shop.ID, entity.PaymentStatusSuccess)
+
+	ctx := tenant.WithTenant(context.Background(), shop)
+
+	mockOrderRepo.EXPECT().FindByID(gomock.Any(), order.ID).Return(order, nil)
+	mockPaymentRepo.EXPECT().FindBestPaymentForOrder(gomock.Any(), orderUUID).Return(payment, nil)
+
+	// 🆕 PR-5 Bis FIX : Simulation d'une erreur SQL (pas ErrEscrowNotFound)
+	mockEscrowRepo.EXPECT().FindByOrderID(gomock.Any(), order.ID).Return(nil, errors.New("database connection lost"))
+
+	req := &orderusecase.SyncOrderPaymentRequest{OrderID: order.ID}
+	resp, err := uc.Execute(ctx, req)
+
+	// L'erreur doit être propagée, pas ignorée
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to check escrow status")
+	assert.Nil(t, resp)
+}
