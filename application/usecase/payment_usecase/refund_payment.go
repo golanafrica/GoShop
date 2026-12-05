@@ -100,10 +100,9 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 		Str("reason", req.Reason).
 		Msg("Initiating refund")
 
-	// 7. 🛡️ PR-6 FIX : Vérification d'idempotence (la clé est désormais obligatoire au niveau du DTO)
+	// 7. Vérification d'idempotence
 	idemKey := req.IdempotencyKey
 
-	// ✅ CORRECTION P0-05 : Début de transaction pour l'atomicité de la réservation
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
@@ -117,7 +116,6 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 		return nil, fmt.Errorf("lookup refund idempotency: %w", err)
 	}
 	if existing != nil {
-		// ✅ CORRECTION P0-04 : Vérification stricte de tous les paramètres
 		if existing.PaymentID != paymentID {
 			return nil, fmt.Errorf("idempotency conflict: key %s is associated with payment %s, not %s", idemKey, existing.PaymentID, paymentID)
 		}
@@ -151,17 +149,20 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 	}
 
 	if err := txPaymentRepo.CreatePaymentRefund(ctx, refundRow); err != nil {
-		// 🆕 PR-2 FIX : Gérer la race condition sur la contrainte unique d'idempotence.
-		// En cas de violation (23505), la transaction PostgreSQL est "aborted".
-		// Toute requête sur cette transaction échouera. Il faut donc relire via le repo de base.
+		// 🆕 PR-2 Bis FIX : Gérer la race condition sur la contrainte unique d'idempotence
 		if strings.Contains(strings.ToLower(err.Error()), "unique") || strings.Contains(strings.ToLower(err.Error()), "23505") {
-
-			// Lecture HORS de la transaction avortée (uc.paymentRepo au lieu de txPaymentRepo)
 			existing, checkErr := uc.paymentRepo.FindPaymentRefundByIdempotency(ctx, shop.ID, idemKey)
 			if checkErr != nil {
 				return nil, fmt.Errorf("failed to re-check idempotency after unique violation: %w", checkErr)
 			}
 			if existing != nil {
+				// 🆕 PR-2 Bis FIX : Vérification STRICTE
+				if existing.PaymentID != paymentID {
+					return nil, fmt.Errorf("idempotency conflict: key %s belongs to payment %s, not %s", idemKey, existing.PaymentID, paymentID)
+				}
+				if existing.AmountCents != refundAmount {
+					return nil, fmt.Errorf("idempotency conflict: key %s exists with amount %d, requested %d", idemKey, existing.AmountCents, refundAmount)
+				}
 				switch existing.Status {
 				case entity.PaymentRefundCompleted:
 					p, err := uc.paymentRepo.FindByID(ctx, paymentID)
@@ -179,7 +180,7 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 		return nil, fmt.Errorf("create payment refund: %w", err)
 	}
 
-	// 8. Déterminer le nouveau statut après ce refund
+	// 8. Déterminer le nouveau statut (utilisé uniquement pour l'appel ; le SQL le recalcule)
 	var reservedStatus entity.PaymentStatus
 	if refundAmount == remainingRefundable {
 		reservedStatus = entity.PaymentStatusRefunded
@@ -187,7 +188,7 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 		reservedStatus = entity.PaymentStatusPartiallyRefunded
 	}
 
-	// 9. RÉSERVATION ATOMIQUE AVANT l'appel provider (anti-course)
+	// 9. RÉSERVATION ATOMIQUE
 	ok, err := txPaymentRepo.AddRefundAmount(ctx, paymentID, refundAmount, reservedStatus)
 	if err != nil {
 		return nil, fmt.Errorf("reserve refund amount: %w", err)
@@ -201,11 +202,10 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 		return nil, fmt.Errorf("failed to commit refund reservation: %w", err)
 	}
 
-	// 10. Appel provider (HORS de la transaction de réservation, car cela peut prendre du temps)
+	// 10. Appel provider
 	requiresProviderCall := paymentRequiresProviderRefund(paymentEntity.Provider)
 	if requiresProviderCall {
 		if paymentEntity.ProviderRef == nil || *paymentEntity.ProviderRef == "" {
-			// Rollback logique de la réservation car on ne peut pas appeler le provider
 			if _, revErr := uc.paymentRepo.ReverseRefundAmountAndRecompute(ctx, paymentID, refundAmount); revErr != nil {
 				logger.Error().Err(revErr).
 					Str("payment_id", paymentID.String()).
@@ -243,13 +243,11 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 			}
 		}
 
-		// 🛡️ PR-E FIX : Appel au provider avec gestion typée des erreurs
 		if err := provider.Refund(ctx, *paymentEntity.ProviderRef, refundAmount, customerPhone, operator); err != nil {
 			var errDefinitive *payment.ErrRefundDefinitive
 			var errUncertain *payment.ErrRefundUncertain
 
 			if errors.As(err, &errDefinitive) {
-				// Échec confirmé : on annule la réservation locale immédiatement
 				logger.Warn().Err(err).Msg("Refund definitively rejected by provider, reversing local reservation")
 				if _, revErr := uc.paymentRepo.ReverseRefundAmountAndRecompute(ctx, paymentID, refundAmount); revErr != nil {
 					logger.Error().Err(revErr).
@@ -268,8 +266,6 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 			}
 
 			if errors.As(err, &errUncertain) {
-				// Résultat incertain : ON NE TOUCHE PAS À LA RÉSERVATION LOCALE.
-				// On marque comme nécessitant une réconciliation manuelle ou via API de vérification.
 				logger.Error().Err(err).
 					Str("payment_id", paymentID.String()).
 					Int64("amount", refundAmount).
@@ -281,8 +277,6 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 				return nil, fmt.Errorf("refund outcome uncertain, flagged for reconciliation: %w", err)
 			}
 
-			// 🛡️ PR-E FIX : Pour les erreurs inconnues, on garde la réservation par sécurité
-			// et on exige une réconciliation (pas PaymentRefundFailed qui impliquerait un rollback).
 			logger.Error().Err(err).
 				Str("payment_id", paymentID.String()).
 				Int64("amount", refundAmount).
@@ -295,8 +289,7 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 		}
 	}
 
-	// 11. Provider succeeded. Now we MUST update our DB.
-	// Re-read payment to get latest state
+	// 11. Provider succeeded. Re-read and update metadata.
 	paymentEntity, err = uc.paymentRepo.FindByID(ctx, paymentID)
 	if err != nil {
 		logger.Error().Err(err).Msg("refund reserved and provider OK but reload failed")
@@ -321,7 +314,7 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 		return nil, fmt.Errorf("update payment metadata after refund: %w", err)
 	}
 
-	// 12. 🛡️ A03 FIX : Finalisation ligne payment_refunds — ne pas ignorer l'erreur
+	// 12. Finalisation
 	if err := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, entity.PaymentRefundCompleted, ""); err != nil {
 		logger.Error().Err(err).
 			Str("payment_id", paymentID.String()).
