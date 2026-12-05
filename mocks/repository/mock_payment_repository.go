@@ -281,6 +281,20 @@ func (mr *MockPaymentRepositoryMockRecorder) FindStuckWebhooks(ctx, minAgeMinute
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindStuckWebhooks", reflect.TypeOf((*MockPaymentRepository)(nil).FindStuckWebhooks), ctx, minAgeMinutes, limit)
 }
 
+// IncrementWebhookRetryCount mocks base method.
+func (m *MockPaymentRepository) IncrementWebhookRetryCount(ctx context.Context, provider entity.PaymentProvider, externalID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "IncrementWebhookRetryCount", ctx, provider, externalID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// IncrementWebhookRetryCount indicates an expected call of IncrementWebhookRetryCount.
+func (mr *MockPaymentRepositoryMockRecorder) IncrementWebhookRetryCount(ctx, provider, externalID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IncrementWebhookRetryCount", reflect.TypeOf((*MockPaymentRepository)(nil).IncrementWebhookRetryCount), ctx, provider, externalID)
+}
+
 // ReverseRefundAmount mocks base method.
 func (m *MockPaymentRepository) ReverseRefundAmount(ctx context.Context, paymentID uuid.UUID, refundAmountCents int64, newStatus entity.PaymentStatus) (bool, error) {
 	m.ctrl.T.Helper()

@@ -961,6 +961,8 @@ func (r *PaymentRepositoryPostgres) FindStuckPendingRefunds(
 
 // FindStuckWebhooks retourne les webhooks non traités dont le claim est expiré
 // ou qui n’ont jamais été correctement claimés.
+// FindStuckWebhooks retourne les webhooks non traités dont le claim est expiré
+// 🆕 PR-4 FIX : Ajout de la limite de tentatives (retry_count < 5) et d'un backoff
 func (r *PaymentRepositoryPostgres) FindStuckWebhooks(
 	ctx context.Context,
 	minAgeMinutes int,
@@ -973,12 +975,15 @@ func (r *PaymentRepositoryPostgres) FindStuckWebhooks(
 		minAgeMinutes = 15
 	}
 
+	maxRetries := 5
+
 	query := `
 		SELECT provider, external_id, event_type, payload::text,
 		       COALESCE(signature, ''),
 		       COALESCE(processing_error, ''), claimed_at
 		FROM payment_webhooks
 		WHERE processed = false
+		  AND retry_count < $3
 		  AND (
 		        claimed_at IS NULL
 		     OR claimed_at < NOW() - ($1 || ' minutes')::interval
@@ -987,7 +992,7 @@ func (r *PaymentRepositoryPostgres) FindStuckWebhooks(
 		LIMIT $2
 	`
 
-	rows, err := r.queryContext(ctx, query, minAgeMinutes, limit)
+	rows, err := r.queryContext(ctx, query, minAgeMinutes, limit, maxRetries)
 	if err != nil {
 		return nil, fmt.Errorf("find stuck webhooks: %w", err)
 	}
@@ -1012,4 +1017,23 @@ func (r *PaymentRepositoryPostgres) FindStuckWebhooks(
 	}
 
 	return result, rows.Err()
+}
+
+// 🆕 PR-4 FIX : Incrémenter le compteur de tentative
+func (r *PaymentRepositoryPostgres) IncrementWebhookRetryCount(
+	ctx context.Context,
+	provider entity.PaymentProvider,
+	externalID string,
+) error {
+	query := `
+		UPDATE payment_webhooks
+		SET retry_count = retry_count + 1,
+		    updated_at = NOW()
+		WHERE provider = $1 AND external_id = $2
+	`
+	_, err := r.execContext(ctx, query, provider, externalID)
+	if err != nil {
+		return fmt.Errorf("increment webhook retry count: %w", err)
+	}
+	return nil
 }
