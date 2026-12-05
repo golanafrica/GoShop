@@ -67,6 +67,9 @@ type PaymentRepository interface {
 
 	// 🆕 PR-8 FIX : Webhooks coincés (claim expiré ou jamais finalisés)
 	FindStuckWebhooks(ctx context.Context, minAgeMinutes int, limit int) ([]*StuckWebhook, error)
+
+	// 🆕 PR-4 FIX : Incrémenter le compteur de tentative pour éviter les boucles infinies
+	IncrementWebhookRetryCount(ctx context.Context, provider entity.PaymentProvider, externalID string) error
 }
 
 // PaymentFilters représente les filtres pour la recherche de paiements
