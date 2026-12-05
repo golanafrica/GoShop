@@ -2,6 +2,7 @@ package orderusecase
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -96,7 +97,7 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 		return nil, fmt.Errorf("access denied: order does not belong to tenant shop")
 	}
 
-	// 4. Récupérer le paiement le plus pertinent (🆕 PR-4 FIX : Priorité Success > Pending > Failed)
+	// 4. Récupérer le paiement le plus pertinent
 	orderUUID, err := uuid.Parse(req.OrderID)
 	if err != nil {
 		return nil, fmt.Errorf("invalid order ID format: %w", err)
@@ -111,12 +112,19 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 	}
 
 	// 5. Si le payment est déjà success, vérifier l'escrow
+	// 5. Si le payment est déjà success, vérifier l'escrow
 	if payment.Status == entity.PaymentStatusSuccess {
 		escrow, escrowErr := uc.escrowRepo.FindByOrderID(ctx, req.OrderID)
-		if escrowErr == nil && escrow != nil {
+		if escrowErr != nil {
+			// 🆕 PR-5 FIX : Erreur SQL ≠ escrow absent (fail-closed)
+			if !errors.Is(escrowErr, sql.ErrNoRows) {
+				logger.Error().Err(escrowErr).Str("order_id", req.OrderID).Msg("Failed to check escrow existence")
+				return nil, fmt.Errorf("failed to check escrow status for order %s: %w", req.OrderID, escrowErr)
+			}
+			// sql.ErrNoRows → escrow vraiment absent, on continue
+		} else if escrow != nil {
 			synced := false
 
-			// 🆕 PR-2 FIX : Gestion d'erreur stricte sur UpdateOrder
 			if order.Status == string(entity.OrderStatusPending) || order.Status == string(entity.OrderStatusPendingConfirmation) {
 				if markErr := order.MarkAccepted(); markErr != nil {
 					return nil, fmt.Errorf("failed to mark order accepted: %w", markErr)
