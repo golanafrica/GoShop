@@ -36,6 +36,11 @@ type WithdrawalRepository interface {
 	// false si le statut avait déjà changé (ex: webhook success entre-temps).
 	MarkFailedIfCompensationPending(ctx context.Context, id uuid.UUID, errorMsg string) (bool, error)
 
+	// RecordCompensationAttemptIfPending incrémente le compteur de compensation
+	// uniquement si le retrait est encore en compensation_pending.
+	// Retourne (true, nil) si la mise à jour a eu lieu, (false, nil) si le statut a changé.
+	RecordCompensationAttemptIfPending(ctx context.Context, withdrawalID uuid.UUID, reason string) (bool, error)
+
 	// WithTX retourne le repository attache a une transaction
 	WithTX(tx Tx) WithdrawalRepository
 }

@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -205,26 +206,31 @@ func (s *CompensationPendingScheduler) processOne(ctx context.Context, w *entity
 	// 5. Exécuter le crédit DANS la même transaction
 	_, err = s.creditWalletUC.ProcessCreditWithinTx(shopCtx, tx, req)
 	if err != nil {
-		// 🆕 FIX P0 : Libérer le verrou AVANT de persister la tentative
-		_ = tx.Rollback()
-		committed = true // empêche le defer de refaire un Rollback
+		// Libérer le verrou immédiatement
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			log.Error().Err(rbErr).Msg("failed to rollback compensation tx")
+		}
+		committed = true
 
-		// Persister la tentative dans une transaction indépendante
-		currentW.RecordCompensationAttempt(err.Error())
-
-		if updErr := s.withdrawalRepo.Update(ctx, currentW); updErr != nil {
+		// Persister la tentative de façon conditionnelle (sans réécrire le statut)
+		updated, updErr := s.withdrawalRepo.RecordCompensationAttemptIfPending(ctx, currentW.ID, err.Error())
+		if updErr != nil {
 			log.Error().Err(updErr).Msg("CRITICAL: Failed to persist compensation attempt")
 			return fmt.Errorf("failed to persist compensation attempt for %s: %w", w.ID, updErr)
 		}
 
-		if currentW.CompensationAttempts >= s.maxAttempts {
+		if !updated {
+			log.Info().Msg("Withdrawal no longer compensation_pending, skipping attempt record (concurrent update)")
+			return fmt.Errorf("credit reverse failed and status changed: %w", err)
+		}
+
+		if currentW.CompensationAttempts+1 >= s.maxAttempts {
 			if alertErr := s.alertAdmin(ctx, currentW, err); alertErr != nil {
 				log.Error().Err(alertErr).Msg("CRITICAL: Failed to alert admin after max attempts")
 			}
 		}
 		return fmt.Errorf("credit reverse failed: %w", err)
 	}
-
 	// 6. Succès du crédit : on passe le retrait à 'failed' de manière atomique dans la MÊME tx
 	msg := "compensation resolved by retry job (payout reverse applied)"
 	if markErr := currentW.MarkFailed(msg); markErr != nil {

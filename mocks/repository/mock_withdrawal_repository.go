@@ -177,6 +177,21 @@ func (mr *MockWithdrawalRepositoryMockRecorder) MarkFailedIfCompensationPending(
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkFailedIfCompensationPending", reflect.TypeOf((*MockWithdrawalRepository)(nil).MarkFailedIfCompensationPending), ctx, id, errorMsg)
 }
 
+// RecordCompensationAttemptIfPending mocks base method.
+func (m *MockWithdrawalRepository) RecordCompensationAttemptIfPending(ctx context.Context, withdrawalID uuid.UUID, reason string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordCompensationAttemptIfPending", ctx, withdrawalID, reason)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RecordCompensationAttemptIfPending indicates an expected call of RecordCompensationAttemptIfPending.
+func (mr *MockWithdrawalRepositoryMockRecorder) RecordCompensationAttemptIfPending(ctx, withdrawalID, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordCompensationAttemptIfPending", reflect.TypeOf((*MockWithdrawalRepository)(nil).RecordCompensationAttemptIfPending), ctx, withdrawalID, reason)
+}
+
 // TransitionToReconciliationRequired mocks base method.
 func (m *MockWithdrawalRepository) TransitionToReconciliationRequired(ctx context.Context, id uuid.UUID, reason string) (bool, error) {
 	m.ctrl.T.Helper()

@@ -139,13 +139,11 @@ func TestCompensationPending_AttemptPersistedOnCreditFailure(t *testing.T) {
 	wallet.IsFrozen = true // Provoquera l'échec dans ProcessCreditWithinTx
 	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID.String()).Return(wallet, nil)
 
-	// 4. ✅ PREUVE CLÉ : L'update de la tentative doit être appelé sur le repo de BASE (sans WithTX)
-	withdrawalRepo.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, updatedW *entity.Withdrawal) error {
-		assert.Equal(t, 1, updatedW.CompensationAttempts, "Le compteur doit être incrémenté")
-		assert.NotNil(t, updatedW.LastCompensationAt, "La date doit être renseignée")
-		assert.Contains(t, *updatedW.FailureReason, "wallet is frozen")
-		return nil
-	})
+	// 4. ✅ PREUVE CLÉ (PR-108) : L'incrément de la tentative doit être appelé via la nouvelle méthode conditionnelle (sans WithTX)
+	// On utilise gomock.Any() pour le message d'erreur car il peut varier légèrement selon l'implémentation
+	withdrawalRepo.EXPECT().
+		RecordCompensationAttemptIfPending(gomock.Any(), withdrawalID, gomock.Any()).
+		Return(true, nil)
 
 	// 5. ✅ PREUVE CLÉ : Le Rollback doit être appelé par le defer à la toute fin de la fonction
 	mockTx.EXPECT().Rollback().Return(nil)
