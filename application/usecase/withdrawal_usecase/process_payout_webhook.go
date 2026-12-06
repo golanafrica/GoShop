@@ -94,11 +94,14 @@ func (uc *ProcessPayoutWebhookUsecase) Execute(
 	withdrawalRepoTx := uc.withdrawalRepo.WithTX(tx)
 	walletRepoTx := uc.walletRepo.WithTX(tx)
 
-	// 3. Relecture sous TX (réduit les courses double-webhook)
-	withdrawal, err = withdrawalRepoTx.FindByProviderRef(ctx, providerRef)
+	// 3. Relecture sous TX avec VERROUILLAGE PESSIMISTE (PR-109 FIX)
+	// C'est ici que la course entre payout.success et payout.failed est sérialisée par PostgreSQL.
+	withdrawal, err = withdrawalRepoTx.FindByProviderRefForUpdate(ctx, providerRef)
 	if err != nil {
 		return fmt.Errorf("withdrawal not found in tx: %w", err)
 	}
+
+	// Double-check du statut après acquisition du verrou
 	if withdrawal.Status == entity.WithdrawalStatusSuccess ||
 		withdrawal.Status == entity.WithdrawalStatusFailed ||
 		withdrawal.Status == entity.WithdrawalStatusCancelled {
@@ -171,7 +174,6 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 				Msg("Ledger withdrawal_reversal already present — skip balance refund")
 
 			if err := withdrawal.MarkFailed(reason); err != nil {
-				// déjà terminal concurrent
 				logger.Warn().Err(err).Msg("MarkFailed after existing reversal")
 			} else if err := withdrawalRepoTx.Update(ctx, withdrawal); err != nil {
 				return fmt.Errorf("failed to update withdrawal status: %w", err)

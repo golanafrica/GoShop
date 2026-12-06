@@ -348,3 +348,11 @@ func (r *WithdrawalRepositoryPostgres) RecordCompensationAttemptIfPending(ctx co
 
 	return rows > 0, nil
 }
+
+// FindByProviderRefForUpdate verrouille la ligne pour le traitement concurrent des webhooks payout.
+func (r *WithdrawalRepositoryPostgres) FindByProviderRefForUpdate(ctx context.Context, providerRef string) (*entity.Withdrawal, error) {
+	// Note : Assure-toi que 'withdrawalSelectCols' est bien la constante utilisée dans ton fichier pour les colonnes SELECT.
+	// Si elle s'appelle différemment (ex: withdrawalColumns), adapte le nom ici.
+	query := `SELECT ` + withdrawalSelectCols + ` FROM withdrawals WHERE provider_ref = $1 FOR UPDATE`
+	return r.scan(r.queryRowContext(ctx, query, providerRef))
+}
