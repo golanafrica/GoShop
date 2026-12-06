@@ -117,6 +117,21 @@ func (mr *MockWithdrawalRepositoryMockRecorder) FindByProviderRef(ctx, providerR
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindByProviderRef", reflect.TypeOf((*MockWithdrawalRepository)(nil).FindByProviderRef), ctx, providerRef)
 }
 
+// FindByProviderRefForUpdate mocks base method.
+func (m *MockWithdrawalRepository) FindByProviderRefForUpdate(ctx context.Context, providerRef string) (*entity.Withdrawal, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FindByProviderRefForUpdate", ctx, providerRef)
+	ret0, _ := ret[0].(*entity.Withdrawal)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FindByProviderRefForUpdate indicates an expected call of FindByProviderRefForUpdate.
+func (mr *MockWithdrawalRepositoryMockRecorder) FindByProviderRefForUpdate(ctx, providerRef any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindByProviderRefForUpdate", reflect.TypeOf((*MockWithdrawalRepository)(nil).FindByProviderRefForUpdate), ctx, providerRef)
+}
+
 // FindByShopID mocks base method.
 func (m *MockWithdrawalRepository) FindByShopID(ctx context.Context, shopID uuid.UUID, limit, offset int) ([]*entity.Withdrawal, error) {
 	m.ctrl.T.Helper()

@@ -41,6 +41,10 @@ type WithdrawalRepository interface {
 	// Retourne (true, nil) si la mise à jour a eu lieu, (false, nil) si le statut a changé.
 	RecordCompensationAttemptIfPending(ctx context.Context, withdrawalID uuid.UUID, reason string) (bool, error)
 
+	// FindByProviderRefForUpdate verrouille le retrait par provider_ref (FOR UPDATE).
+	// À utiliser uniquement à l'intérieur d'une transaction pour éviter les races conditions entre webhooks.
+	FindByProviderRefForUpdate(ctx context.Context, providerRef string) (*entity.Withdrawal, error)
+
 	// WithTX retourne le repository attache a une transaction
 	WithTX(tx Tx) WithdrawalRepository
 }
