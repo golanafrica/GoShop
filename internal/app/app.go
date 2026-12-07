@@ -1026,6 +1026,14 @@ func (a *App) setupRouter() {
 		txmanagerRepo,
 	)
 
+	// 🆕 PR-111 : Refund Recovery Scheduler
+	refundRecoverySched := appscheduler.NewRefundRecoveryScheduler(
+		a.DB,
+		paymentRepo,
+		a.Logger.Logger,
+	)
+	a.Logger.Info().Msg("✅ PR-111 Refund recovery scheduler initialized")
+
 	customerHandler := customerhandler.NewCustomerHandler(
 		postgresCustomerRepo,
 		postgresUserRepo,
@@ -1621,6 +1629,11 @@ func (a *App) setupRouter() {
 		notifRetrySchedule = "*/15 * * * *"
 	}
 
+	refundRecoverySchedule := os.Getenv("REFUND_RECOVERY_SCHEDULE")
+	if refundRecoverySchedule == "" {
+		refundRecoverySchedule = "*/15 * * * *"
+	}
+
 	// 🆕 PR-3 : Configuration du planning de récupération des webhooks
 	webhookRecoverySchedule := os.Getenv("WEBHOOK_RECOVERY_SCHEDULE")
 	if webhookRecoverySchedule == "" {
@@ -1645,6 +1658,7 @@ func (a *App) setupRouter() {
 		notificationRetrySched,
 		paymentReconcilSched,
 		webhookRecoverySched, // 🆕 PR-3
+		refundRecoverySched,  // 🆕 PR-111
 		a.Logger.Logger,
 		cronSchedule,
 		onlinePaymentSchedule,
@@ -1657,6 +1671,7 @@ func (a *App) setupRouter() {
 		notifRetrySchedule,
 		paymentReconcilSchedule,
 		webhookRecoverySchedule, // 🆕 PR-3
+		refundRecoverySchedule,  // 🆕 PR-111
 	)
 
 	if err := a.Scheduler.Start(); err != nil {
@@ -1674,6 +1689,7 @@ func (a *App) setupRouter() {
 			Str("notification_retry_schedule", notifRetrySchedule).
 			Str("payment_reconcil_schedule", paymentReconcilSchedule).
 			Str("webhook_recovery_schedule", webhookRecoverySchedule). // 🆕 PR-3
+			Str("refund_recovery_schedule", refundRecoverySchedule).
 			Msg("All schedulers started successfully")
 	}
 
