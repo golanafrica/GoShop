@@ -77,9 +77,14 @@ func (uc *RedeemTontineVoucherUsecase) Execute(ctx context.Context, req *RedeemT
 	available := int64(0)
 	held := int64(0)
 
-	// 🆕 PR-3 Bis FIX : 1. Libérer le held EN PREMIER (si applicable)
+	// 🆕 PR-116 : Fail-closed si des fonds sont held mais que le usecase de release est absent
+	if voucher.HeldAmountCents > 0 && uc.releaseHeldUC == nil {
+		return nil, fmt.Errorf("releaseHeldUC is required to release held funds for voucher %s", voucher.VoucherCode)
+	}
+
+	// 1. Libérer le held EN PREMIER (si applicable)
 	// Cela garantit que si la libération échoue, le voucher reste "valid" et peut être réessayé.
-	if voucher.HeldAmountCents > 0 && uc.releaseHeldUC != nil {
+	if voucher.HeldAmountCents > 0 {
 		refType := "tontine_voucher"
 		refID := voucher.ID
 		desc := fmt.Sprintf("Release held after redeem voucher %s", voucher.VoucherCode)
@@ -103,7 +108,7 @@ func (uc *RedeemTontineVoucherUsecase) Execute(ctx context.Context, req *RedeemT
 		held = resp.HeldCents
 	}
 
-	// 🆕 PR-3 Bis FIX : 2. Marquer redeemed UNIQUEMENT si la libération a réussi (ou s'il n'y avait rien à libérer)
+	// 2. Marquer redeemed UNIQUEMENT si la libération a réussi (ou s'il n'y avait rien à libérer)
 	if err := uc.voucherRepo.Redeem(ctx, req.VoucherCode, req.RedeemedBy); err != nil {
 		// Cas rare mais critique : fonds libérés mais mise à jour DB échouée.
 		// Nécessite une intervention manuelle pour marquer le voucher comme redeemed.
