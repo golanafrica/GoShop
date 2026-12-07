@@ -21,7 +21,7 @@
       - DB_HOST=db
       - DB_USER=${DB_USER:-postgres}
       - DB_PORT=5432
-      - DB_PASSWORD=${DB_PASSWORD:-root}
+      - DB_PASSWORD=${DB_PASSWORD} # 🆕 PR-121 : Suppression du fallback :-root
       - DB_NAME=${DB_NAME:-goshop_db}
       - DB_SSLMODE=${DB_SSLMODE:-disable}
       - REDIS_HOST=redis
@@ -53,7 +53,7 @@
       - DB_HOST=db
       - DB_PORT=5432
       - DB_USER=${DB_USER:-postgres}
-      - DB_PASSWORD=${DB_PASSWORD:-root}
+      - DB_PASSWORD=${DB_PASSWORD} # 🆕 PR-121 : Suppression du fallback :-root
       - DB_NAME=${DB_NAME:-goshop_db}
       - MIGRATIONS_DIR=/migrations
     volumes:
@@ -75,7 +75,7 @@
       - .env
     environment:
       POSTGRES_USER: ${DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-root}
+      POSTGRES_PASSWORD: ${DB_PASSWORD} # 🆕 PR-121 : Suppression du fallback :-root
       POSTGRES_DB: ${DB_NAME:-goshop_db}
     ports:
       # 🆕 PR-7 FIX : Bind à 127.0.0.1 pour empêcher l'exposition publique
@@ -131,7 +131,7 @@
     restart: unless-stopped
 
   # -------------------------------
-  # SERVICE : Alertmanager (🆕 PR-120)
+  # SERVICE : Alertmanager
   # -------------------------------
   alertmanager:
     image: prom/alertmanager:v0.27.0
@@ -173,9 +173,8 @@
     env_file:
       - .env
     environment:
-      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
-      # 🆕 PR-7 FIX : Suppression du fallback 'admin'. Doit être défini dans .env
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD}
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER} # 🆕 PR-121 : Suppression du fallback :-admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD} # Déjà sécurisé (pas de fallback)
       - GF_USERS_ALLOW_SIGN_UP=false
       - GF_LOG_LEVEL=info
       - GF_INSTALL_PLUGINS=grafana-clock-panel
@@ -187,7 +186,7 @@
     depends_on:
       - prometheus
       - loki
-      - alertmanager # 🆕 PR-120 : Grafana peut maintenant se connecter à Alertmanager
+      - alertmanager
     restart: unless-stopped
 
   # -------------------------------
@@ -210,4 +209,4 @@ volumes:
   grafana_data:
   prometheus_data:
   loki_data:
-  alertmanager_data:  # 🆕 PR-120
+  alertmanager_data:
