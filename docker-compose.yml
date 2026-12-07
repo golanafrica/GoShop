@@ -131,6 +131,22 @@
     restart: unless-stopped
 
   # -------------------------------
+  # SERVICE : Alertmanager (🆕 PR-120)
+  # -------------------------------
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: goshop-alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--storage.path=/alertmanager'
+    restart: unless-stopped
+
+  # -------------------------------
   # SERVICE : Loki
   # -------------------------------
   loki:
@@ -171,6 +187,7 @@
     depends_on:
       - prometheus
       - loki
+      - alertmanager # 🆕 PR-120 : Grafana peut maintenant se connecter à Alertmanager
     restart: unless-stopped
 
   # -------------------------------
@@ -193,3 +210,4 @@ volumes:
   grafana_data:
   prometheus_data:
   loki_data:
+  alertmanager_data:  # 🆕 PR-120

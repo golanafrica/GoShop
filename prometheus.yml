@@ -43,3 +43,11 @@ scrape_configs:
     scrape_interval: 15s
     static_configs:
       - targets: ['grafana:3000']
+
+# ========================================
+# Alertmanager (🆕 PR-120)
+# ========================================
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']
