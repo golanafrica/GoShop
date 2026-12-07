@@ -176,7 +176,7 @@ func TestRedeemTontineVoucherUsecase_VoucherNotBelongToShop(t *testing.T) {
 		ShopID:      otherShopID.String(), // Différent du shop dans le contexte
 		VoucherCode: "VOUCHER123",
 		Status:      entity.VoucherStatusGenerated,
-		ExpiresAt:   time.Now().Add(24 * time.Hour), // 🆕 Date d'expiration valide
+		ExpiresAt:   time.Now().Add(24 * time.Hour),
 	}
 
 	mockVoucherRepo.EXPECT().
@@ -251,7 +251,7 @@ func TestRedeemTontineVoucherUsecase_VoucherNotValid_Expired(t *testing.T) {
 		ShopID:      shopID.String(), // Même shop
 		VoucherCode: "VOUCHER123",
 		Status:      entity.VoucherStatusGenerated,
-		ExpiresAt:   time.Now().Add(-24 * time.Hour), // 🆕 Expiré (hier)
+		ExpiresAt:   time.Now().Add(-24 * time.Hour), // Expiré (hier)
 	}
 
 	mockVoucherRepo.EXPECT().
@@ -264,7 +264,6 @@ func TestRedeemTontineVoucherUsecase_VoucherNotValid_Expired(t *testing.T) {
 	assert.Nil(t, resp)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "voucher is not redeemable")
-	// Note: le message d'erreur ne contient pas "status=expired" car IsValid() échoue sur la date
 }
 
 func TestRedeemTontineVoucherUsecase_RedeemFails(t *testing.T) {
@@ -283,12 +282,12 @@ func TestRedeemTontineVoucherUsecase_RedeemFails(t *testing.T) {
 		RedeemedBy:  "user-123",
 	}
 
-	// 🆕 FIX : HeldAmountCents à 0 pour éviter d'appeler releaseHeldUC (qui n'est pas mocké et provoquerait un panic)
+	// HeldAmountCents à 0 pour éviter d'appeler releaseHeldUC (qui n'est pas mocké)
 	// Cela permet de tester purement l'échec de la méthode Redeem.
 	voucher := &entity.TontineVoucher{
 		ID:              uuid.New().String(),
 		GroupID:         uuid.New().String(),
-		ShopID:          shopID.String(), // Même shop
+		ShopID:          shopID.String(),
 		VoucherCode:     "VOUCHER123",
 		Status:          entity.VoucherStatusGenerated,
 		HeldAmountCents: 0,
@@ -322,11 +321,6 @@ func TestRedeemTontineVoucherUsecase_Success_WithHeldRelease(t *testing.T) {
 
 	mockVoucherRepo := mockrepo.NewMockTontineVoucherRepository(ctrl)
 
-	// Mock pour ReleaseHeldWalletUsecase
-	// Note: On ne peut pas mocker facilement ReleaseHeldWalletUsecase car c'est une struct,
-	// pas une interface. On va donc tester avec releaseHeldUC = nil pour ce test.
-	// Dans un vrai scénario, tu devrais créer une interface pour ReleaseHeldWalletUsecase.
-
 	uc := NewRedeemTontineVoucherUsecase(mockVoucherRepo, nil) // nil pour releaseHeldUC
 
 	shopID := uuid.New()
@@ -339,11 +333,11 @@ func TestRedeemTontineVoucherUsecase_Success_WithHeldRelease(t *testing.T) {
 	voucher := &entity.TontineVoucher{
 		ID:              uuid.New().String(),
 		GroupID:         uuid.New().String(),
-		ShopID:          shopID.String(), // Même shop
+		ShopID:          shopID.String(),
 		VoucherCode:     "VOUCHER123",
 		Status:          entity.VoucherStatusGenerated,
-		HeldAmountCents: 0,                              // Pas de held pour éviter d'appeler releaseHeldUC
-		ExpiresAt:       time.Now().Add(24 * time.Hour), // 🆕 Date d'expiration valide
+		HeldAmountCents: 0, // Pas de held pour éviter d'appeler releaseHeldUC
+		ExpiresAt:       time.Now().Add(24 * time.Hour),
 	}
 
 	mockVoucherRepo.EXPECT().
@@ -386,11 +380,11 @@ func TestRedeemTontineVoucherUsecase_Success_ZeroHeldAmount(t *testing.T) {
 	voucher := &entity.TontineVoucher{
 		ID:              uuid.New().String(),
 		GroupID:         uuid.New().String(),
-		ShopID:          shopID.String(), // Même shop
+		ShopID:          shopID.String(),
 		VoucherCode:     "VOUCHER123",
 		Status:          entity.VoucherStatusGenerated,
-		HeldAmountCents: 0,                              // Zéro, donc pas de release
-		ExpiresAt:       time.Now().Add(24 * time.Hour), // 🆕 Date d'expiration valide
+		HeldAmountCents: 0, // Zéro, donc pas de release
+		ExpiresAt:       time.Now().Add(24 * time.Hour),
 	}
 
 	mockVoucherRepo.EXPECT().
@@ -403,8 +397,6 @@ func TestRedeemTontineVoucherUsecase_Success_ZeroHeldAmount(t *testing.T) {
 		Return(nil).
 		Times(1)
 
-	// Pas d'appel à releaseHeldUC car HeldAmountCents == 0
-
 	resp, err := uc.Execute(ctx, req)
 
 	require.NoError(t, err)
@@ -415,10 +407,10 @@ func TestRedeemTontineVoucherUsecase_Success_ZeroHeldAmount(t *testing.T) {
 }
 
 // ============================================================
-// TESTS EDGE CASES
+// 🆕 TESTS EDGE CASES (Mis à jour pour PR-116)
 // ============================================================
 
-func TestRedeemTontineVoucherUsecase_NilReleaseHeldUC(t *testing.T) {
+func TestRedeemTontineVoucherUsecase_NilReleaseHeldUC_FailClosed(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
@@ -437,11 +429,11 @@ func TestRedeemTontineVoucherUsecase_NilReleaseHeldUC(t *testing.T) {
 	voucher := &entity.TontineVoucher{
 		ID:              uuid.New().String(),
 		GroupID:         uuid.New().String(),
-		ShopID:          shopID.String(), // Même shop
+		ShopID:          shopID.String(),
 		VoucherCode:     "VOUCHER123",
 		Status:          entity.VoucherStatusGenerated,
-		HeldAmountCents: 5000,                           // Même avec held > 0, releaseHeldUC est nil
-		ExpiresAt:       time.Now().Add(24 * time.Hour), // 🆕 Date d'expiration valide
+		HeldAmountCents: 5000, // 🆕 PR-116 : > 0, donc ça DOIT échouer car releaseHeldUC est nil
+		ExpiresAt:       time.Now().Add(24 * time.Hour),
 	}
 
 	mockVoucherRepo.EXPECT().
@@ -449,19 +441,14 @@ func TestRedeemTontineVoucherUsecase_NilReleaseHeldUC(t *testing.T) {
 		Return(voucher, nil).
 		Times(1)
 
-	mockVoucherRepo.EXPECT().
-		Redeem(ctx, "VOUCHER123", "user-123").
-		Return(nil).
-		Times(1)
+	// 🆕 PR-116 FIX : On ne doit PAS appeler Redeem() car le usecase doit fail-closed avant.
 
 	resp, err := uc.Execute(ctx, req)
 
-	// Devrait réussir même sans releaseHeldUC (nil-safe)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, "VOUCHER123", resp.VoucherCode)
-	assert.Equal(t, "redeemed", resp.Status)
-	assert.Equal(t, int64(0), resp.ReleasedCents) // Pas de release car UC est nil
+	// Assertions : L'erreur doit être propagée, pas avalée
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "releaseHeldUC is required to release held funds")
+	assert.Nil(t, resp)
 }
 
 // ============================================================
