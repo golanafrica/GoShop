@@ -148,7 +148,6 @@ func (s *CompensationPendingScheduler) tooRecent(w *entity.Withdrawal) bool {
 	return time.Since(*w.LastCompensationAt) < time.Duration(s.minAgeSeconds)*time.Second
 }
 
-// 🆕 PR-1 FIX : Processus 100% atomique pour le succès, avec persistance d'audit garantie en cas d'échec.
 func (s *CompensationPendingScheduler) processOne(ctx context.Context, w *entity.Withdrawal) error {
 	log := s.logger.With().Str("withdrawal_id", w.ID.String()).Logger()
 
@@ -206,9 +205,10 @@ func (s *CompensationPendingScheduler) processOne(ctx context.Context, w *entity
 	// 5. Exécuter le crédit DANS la même transaction
 	_, err = s.creditWalletUC.ProcessCreditWithinTx(shopCtx, tx, req)
 	if err != nil {
-		// Libérer le verrou immédiatement
+		// 🆕 PR-111 FIX : Libérer le verrou immédiatement et FAIL-CLOSED si le rollback échoue
 		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-			log.Error().Err(rbErr).Msg("failed to rollback compensation tx")
+			log.Error().Err(rbErr).Msg("CRITICAL: failed to rollback compensation tx — aborting attempt persistence")
+			return fmt.Errorf("failed to rollback compensation tx for %s: %w (original: %v)", w.ID, rbErr, err)
 		}
 		committed = true
 
@@ -231,6 +231,7 @@ func (s *CompensationPendingScheduler) processOne(ctx context.Context, w *entity
 		}
 		return fmt.Errorf("credit reverse failed: %w", err)
 	}
+
 	// 6. Succès du crédit : on passe le retrait à 'failed' de manière atomique dans la MÊME tx
 	msg := "compensation resolved by retry job (payout reverse applied)"
 	if markErr := currentW.MarkFailed(msg); markErr != nil {
