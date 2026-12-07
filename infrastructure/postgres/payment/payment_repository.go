@@ -775,10 +775,12 @@ func (r *PaymentRepositoryPostgres) UpdatePaymentRefundStatus(
 	if providerErr != "" {
 		pe = providerErr
 	}
+	// 🆕 PR-114 : Mise à jour conditionnelle — ne jamais écraser un statut terminal
 	query := `
 		UPDATE payment_refunds
 		SET status = $1, provider_error = $2, updated_at = NOW()
 		WHERE id = $3
+		  AND status NOT IN ('completed', 'failed')
 	`
 	res, err := r.execContext(ctx, query, string(status), pe, id)
 	if err != nil {
@@ -786,7 +788,8 @@ func (r *PaymentRepositoryPostgres) UpdatePaymentRefundStatus(
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("payment refund not found: %s", id)
+		// Soit le refund n'existe pas, soit il est déjà terminal
+		return fmt.Errorf("payment refund not found or already terminal: %s", id)
 	}
 	return nil
 }
