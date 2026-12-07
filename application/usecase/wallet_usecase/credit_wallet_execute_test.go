@@ -532,7 +532,6 @@ func TestCreditWalletUsecase_IdempotencySkip_WhenCompletedExists(t *testing.T) {
 	assert.Equal(t, int64(10000), resp.AmountCents)
 }
 
-// 🆕 PR-4 FIX : Teste que l'idempotence rejette une requête avec un montant différent
 func TestCreditWalletUsecase_IdempotencyMismatch_ReturnsError(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -543,7 +542,6 @@ func TestCreditWalletUsecase_IdempotencyMismatch_ReturnsError(t *testing.T) {
 	refType := "order"
 	refID := "order-mismatch"
 
-	// La requête demande 15000, mais la transaction existante a un gross de 10000
 	req := &walletusecase.CreditWalletRequest{
 		ShopID:          shopID.String(),
 		AmountCents:     15000,
@@ -579,7 +577,6 @@ func TestCreditWalletUsecase_IdempotencyMismatch_ReturnsError(t *testing.T) {
 
 	txnRepo.EXPECT().FindByReferenceID(gomock.Any(), refType, refID).Return(existing, nil)
 
-	// Le rollback doit être appelé car l'erreur d'idempotence arrête le processus
 	mockTx.EXPECT().Rollback().Return(nil)
 
 	resp, err := uc.Execute(ctx, req)
@@ -587,4 +584,63 @@ func TestCreditWalletUsecase_IdempotencyMismatch_ReturnsError(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, resp)
 	assert.Contains(t, err.Error(), "idempotency conflict: gross amount mismatch")
+}
+
+// ============================================================
+// 🆕 PR-119 FIX : Teste le rejet sur mismatch de montant pour les transactions legacy
+// ============================================================
+func TestCreditWalletUsecase_IdempotencyMismatch_Legacy_ReturnsError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	uc, walletRepo, txnRepo, escrowRepo, txManager := newCreditWalletUsecase(ctrl)
+
+	ctx, shopID := walletTestContext()
+	refType := "order"
+	refID := "order-legacy-mismatch"
+
+	// La requête demande 15000, mais la transaction legacy existante a un AmountCents de 10000 et GrossAmountCents est nil
+	req := &walletusecase.CreditWalletRequest{
+		ShopID:          shopID.String(),
+		AmountCents:     15000,
+		TransactionType: entity.WalletTxSaleCredit,
+		ReferenceType:   &refType,
+		ReferenceID:     &refID,
+	}
+
+	mockTx := mockrepo.NewMockTx(ctrl)
+	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet.BalanceCents = 25000
+
+	// Legacy transaction : GrossAmountCents est nil
+	existing := &entity.WalletTransaction{
+		ID:                "txn-legacy",
+		ShopID:            req.ShopID,
+		TransactionType:   entity.WalletTxSaleCredit,
+		AmountCents:       10000,
+		GrossAmountCents:  nil, // 🆕 PR-119 : Transaction legacy
+		BalanceAfterCents: 25000,
+		Status:            entity.WalletTxCompleted,
+	}
+
+	expectWalletRepoWithTXSelf(walletRepo, mockTx)
+	expectTxnRepoWithTXSelf(txnRepo, mockTx)
+
+	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+
+	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
+	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), refID).Return(nil, sql.ErrNoRows).AnyTimes()
+
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+
+	txnRepo.EXPECT().FindByReferenceID(gomock.Any(), refType, refID).Return(existing, nil)
+
+	mockTx.EXPECT().Rollback().Return(nil)
+
+	resp, err := uc.Execute(ctx, req)
+
+	assert.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Contains(t, err.Error(), "idempotency conflict: amount mismatch on legacy transaction")
+	assert.Contains(t, err.Error(), "manual reconciliation required")
 }
