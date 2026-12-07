@@ -4,6 +4,7 @@ import (
 	authentity "Goshop/domain/auth_entity"
 	authrepository "Goshop/domain/repository/auth_repository"
 	"database/sql"
+	"fmt"
 	"time"
 )
 
@@ -44,9 +45,24 @@ func (r *RefreshSessionPostgres) FindByID(id string) (*authentity.RefreshSession
 }
 
 func (r *RefreshSessionPostgres) Revoke(id string) error {
+	// 🆕 PR-118 : Révocation conditionnelle — uniquement si encore active et non expirée
 	query := `
-	UPDATE refresh_sessions SET revoked = true WHERE id = $1
+		UPDATE refresh_sessions
+		SET revoked = true
+		WHERE id = $1
+		  AND revoked = false
+		  AND expires_at > NOW()
 	`
-	_, err := r.db.Exec(query, id)
-	return err
+	res, err := r.db.Exec(query, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("refresh session not found, already revoked, or expired: %s", id)
+	}
+	return nil
 }
