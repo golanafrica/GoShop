@@ -296,9 +296,9 @@ func (s *WalletGraceExpiryScheduler) processExpiredWallet(ctx context.Context, r
 }
 
 func (s *WalletGraceExpiryScheduler) notifyAdmin(ctx context.Context, wallet *entity.MerchantWallet) error {
+	// 🆕 PR-117 : Fail-closed si le service de notification est absent
 	if s.notifService == nil {
-		s.logger.Warn().Msg("Notification service not available, skipping admin notification")
-		return nil
+		return fmt.Errorf("notification service is required but not configured")
 	}
 
 	frozenUntilStr := "unknown"
@@ -307,8 +307,10 @@ func (s *WalletGraceExpiryScheduler) notifyAdmin(ctx context.Context, wallet *en
 	}
 
 	message := fmt.Sprintf(
-		"🚨 Wallet grace period expired for shop %s\nFrozen until: %s\nDebt: %d cents\nAction required: Review and escalate if necessary",
-		wallet.ShopID, frozenUntilStr, wallet.DebtCents,
+		"🚨 Wallet grace period expired for shop %s (debt: %d cents, frozen until: %s)",
+		wallet.ShopID,
+		wallet.DebtCents,
+		frozenUntilStr,
 	)
 
 	req := &service.NotificationRequest{
