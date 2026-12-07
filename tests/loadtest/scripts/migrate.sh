@@ -22,6 +22,15 @@ until psql -h "$HOST" -p "$PORT" -U "$USER" -d "$NAME" -c "SELECT 1" >/dev/null 
 done
 echo "==> Postgres is ready"
 
+# 🆕 PR-123 : Verrou advisory pour empêcher les migrations concurrentes
+LOCK_ID=99990
+echo "==> Acquiring migration advisory lock ($LOCK_ID)..."
+psql -h "$HOST" -p "$PORT" -U "$USER" -d "$NAME" -c "SELECT pg_advisory_lock($LOCK_ID);" >/dev/null
+echo "==> Lock acquired"
+
+# Libérer le verrou à la fin (même en cas d'erreur)
+trap 'psql -h "$HOST" -p "$PORT" -U "$USER" -d "$NAME" -c "SELECT pg_advisory_unlock($LOCK_ID);" >/dev/null 2>&1 || true' EXIT
+
 psql -h "$HOST" -p "$PORT" -U "$USER" -d "$NAME" -v ON_ERROR_STOP=1 <<'SQL'
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version    text PRIMARY KEY,
