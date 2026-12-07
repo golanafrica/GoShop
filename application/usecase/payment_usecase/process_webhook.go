@@ -267,7 +267,14 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		}
 	}
 
-	if needsEscrowCreation && (event.Status == entity.PaymentStatusSuccess || paymentEntity.Status == entity.PaymentStatusSuccess) {
+	// 🆕 PR-113 : Ne jamais créer d'escrow si le paiement est déjà terminal failed
+	// ou si l'événement n'est pas un succès explicite.
+	shouldCreateEscrow := needsEscrowCreation &&
+		event.Status == entity.PaymentStatusSuccess &&
+		paymentEntity.Status != entity.PaymentStatusFailed &&
+		paymentEntity.Status != entity.PaymentStatusCancelled
+
+	if shouldCreateEscrow {
 		ApplyPayInChannelFromMeta(paymentEntity, event.Metadata, logger)
 
 		isCredit := paymentEntity.ReferenceType != nil && (*paymentEntity.ReferenceType == "credit_installment" || *paymentEntity.ReferenceType == "credit_down_payment")
