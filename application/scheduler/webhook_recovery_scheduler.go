@@ -75,13 +75,15 @@ func (s *WebhookRecoveryScheduler) Run(ctx context.Context) error {
 	log.Info().Int("count", len(stuckWebhooks)).Msg("Loaded stuck webhooks")
 
 	recovered, failed := 0, 0
-	var jobErrs []error // 🆕 PR-4 FIX : Collecter les erreurs pour errors.Join
+	var jobErrs []error
 
 	for _, wh := range stuckWebhooks {
-		// 🆕 PR-4 FIX : Incrémenter le compteur AVANT le traitement pour éviter les boucles infinies
-		// en cas de crash pendant le traitement.
+		// 🆕 PR-115 : Fail-closed — ne pas traiter si l'incrément échoue
 		if incErr := s.paymentRepo.IncrementWebhookRetryCount(ctx, wh.Provider, wh.ExternalID); incErr != nil {
-			log.Error().Err(incErr).Str("external_id", wh.ExternalID).Msg("Failed to increment retry count")
+			log.Error().Err(incErr).Str("external_id", wh.ExternalID).Msg("Failed to increment retry count — skipping webhook")
+			failed++
+			jobErrs = append(jobErrs, fmt.Errorf("webhook %s: increment retry: %w", wh.ExternalID, incErr))
+			continue
 		}
 
 		if err := s.processOne(ctx, wh); err != nil {
@@ -95,7 +97,7 @@ func (s *WebhookRecoveryScheduler) Run(ctx context.Context) error {
 
 	log.Info().Int("recovered", recovered).Int("failed", failed).Msg("Webhook recovery job completed")
 
-	// 🆕 PR-4 FIX : Remonter une erreur agrégée si des échecs ont eu lieu
+	// Remonter une erreur agrégée si des échecs ont eu lieu
 	if len(jobErrs) > 0 {
 		return fmt.Errorf("webhook recovery completed with %d failures: %w", failed, errors.Join(jobErrs...))
 	}
