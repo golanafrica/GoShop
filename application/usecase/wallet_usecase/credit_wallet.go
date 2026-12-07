@@ -505,8 +505,14 @@ func assertIdempotentCreditMatch(existing *entity.WalletTransaction, req *Credit
 			return fmt.Errorf("idempotency conflict: gross amount mismatch (existing=%d, requested=%d)", *existing.GrossAmountCents, req.AmountCents)
 		}
 	} else {
+		// 🆕 PR-119 : Transaction legacy (avant gross_amount_cents)
+		// On compare AmountCents. Un mismatch peut être légitime (ancien debt sweep)
+		// mais on refuse par sécurité pour éviter un double crédit.
 		if existing.AmountCents != req.AmountCents {
-			return fmt.Errorf("idempotency conflict: amount mismatch on legacy transaction (existing=%d, requested=%d)", existing.AmountCents, req.AmountCents)
+			return fmt.Errorf(
+				"idempotency conflict: amount mismatch on legacy transaction (existing=%d, requested=%d) — manual reconciliation required",
+				existing.AmountCents, req.AmountCents,
+			)
 		}
 	}
 
