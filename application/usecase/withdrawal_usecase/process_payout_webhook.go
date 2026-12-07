@@ -163,23 +163,32 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 		return fmt.Errorf("invalid withdrawal amount_cents for refund: %d", refundAmount)
 	}
 
-	// Idempotence ledger : reverse déjà posé (ex: P0-A synchrone avec même ref)
-	if uc.txnRepo != nil {
-		refType := "withdrawal_reversal"
-		existing, findErr := uc.txnRepo.WithTX(tx).FindByReferenceID(ctx, refType, withdrawalID)
-		if findErr == nil && existing != nil && existing.Status == entity.WalletTxCompleted {
-			logger.Info().
-				Str("withdrawal_id", withdrawalID).
-				Str("existing_txn", existing.ID).
-				Msg("Ledger withdrawal_reversal already present — skip balance refund")
+	// 🆕 PR-112 : Ledger obligatoire pour l'idempotence du reverse
+	if uc.txnRepo == nil {
+		return fmt.Errorf("txnRepo is required for payout reverse idempotence")
+	}
 
-			if err := withdrawal.MarkFailed(reason); err != nil {
-				logger.Warn().Err(err).Msg("MarkFailed after existing reversal")
-			} else if err := withdrawalRepoTx.Update(ctx, withdrawal); err != nil {
-				return fmt.Errorf("failed to update withdrawal status: %w", err)
-			}
-			return nil
+	// Idempotence ledger : reverse déjà posé (ex: P0-A synchrone avec même ref)
+	refType := "withdrawal_reversal"
+	existing, findErr := uc.txnRepo.WithTX(tx).FindByReferenceID(ctx, refType, withdrawalID)
+
+	// 🆕 PR-112 : Erreur SQL = fail-closed (on ne distingue plus "nil" de l'erreur, on gère l'erreur explicitement)
+	if findErr != nil && !errors.Is(findErr, repository.ErrWalletTransactionNotFound) {
+		return fmt.Errorf("failed to check existing withdrawal_reversal: %w", findErr)
+	}
+
+	if existing != nil && existing.Status == entity.WalletTxCompleted {
+		logger.Info().
+			Str("withdrawal_id", withdrawalID).
+			Str("existing_txn", existing.ID).
+			Msg("Ledger withdrawal_reversal already present — skip balance refund")
+
+		if err := withdrawal.MarkFailed(reason); err != nil {
+			logger.Warn().Err(err).Msg("MarkFailed after existing reversal")
+		} else if err := withdrawalRepoTx.Update(ctx, withdrawal); err != nil {
+			return fmt.Errorf("failed to update withdrawal status: %w", err)
 		}
+		return nil
 	}
 
 	if err := withdrawal.MarkFailed(reason); err != nil {
@@ -203,30 +212,28 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 		return fmt.Errorf("failed to refund wallet: %w", err)
 	}
 
-	if uc.txnRepo != nil {
-		refType := "withdrawal_reversal"
-		refID := withdrawalID
-		desc := fmt.Sprintf("Payout webhook reverse for withdrawal %s (%s)", withdrawalID, reason)
-		txn := &entity.WalletTransaction{
-			ID:                uuid.New().String(),
-			ShopID:            shopID,
-			TransactionType:   entity.WalletTxDeposit,
-			AmountCents:       refundAmount,
-			BalanceAfterCents: wallet.BalanceCents,
-			ReferenceType:     &refType,
-			ReferenceID:       &refID,
-			Description:       &desc,
-			Status:            entity.WalletTxCompleted,
-		}
-		if err := uc.txnRepo.WithTX(tx).Create(ctx, txn); err != nil {
-			msg := strings.ToLower(err.Error())
-			if strings.Contains(msg, "duplicate key") ||
-				strings.Contains(msg, "unique constraint") ||
-				strings.Contains(msg, "23505") {
-				logger.Info().Msg("Ledger withdrawal_reversal unique hit — treat as idempotent success")
-			} else {
-				return fmt.Errorf("failed to create withdrawal_reversal ledger: %w", err)
-			}
+	// 🆕 PR-112 : Plus de condition "if uc.txnRepo != nil" car il est désormais obligatoire
+	refID := withdrawalID
+	desc := fmt.Sprintf("Payout webhook reverse for withdrawal %s (%s)", withdrawalID, reason)
+	txn := &entity.WalletTransaction{
+		ID:                uuid.New().String(),
+		ShopID:            shopID,
+		TransactionType:   entity.WalletTxDeposit,
+		AmountCents:       refundAmount,
+		BalanceAfterCents: wallet.BalanceCents,
+		ReferenceType:     &refType,
+		ReferenceID:       &refID,
+		Description:       &desc,
+		Status:            entity.WalletTxCompleted,
+	}
+	if err := uc.txnRepo.WithTX(tx).Create(ctx, txn); err != nil {
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "duplicate key") ||
+			strings.Contains(msg, "unique constraint") ||
+			strings.Contains(msg, "23505") {
+			logger.Info().Msg("Ledger withdrawal_reversal unique hit — treat as idempotent success")
+		} else {
+			return fmt.Errorf("failed to create withdrawal_reversal ledger: %w", err)
 		}
 	}
 
