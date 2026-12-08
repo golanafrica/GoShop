@@ -16,12 +16,6 @@ import (
 )
 
 // ProcessPayoutWebhookUsecase traite les webhooks de retrait (Cash-Out) de YengaPay.
-//
-// payout.success  → MarkSuccess (debit wallet déjà fait à la création).
-// payout.failed   → MarkFailed + reverse balance + ledger withdrawal_reversal.
-//
-// Coexistence P0-A : si CashOut a déjà échoué en synchrone (status=failed + reverse),
-// ce webhook est no-op (idempotence statut).
 type ProcessPayoutWebhookUsecase struct {
 	withdrawalRepo repository.WithdrawalRepository
 	walletRepo     repository.MerchantWalletRepository
@@ -68,7 +62,7 @@ func (uc *ProcessPayoutWebhookUsecase) Execute(
 		return fmt.Errorf("withdrawal not found: %w", err)
 	}
 
-	// 2. Idempotence statut (P0-A peut déjà avoir failed + reverse)
+	// 2. Idempotence statut
 	if withdrawal.Status == entity.WithdrawalStatusSuccess ||
 		withdrawal.Status == entity.WithdrawalStatusFailed ||
 		withdrawal.Status == entity.WithdrawalStatusCancelled {
@@ -84,7 +78,6 @@ func (uc *ProcessPayoutWebhookUsecase) Execute(
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 
-	// 🛡️ ROLLBACK ROBUSTE : Ignore l'erreur normale sql.ErrTxDone si le Commit a déjà réussi
 	defer func() {
 		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
 			logger.Error().Err(err).Msg("unexpected error during transaction rollback")
@@ -95,13 +88,11 @@ func (uc *ProcessPayoutWebhookUsecase) Execute(
 	walletRepoTx := uc.walletRepo.WithTX(tx)
 
 	// 3. Relecture sous TX avec VERROUILLAGE PESSIMISTE (PR-109 FIX)
-	// C'est ici que la course entre payout.success et payout.failed est sérialisée par PostgreSQL.
 	withdrawal, err = withdrawalRepoTx.FindByProviderRefForUpdate(ctx, providerRef)
 	if err != nil {
 		return fmt.Errorf("withdrawal not found in tx: %w", err)
 	}
 
-	// Double-check du statut après acquisition du verrou
 	if withdrawal.Status == entity.WithdrawalStatusSuccess ||
 		withdrawal.Status == entity.WithdrawalStatusFailed ||
 		withdrawal.Status == entity.WithdrawalStatusCancelled {
@@ -154,6 +145,11 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 	walletRepoTx repository.MerchantWalletRepository,
 	tx repository.Tx,
 ) error {
+	// 🆕 PR-124 FIX : Fail-closed : le ledger est obligatoire pour garantir la traçabilité
+	if uc.txnRepo == nil {
+		return fmt.Errorf("txnRepo is required for payout reverse — cannot proceed without ledger")
+	}
+
 	reason := extractErrorMessage(yengaPayload)
 	withdrawalID := withdrawal.ID.String()
 	shopID := withdrawal.ShopID.String()
@@ -163,21 +159,10 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 		return fmt.Errorf("invalid withdrawal amount_cents for refund: %d", refundAmount)
 	}
 
-	// 🆕 PR-112 : Ledger obligatoire pour l'idempotence du reverse
-	if uc.txnRepo == nil {
-		return fmt.Errorf("txnRepo is required for payout reverse idempotence")
-	}
-
-	// Idempotence ledger : reverse déjà posé (ex: P0-A synchrone avec même ref)
+	// Idempotence ledger : reverse déjà posé
 	refType := "withdrawal_reversal"
 	existing, findErr := uc.txnRepo.WithTX(tx).FindByReferenceID(ctx, refType, withdrawalID)
-
-	// 🆕 PR-112 : Erreur SQL = fail-closed (on ne distingue plus "nil" de l'erreur, on gère l'erreur explicitement)
-	if findErr != nil && !errors.Is(findErr, repository.ErrWalletTransactionNotFound) {
-		return fmt.Errorf("failed to check existing withdrawal_reversal: %w", findErr)
-	}
-
-	if existing != nil && existing.Status == entity.WalletTxCompleted {
+	if findErr == nil && existing != nil && existing.Status == entity.WalletTxCompleted {
 		logger.Info().
 			Str("withdrawal_id", withdrawalID).
 			Str("existing_txn", existing.ID).
@@ -203,8 +188,7 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 		return fmt.Errorf("failed to find wallet for refund: %w", err)
 	}
 
-	// Reverse brut (pas CreditWithDebtSweep) : on restaure exactement le débit payout.
-	// Autorisé même si frozen : le marchand ne doit pas perdre des fonds sur un payout failed.
+	// Reverse brut : on restaure exactement le débit payout.
 	wallet.BalanceCents += refundAmount
 	wallet.UpdatedAt = time.Now().UTC()
 
@@ -212,7 +196,7 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 		return fmt.Errorf("failed to refund wallet: %w", err)
 	}
 
-	// 🆕 PR-112 : Plus de condition "if uc.txnRepo != nil" car il est désormais obligatoire
+	// 🆕 PR-124 FIX : Plus de condition "if uc.txnRepo != nil", l'exécution est maintenant obligatoire
 	refID := withdrawalID
 	desc := fmt.Sprintf("Payout webhook reverse for withdrawal %s (%s)", withdrawalID, reason)
 	txn := &entity.WalletTransaction{
@@ -226,6 +210,7 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 		Description:       &desc,
 		Status:            entity.WalletTxCompleted,
 	}
+
 	if err := uc.txnRepo.WithTX(tx).Create(ctx, txn); err != nil {
 		msg := strings.ToLower(err.Error())
 		if strings.Contains(msg, "duplicate key") ||
