@@ -205,10 +205,10 @@ func (s *CompensationPendingScheduler) processOne(ctx context.Context, w *entity
 	// 5. Exécuter le crédit DANS la même transaction
 	_, err = s.creditWalletUC.ProcessCreditWithinTx(shopCtx, tx, req)
 	if err != nil {
-		// 🆕 PR-111 FIX : Libérer le verrou immédiatement et FAIL-CLOSED si le rollback échoue
+		// 🆕 PR-124 FIX : Libérer le verrou immédiatement et FAIL-CLOSED si le rollback échoue
 		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-			log.Error().Err(rbErr).Msg("CRITICAL: failed to rollback compensation tx — aborting attempt persistence")
-			return fmt.Errorf("failed to rollback compensation tx for %s: %w (original: %v)", w.ID, rbErr, err)
+			log.Error().Err(rbErr).Msg("CRITICAL: failed to rollback compensation tx — aborting")
+			return fmt.Errorf("failed to rollback compensation tx: %w", rbErr)
 		}
 		committed = true
 
