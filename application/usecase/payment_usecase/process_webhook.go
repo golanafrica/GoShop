@@ -23,12 +23,9 @@ var (
 	ErrWebhookProcessing       = errors.New("webhook processing failed")
 	ErrWebhookAlreadyProcessed = errors.New("webhook already processed")
 	ErrWebhookClaimLost        = errors.New("webhook claim lost to another worker")
-
-	// 🆕 PR-B : rejet explicite d'un rapprochement cross-provider.
 	ErrWebhookProviderMismatch = errors.New("webhook provider does not match payment provider")
 )
 
-// 🆕 C1 AUDIT : Durée du bail de revendication (5 minutes)
 const webhookClaimLease = 5 * time.Minute
 
 type CreditUpdater interface {
@@ -82,6 +79,7 @@ func (uc *ProcessWebhookUsecase) WithCommissionRateRepo(r repository.CommissionR
 	return uc
 }
 
+// Execute traite les webhooks de paiement.
 // 🛡️ A05 FIX : Utilisation d'une valeur de retour nommée (err error) pour permettre au defer de modifier
 // la réponse en cas d'échec de la finalisation de l'inbox après un succès métier.
 func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entity.PaymentProvider, payload []byte, signature string) (err error) {
@@ -167,12 +165,6 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		return fmt.Errorf("%w: payment not found for provider_ref %s", ErrWebhookProcessing, event.ProviderRef)
 	}
 
-	// ============================================================
-	// ✅ PR-B FIX : GARDE FINALE ANTI CROSS-PROVIDER
-	// Indépendante du chemin de matching : même si un futur fallback
-	// oublie le filtre, un webhook ne peut jamais muter le paiement
-	// d'un autre prestataire.
-	// ============================================================
 	if paymentEntity.Provider != providerCode {
 		logger.Error().
 			Str("payment_id", paymentEntity.ID.String()).
@@ -199,6 +191,48 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 
 	persistYengaIDs(paymentEntity, event)
 
+	// 🆕 PR-125 FIX : Retour anticipé si déjà terminal et rien à faire (évite BeginTx inutile)
+	if paymentEntity.IsTerminal() {
+		escrowAlreadyCreated := false
+		if paymentEntity.Metadata != nil {
+			if created, ok := paymentEntity.Metadata["escrow_created"].(bool); ok && created {
+				escrowAlreadyCreated = true
+			}
+		}
+
+		// Déjà terminal + escrow déjà créé, ou statut identique sans besoin d'escrow (OrderID == nil)
+		if escrowAlreadyCreated || (event.Status == paymentEntity.Status && paymentEntity.OrderID == uuid.Nil) {
+			logger.Info().Str("payment_id", paymentEntity.ID.String()).Msg("Payment already terminal, ignoring webhook")
+			return nil
+		}
+	}
+
+	// Verrouiller uniquement si on a besoin de modifier quelque chose
+	tx, txErr := uc.txManager.BeginTx(ctx)
+	if txErr != nil {
+		return fmt.Errorf("failed to begin tx: %w", txErr)
+	}
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			logger.Error().Err(rbErr).Msg("unexpected error during transaction rollback")
+		}
+	}()
+
+	paymentRepoTx := uc.paymentRepo.WithTX(tx)
+	paymentEntity, err = paymentRepoTx.FindByProviderRefForUpdate(ctx, providerCode, event.ProviderRef)
+	if err != nil {
+		return fmt.Errorf("failed to lock payment: %w", err)
+	}
+
+	// Re-vérifier sous verrou
+	if paymentEntity.IsTerminal() && event.Status != paymentEntity.Status {
+		logger.Info().
+			Str("payment_id", paymentEntity.ID.String()).
+			Str("current_status", string(paymentEntity.Status)).
+			Msg("Payment already terminal under lock, ignoring conflicting webhook")
+		return nil
+	}
+
 	needsEscrowCreation := false
 
 	if paymentEntity.IsTerminal() {
@@ -212,7 +246,7 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		if escrowAlreadyCreated {
 			channelChanged := ApplyPayInChannelFromMeta(paymentEntity, event.Metadata, logger)
 			if channelChanged {
-				if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
+				if updateErr := paymentRepoTx.Update(ctx, paymentEntity); updateErr != nil {
 					logger.Error().Err(updateErr).Msg("Failed to persist pay-in channel on already-processed payment")
 				}
 			}
@@ -220,6 +254,9 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 
 			if ensureErr := uc.ensureOrderConfirmed(ctx, paymentEntity, logger); ensureErr != nil {
 				return fmt.Errorf("failed to ensure order confirmed on retry: %w", ensureErr)
+			}
+			if commitErr := tx.Commit(); commitErr != nil {
+				return fmt.Errorf("failed to commit: %w", commitErr)
 			}
 			return nil
 		}
@@ -267,12 +304,12 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		}
 	}
 
-	// 🆕 PR-113 : Ne jamais créer d'escrow si le paiement est déjà terminal failed
-	// ou si l'événement n'est pas un succès explicite.
+	// 🆕 PR-125 FIX : Condition d'escrow renforcée : exclure refunded et expired
 	shouldCreateEscrow := needsEscrowCreation &&
 		event.Status == entity.PaymentStatusSuccess &&
-		paymentEntity.Status != entity.PaymentStatusFailed &&
-		paymentEntity.Status != entity.PaymentStatusCancelled
+		paymentEntity.Status == entity.PaymentStatusSuccess &&
+		paymentEntity.Status != entity.PaymentStatusRefunded &&
+		paymentEntity.Status != entity.PaymentStatusExpired
 
 	if shouldCreateEscrow {
 		ApplyPayInChannelFromMeta(paymentEntity, event.Metadata, logger)
@@ -299,11 +336,6 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 			paymentEntity.CommissionCents = settlement.CommissionCents
 
 			if settlement.MerchantNetCents > 0 && uc.escrowRepo != nil {
-				// ============================================================
-				// ✅ PR-B FIX : TRANSACTION OBLIGATOIRE
-				// L'ancienne branche sans TX pouvait créer l'escrow sans
-				// persister escrow_created → double escrow au retry.
-				// ============================================================
 				if uc.txManager == nil {
 					return fmt.Errorf(
 						"txManager is required for atomic escrow creation (payment=%s): refusing non-transactional path to prevent duplicate escrow",
@@ -326,17 +358,7 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 					UpdatedAt:           now,
 				}
 
-				tx, txErr := uc.txManager.BeginTx(ctx)
-				if txErr != nil {
-					return fmt.Errorf("failed to begin tx: %w", txErr)
-				}
-
-				defer func() {
-					if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-						logger.Error().Err(rbErr).Msg("unexpected error during transaction rollback")
-					}
-				}()
-
+				// 🆕 PR-125 FIX : Utiliser la transaction existante (tx), pas de BeginTx imbriqué
 				if createErr := uc.escrowRepo.WithTX(tx).Create(ctx, escrow); createErr != nil {
 					return fmt.Errorf("failed to create escrow: %w", createErr)
 				}
@@ -346,7 +368,7 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 				}
 				paymentEntity.Metadata["escrow_created"] = true
 
-				if updateErr := uc.paymentRepo.WithTX(tx).Update(ctx, paymentEntity); updateErr != nil {
+				if updateErr := paymentRepoTx.Update(ctx, paymentEntity); updateErr != nil {
 					return fmt.Errorf("failed to update payment with escrow flag: %w", updateErr)
 				}
 
@@ -373,8 +395,12 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		}
 	}
 
-	if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
+	if updateErr := paymentRepoTx.Update(ctx, paymentEntity); updateErr != nil {
 		return fmt.Errorf("%w: update payment: %v", ErrWebhookProcessing, updateErr)
+	}
+
+	if commitErr := tx.Commit(); commitErr != nil {
+		return fmt.Errorf("failed to commit: %w", commitErr)
 	}
 
 	logger.Info().Str("payment_id", paymentEntity.ID.String()).Str("status", string(paymentEntity.Status)).Msg("Webhook processed successfully")
@@ -384,25 +410,12 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 // ============================================================
 // ✅ PR-B FIX : MATCHING FAIL-CLOSED AVEC ERREURS TYPÉES
 // ============================================================
-//
-// Changements :
-//  1. errors.Is(err, repository.ErrPaymentNotFound) remplace la détection
-//     par texte. Une erreur SQL contenant "not found" (ex: relation
-//     inexistante) n'est plus interprétée comme une absence légitime.
-//  2. Le fallback UUID n'est tenté que si un tenant est déjà présent :
-//     FindByID est scopé par shop_id et échouait systématiquement ici,
-//     bloquant le fallback order_id suivant.
-//  3. Le fallback order_id filtre explicitement par provider.
-//
-// ============================================================
 func (uc *ProcessWebhookUsecase) resolvePaymentFromWebhookEvent(
 	ctx context.Context,
 	providerCode entity.PaymentProvider,
 	event *payment.WebhookEvent,
 ) (*entity.Payment, string, error) {
 
-	// tryRef propage toute erreur DB réelle ; seul un "not found" typé
-	// autorise la poursuite vers le fallback suivant.
 	tryRef := func(ref, label string) (*entity.Payment, string, error) {
 		ref = strings.TrimSpace(ref)
 		if ref == "" {
@@ -413,7 +426,7 @@ func (uc *ProcessWebhookUsecase) resolvePaymentFromWebhookEvent(
 			if !errors.Is(err, repository.ErrPaymentNotFound) {
 				return nil, "", fmt.Errorf("DB error looking up %s: %w", label, err)
 			}
-			return nil, "", nil // absence confirmée par sentinelle
+			return nil, "", nil
 		}
 		if p != nil {
 			return p, label, nil
@@ -421,14 +434,12 @@ func (uc *ProcessWebhookUsecase) resolvePaymentFromWebhookEvent(
 		return nil, "", nil
 	}
 
-	// 1. Référence principale du provider (déjà filtrée par provider en SQL)
 	if p, label, err := tryRef(event.ProviderRef, "provider_ref"); err != nil {
 		return nil, "", err
 	} else if p != nil {
 		return p, label, nil
 	}
 
-	// 2. Identifiants de métadonnées (également filtrés par provider en SQL)
 	intentKeys := []string{
 		"payment_intent_id", "paymentIntentId", "paymentIntentID",
 		"payment_intent", "intent_id", "intentId",
@@ -448,10 +459,6 @@ func (uc *ProcessWebhookUsecase) resolvePaymentFromWebhookEvent(
 		}
 	}
 
-	// 3. Référence interprétée comme UUID de paiement.
-	//    FindByID exige un tenant (WHERE shop_id = $2) ; or le tenant n'est
-	//    résolu qu'après cette fonction. On ne tente donc ce chemin que si
-	//    un tenant est déjà présent, sinon on passe au fallback suivant.
 	if ref := metaString(event.Metadata, "reference"); ref != "" {
 		if pid, parseErr := uuid.Parse(ref); parseErr == nil {
 			if _, tenantErr := tenant.FromContext(ctx); tenantErr == nil {
@@ -467,7 +474,6 @@ func (uc *ProcessWebhookUsecase) resolvePaymentFromWebhookEvent(
 		}
 	}
 
-	// 4. Fallback sur l'Order ID, avec filtrage provider et refus d'ambiguïté.
 	orderIDStr := metaString(event.Metadata, "order_id")
 	if orderIDStr == "" {
 		if ref := metaString(event.Metadata, "reference"); strings.HasPrefix(ref, "ORDER-") {
@@ -482,8 +488,6 @@ func (uc *ProcessWebhookUsecase) resolvePaymentFromWebhookEvent(
 					return nil, "", fmt.Errorf("DB error looking up payments by order ID: %w", searchErr)
 				}
 			} else if len(payments) > 0 {
-				// ✅ PR-B FIX : FindByOrderIDUnscoped retourne tous les providers.
-				// On restreint au prestataire émetteur du webhook.
 				sameProvider := filterPaymentsByProvider(payments, providerCode)
 				if len(sameProvider) == 0 {
 					return nil, "", fmt.Errorf(
@@ -503,7 +507,6 @@ func (uc *ProcessWebhookUsecase) resolvePaymentFromWebhookEvent(
 	return nil, "", fmt.Errorf("no payment matched webhook identifiers")
 }
 
-// filterPaymentsByProvider restreint une liste de paiements au prestataire donné.
 func filterPaymentsByProvider(payments []*entity.Payment, provider entity.PaymentProvider) []*entity.Payment {
 	out := make([]*entity.Payment, 0, len(payments))
 	for _, p := range payments {
@@ -590,7 +593,6 @@ func (uc *ProcessWebhookUsecase) ensureOrderConfirmed(ctx context.Context, payme
 	return nil
 }
 
-// 🛡️ PR 3 AUDIT : Claim atomique avec propriété stricte. Retourne le claimID généré.
 func (uc *ProcessWebhookUsecase) recordWebhook(
 	ctx context.Context,
 	provider entity.PaymentProvider,
@@ -653,7 +655,6 @@ func (uc *ProcessWebhookUsecase) recordWebhook(
 	return claimID, nil
 }
 
-// 🛡️ PR 3 AUDIT : Vérifie que le claimID correspond toujours avant de finaliser.
 func (uc *ProcessWebhookUsecase) markWebhookProcessed(ctx context.Context, provider entity.PaymentProvider, event *payment.WebhookEvent, claimID string) error {
 	if uc.db == nil || event == nil || strings.TrimSpace(event.ExternalID) == "" {
 		return nil
@@ -679,7 +680,6 @@ func (uc *ProcessWebhookUsecase) markWebhookProcessed(ctx context.Context, provi
 	return nil
 }
 
-// 🛡️ PR 3 AUDIT : Vérifie que le claimID correspond toujours avant de libérer.
 func (uc *ProcessWebhookUsecase) markWebhookFailed(ctx context.Context, provider entity.PaymentProvider, event *payment.WebhookEvent, errMsg string, claimID string) error {
 	if uc.db == nil || event == nil || strings.TrimSpace(event.ExternalID) == "" {
 		return nil
