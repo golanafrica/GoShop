@@ -30,23 +30,18 @@ func (m *mockResult) LastInsertId() (int64, error) { return m.lastInsertId, nil 
 func (m *mockResult) RowsAffected() (int64, error) { return m.rowsAffected, nil }
 
 // expectDBExecAny configure le mock pour accepter n'importe quel appel à ExecContext
-// 🆕 C1 AUDIT : recordWebhook envoie maintenant 10 arguments (ajout du claimID et lease duration)
 func expectDBExecAny(db *mockrepo.MockDBExecutor) {
-	// Match 10 args (recordWebhook INSERT: ctx, query, provider, eventType, externalID, payload, signature, signatureValid, claimID, leaseSeconds)
 	db.EXPECT().ExecContext(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(&mockResult{rowsAffected: 1}, nil).AnyTimes()
 
-	// Match 5 args (markWebhookProcessed UPDATE: ctx, query, provider, externalID, claimID)
 	db.EXPECT().ExecContext(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(&mockResult{rowsAffected: 1}, nil).AnyTimes()
 
-	// Match 6 args (markWebhookFailed UPDATE: ctx, query, provider, externalID, errMsg, claimID)
 	db.EXPECT().ExecContext(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(&mockResult{rowsAffected: 1}, nil).AnyTimes()
 }
 
-// Note : createTestShopPayment() et createTestContextForPayment() sont déjà définies
-// dans d'autres fichiers du même package et sont partagées automatiquement.
+// Note : createTestShopPayment() est supposée être définie dans un autre fichier de test du même package.
 
 // ============================================================
 // TESTS
@@ -130,16 +125,17 @@ func TestProcessWebhookUsecase_AlreadyTerminal(t *testing.T) {
 	)
 	ctx := context.Background()
 
-	shop := createTestShopPayment() // Utilise la fonction partagée
+	shop := createTestShopPayment()
 	ctx = tenant.WithTenant(ctx, shop)
 
 	provRef := "prov-123"
 	paymentEntity := &entity.Payment{
 		ID:          uuid.New(),
 		ShopID:      shop.ID,
-		Provider:    entity.ProviderOrangeMoney, // ✅ PR-B FIX : Ajout du provider pour passer la garde anti cross-provider
+		Provider:    entity.ProviderOrangeMoney,
 		ProviderRef: &provRef,
 		Status:      entity.PaymentStatusSuccess,
+		OrderID:     uuid.Nil, // ✅ CRUCIAL : Force le retour anticipé avant BeginTx
 	}
 
 	event := &payment.WebhookEvent{
@@ -162,10 +158,7 @@ func TestProcessWebhookUsecase_AlreadyTerminal(t *testing.T) {
 		FindByID(gomock.Any(), shop.ID).
 		Return(shop, nil)
 
-	paymentRepo.EXPECT().
-		Update(gomock.Any(), gomock.Any()).
-		Return(nil).
-		AnyTimes()
+	// ✅ AUCUN appel à BeginTx ou Update n'est attendu grâce au retour anticipé (Option B)
 
 	err := uc.Execute(ctx, entity.ProviderOrangeMoney, []byte("{}"), "sig")
 	assert.NoError(t, err)
@@ -187,14 +180,14 @@ func TestProcessWebhookUsecase_AlreadyTerminal_EscrowDone(t *testing.T) {
 	)
 	ctx := context.Background()
 
-	shop := createTestShopPayment() // Utilise la fonction partagée
+	shop := createTestShopPayment()
 	ctx = tenant.WithTenant(ctx, shop)
 
 	provRef := "prov-123"
 	paymentEntity := &entity.Payment{
 		ID:          uuid.New(),
 		ShopID:      shop.ID,
-		Provider:    entity.ProviderOrangeMoney, // ✅ PR-B FIX : Ajout du provider pour passer la garde anti cross-provider
+		Provider:    entity.ProviderOrangeMoney,
 		ProviderRef: &provRef,
 		Status:      entity.PaymentStatusSuccess,
 		Metadata:    map[string]interface{}{"escrow_created": true},
@@ -219,6 +212,8 @@ func TestProcessWebhookUsecase_AlreadyTerminal_EscrowDone(t *testing.T) {
 	shopRepo.EXPECT().
 		FindByID(gomock.Any(), shop.ID).
 		Return(shop, nil)
+
+	// ✅ AUCUN appel à BeginTx ou Update n'est attendu grâce au retour anticipé (Option B)
 
 	err := uc.Execute(ctx, entity.ProviderOrangeMoney, []byte("{}"), "sig")
 	assert.NoError(t, err)
