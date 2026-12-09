@@ -9,7 +9,7 @@ import (
 	paymentusecase "Goshop/application/usecase/payment_usecase"
 	"Goshop/domain/entity"
 	"Goshop/domain/tenant"
-	"Goshop/infrastructure/payment" // ✅ AJOUTÉ : Pour les erreurs typées de remboursement
+	"Goshop/infrastructure/payment"
 	mockrepo "Goshop/mocks/repository"
 	mockusecase "Goshop/mocks/usecase"
 
@@ -25,9 +25,9 @@ import (
 func createValidRefundRequest(paymentID string) *paymentdto.RefundPaymentRequest {
 	return &paymentdto.RefundPaymentRequest{
 		PaymentID:      paymentID,
-		AmountCents:    0, // 0 = remboursement du reste
+		AmountCents:    0,
 		Reason:         "Customer request",
-		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(), // 🆕 PR-6 FIX
+		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(),
 	}
 }
 
@@ -60,7 +60,6 @@ func paymentAfterReserve(base *entity.Payment, refundAmount int64, newStatus ent
 	return &clone
 }
 
-// setupRefundTest crée les mocks communs et configure la transaction par défaut
 func setupRefundTest(t *testing.T) (*mockrepo.MockPaymentRepository, *mockusecase.MockPaymentRegistry, *mockrepo.MockTxManager, *mockrepo.MockTx) {
 	ctrl := gomock.NewController(t)
 
@@ -69,20 +68,14 @@ func setupRefundTest(t *testing.T) (*mockrepo.MockPaymentRepository, *mockusecas
 	mockTxManager := mockrepo.NewMockTxManager(ctrl)
 	mockTx := mockrepo.NewMockTx(ctrl)
 
-	// Configuration par défaut pour la gestion des transactions
 	mockTxManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil).AnyTimes()
 	mockTx.EXPECT().Rollback().Return(nil).AnyTimes()
 	mockTx.EXPECT().Commit().Return(nil).AnyTimes()
-
-	// Le repository doit se retourner lui-même quand WithTX est appelé
 	mockPaymentRepo.EXPECT().WithTX(gomock.Any()).Return(mockPaymentRepo).AnyTimes()
 
 	t.Cleanup(ctrl.Finish)
 	return mockPaymentRepo, mockRegistry, mockTxManager, mockTx
 }
-
-// NOTE : createTestContextForPayment() est déjà défini dans list_payments_test.go,
-// donc nous ne le redéclarons pas ici pour éviter l'erreur "redeclared in this block".
 
 // ============================================================
 // TESTS : Validation & Multi-tenant
@@ -96,7 +89,7 @@ func TestRefundPaymentUsecase_Validation_InvalidPaymentID(t *testing.T) {
 		PaymentID:      "invalid-uuid",
 		AmountCents:    0,
 		Reason:         "test",
-		IdempotencyKey: "test-key", // 🆕 PR-6 FIX
+		IdempotencyKey: "test-key",
 	}
 	_, err := uc.Execute(ctx, req)
 	assert.Error(t, err)
@@ -181,7 +174,7 @@ func TestRefundPaymentUsecase_RefundAmountExceedsRemaining(t *testing.T) {
 		PaymentID:      partialPayment.ID.String(),
 		AmountCents:    25000,
 		Reason:         "Customer request",
-		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(), // 🆕 PR-6 FIX
+		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(),
 	}
 	_, err := uc.Execute(ctx, req)
 	assert.Error(t, err)
@@ -189,7 +182,7 @@ func TestRefundPaymentUsecase_RefundAmountExceedsRemaining(t *testing.T) {
 }
 
 // ============================================================
-// TESTS : Provider errors (après réservation atomique)
+// TESTS : Provider errors
 // ============================================================
 
 func TestRefundPaymentUsecase_ProviderNotFound(t *testing.T) {
@@ -215,6 +208,8 @@ func TestRefundPaymentUsecase_ProviderNotFound(t *testing.T) {
 	mockPaymentRepo.EXPECT().
 		ReverseRefundAmountAndRecompute(gomock.Any(), successPayment.ID, int64(50000)).
 		Return(true, nil)
+
+	// ✅ FIX : le code appelle maintenant PaymentRefundFailed (échec définitif)
 	mockPaymentRepo.EXPECT().
 		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), entity.PaymentRefundFailed, gomock.Any()).
 		Return(nil)
@@ -246,7 +241,6 @@ func TestRefundPaymentUsecase_ProviderRefundFailed(t *testing.T) {
 
 	mockRegistry.EXPECT().Get(entity.ProviderYengaPay).Return(mockProvider, nil)
 
-	// ✅ CORRECTION PR-D : Le mock retourne désormais l'erreur typée ErrRefundDefinitive
 	mockProvider.EXPECT().
 		Refund(gomock.Any(), "TXN-123", int64(50000), gomock.Any(), gomock.Any()).
 		Return(&payment.ErrRefundDefinitive{HTTPStatus: 422, Message: "insufficient funds"})
@@ -254,6 +248,8 @@ func TestRefundPaymentUsecase_ProviderRefundFailed(t *testing.T) {
 	mockPaymentRepo.EXPECT().
 		ReverseRefundAmountAndRecompute(gomock.Any(), successPayment.ID, int64(50000)).
 		Return(true, nil)
+
+	// ✅ FIX : le code appelle maintenant PaymentRefundFailed (échec définitif)
 	mockPaymentRepo.EXPECT().
 		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), entity.PaymentRefundFailed, gomock.Any()).
 		Return(nil)
@@ -285,7 +281,6 @@ func TestRefundPaymentUsecase_ProviderRefundUncertain_KeepsReservation(t *testin
 
 	mockRegistry.EXPECT().Get(entity.ProviderYengaPay).Return(mockProvider, nil)
 
-	// ✅ CORRECTION PR-D : Le mock retourne désormais l'erreur typée ErrRefundUncertain
 	mockProvider.EXPECT().
 		Refund(gomock.Any(), "TXN-123", int64(50000), gomock.Any(), gomock.Any()).
 		Return(&payment.ErrRefundUncertain{HTTPStatus: 503, Cause: errors.New("temporary unavailable")})
@@ -301,7 +296,7 @@ func TestRefundPaymentUsecase_ProviderRefundUncertain_KeepsReservation(t *testin
 }
 
 // ============================================================
-// TESTS : Happy paths (réservation atomique)
+// TESTS : Happy paths
 // ============================================================
 
 func TestRefundPaymentUsecase_Success_FullRefund(t *testing.T) {
@@ -385,7 +380,7 @@ func TestRefundPaymentUsecase_Success_PartialRefund(t *testing.T) {
 		PaymentID:      successPayment.ID.String(),
 		AmountCents:    30000,
 		Reason:         "Partial refund",
-		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(), // 🆕 PR-6 FIX
+		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(),
 	}
 	response, err := uc.Execute(ctx, req)
 
@@ -435,7 +430,7 @@ func TestRefundPaymentUsecase_Success_MultiplePartialRefunds(t *testing.T) {
 		PaymentID:      partialPayment.ID.String(),
 		AmountCents:    15000,
 		Reason:         "Second partial refund",
-		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(), // 🆕 PR-6 FIX
+		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(),
 	}
 	response, err := uc.Execute(ctx, req)
 
@@ -484,7 +479,7 @@ func TestRefundPaymentUsecase_Success_FinalPartialRefundBecomesFull(t *testing.T
 		PaymentID:      partialPayment.ID.String(),
 		AmountCents:    30000,
 		Reason:         "Final partial refund",
-		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(), // 🆕 PR-6 FIX
+		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(),
 	}
 	response, err := uc.Execute(ctx, req)
 
@@ -563,12 +558,8 @@ func TestRefundPaymentUsecase_ConcurrentReservationRejected(t *testing.T) {
 	assert.Contains(t, err.Error(), "exceeds remaining refundable amount")
 }
 
-// ============================================================
-// TESTS : PR-2 FIX - Récupération après violation d'unicité
-// ============================================================
-
 func TestRefundPaymentUsecase_IdempotencyUniqueViolation_Recovery(t *testing.T) {
-	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t) // _ au lieu de mockTx
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
 	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
@@ -576,21 +567,14 @@ func TestRefundPaymentUsecase_IdempotencyUniqueViolation_Recovery(t *testing.T) 
 	successPayment := createSuccessfulPayment(shop.ID, 50000)
 	idemKey := "test-idempotency-key-" + uuid.New().String()
 
-	// 1. Lecture initiale du paiement
 	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(successPayment, nil)
-
-	// 2. La première lecture d'idempotence (dans la tx) ne trouve rien
 	mockPaymentRepo.EXPECT().
 		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, idemKey).
 		Return(nil, nil)
-
-	// 3. La création échoue avec une violation d'unicité (simule l'erreur 23505)
 	mockPaymentRepo.EXPECT().
 		CreatePaymentRefund(gomock.Any(), gomock.Any()).
 		Return(errors.New(`duplicate key value violates unique constraint "uq_payment_refund_idempotency" (23505)`))
 
-	// 4. 🆕 PR-2 FIX : La relecture DOIT se faire via le repo de BASE (sans WithTX)
-	// car la transaction est "aborted" côté PostgreSQL.
 	existingRefund := &entity.PaymentRefund{
 		PaymentID:      successPayment.ID,
 		AmountCents:    50000,
@@ -600,13 +584,9 @@ func TestRefundPaymentUsecase_IdempotencyUniqueViolation_Recovery(t *testing.T) 
 	mockPaymentRepo.EXPECT().
 		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, idemKey).
 		Return(existingRefund, nil)
-
-	// 5. On relit le paiement pour retourner la réponse idempotente
 	mockPaymentRepo.EXPECT().
 		FindByID(gomock.Any(), successPayment.ID).
 		Return(successPayment, nil)
-
-	// Note : Le Rollback est déjà mocké avec .AnyTimes() dans setupRefundTest
 
 	req := &paymentdto.RefundPaymentRequest{
 		PaymentID:      successPayment.ID.String(),
@@ -617,9 +597,7 @@ func TestRefundPaymentUsecase_IdempotencyUniqueViolation_Recovery(t *testing.T) 
 
 	response, err := uc.Execute(ctx, req)
 
-	// Assertions
 	assert.NoError(t, err)
 	assert.NotNil(t, response)
-	// Le statut retourné doit être celui du paiement original, prouvant que la récupération a fonctionné
 	assert.Equal(t, entity.PaymentStatusSuccess, response.Status)
 }

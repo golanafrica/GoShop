@@ -80,8 +80,6 @@ func (uc *ProcessWebhookUsecase) WithCommissionRateRepo(r repository.CommissionR
 }
 
 // Execute traite les webhooks de paiement.
-// 🛡️ A05 FIX : Utilisation d'une valeur de retour nommée (err error) pour permettre au defer de modifier
-// la réponse en cas d'échec de la finalisation de l'inbox après un succès métier.
 func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entity.PaymentProvider, payload []byte, signature string) (err error) {
 	logger := zerolog.Ctx(ctx)
 
@@ -191,7 +189,7 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 
 	persistYengaIDs(paymentEntity, event)
 
-	// 🆕 PR-125 FIX : Retour anticipé si déjà terminal et rien à faire (évite BeginTx inutile)
+	// 🆕 PR-126 FIX (Option B) : Retour anticipé AVANT BeginTx pour éviter les transactions inutiles
 	if paymentEntity.IsTerminal() {
 		escrowAlreadyCreated := false
 		if paymentEntity.Metadata != nil {
@@ -200,14 +198,14 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 			}
 		}
 
-		// Déjà terminal + escrow déjà créé, ou statut identique sans besoin d'escrow (OrderID == nil)
+		// Si l'escrow est déjà créé, ou si le statut est identique et qu'il n'y a pas de commande liée
 		if escrowAlreadyCreated || (event.Status == paymentEntity.Status && paymentEntity.OrderID == uuid.Nil) {
 			logger.Info().Str("payment_id", paymentEntity.ID.String()).Msg("Payment already terminal, ignoring webhook")
 			return nil
 		}
 	}
 
-	// Verrouiller uniquement si on a besoin de modifier quelque chose
+	// Verrouiller uniquement si on a réellement besoin de modifier quelque chose
 	tx, txErr := uc.txManager.BeginTx(ctx)
 	if txErr != nil {
 		return fmt.Errorf("failed to begin tx: %w", txErr)
@@ -304,12 +302,13 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		}
 	}
 
-	// 🆕 PR-125 FIX : Condition d'escrow renforcée : exclure refunded et expired
 	shouldCreateEscrow := needsEscrowCreation &&
 		event.Status == entity.PaymentStatusSuccess &&
 		paymentEntity.Status == entity.PaymentStatusSuccess &&
 		paymentEntity.Status != entity.PaymentStatusRefunded &&
-		paymentEntity.Status != entity.PaymentStatusExpired
+		paymentEntity.Status != entity.PaymentStatusExpired &&
+		paymentEntity.Status != entity.PaymentStatusFailed &&
+		paymentEntity.Status != entity.PaymentStatusCancelled
 
 	if shouldCreateEscrow {
 		ApplyPayInChannelFromMeta(paymentEntity, event.Metadata, logger)
@@ -358,7 +357,6 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 					UpdatedAt:           now,
 				}
 
-				// 🆕 PR-125 FIX : Utiliser la transaction existante (tx), pas de BeginTx imbriqué
 				if createErr := uc.escrowRepo.WithTX(tx).Create(ctx, escrow); createErr != nil {
 					return fmt.Errorf("failed to create escrow: %w", createErr)
 				}
