@@ -159,21 +159,22 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 		return fmt.Errorf("invalid withdrawal amount_cents for refund: %d", refundAmount)
 	}
 
-	// Idempotence ledger : reverse déjà posé
 	refType := "withdrawal_reversal"
-	existing, findErr := uc.txnRepo.WithTX(tx).FindByReferenceID(ctx, refType, withdrawalID)
 
-	// Fail-closed sur toute erreur autre que "not found"
+	// 🆕 PR-126 FIX : Vérifier si un reverse existe déjà
+	existing, findErr := uc.txnRepo.WithTX(tx).FindByReferenceID(ctx, refType, withdrawalID)
 	if findErr != nil && !errors.Is(findErr, repository.ErrWalletTransactionNotFound) {
-		return fmt.Errorf("failed to check existing withdrawal_reversal: %w", findErr)
+		return fmt.Errorf("failed to check existing reverse: %w", findErr)
 	}
 
 	if existing != nil && existing.Status == entity.WalletTxCompleted {
-		logger.Info().
-			Str("withdrawal_id", withdrawalID).
-			Str("existing_txn", existing.ID).
-			Msg("Ledger withdrawal_reversal already present — skip balance refund")
+		// Reverse déjà enregistré — vérifier qu'il correspond
+		if existing.AmountCents != refundAmount || existing.ShopID != shopID {
+			return fmt.Errorf("existing reverse does not match expected amount/shop")
+		}
+		logger.Info().Msg("Payout reverse already recorded, skipping")
 
+		// On s'assure quand même que le statut du retrait est à jour
 		if err := withdrawal.MarkFailed(reason); err != nil {
 			logger.Warn().Err(err).Msg("MarkFailed after existing reversal")
 		} else if err := withdrawalRepoTx.Update(ctx, withdrawal); err != nil {
@@ -182,6 +183,7 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 		return nil
 	}
 
+	// Marquer le retrait comme failed
 	if err := withdrawal.MarkFailed(reason); err != nil {
 		return fmt.Errorf("failed to mark withdrawal as failed: %w", err)
 	}
@@ -189,6 +191,7 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 		return fmt.Errorf("failed to update withdrawal status: %w", err)
 	}
 
+	// Rembourser le wallet
 	wallet, err := walletRepoTx.FindByShopIDForUpdate(ctx, shopID)
 	if err != nil {
 		return fmt.Errorf("failed to find wallet for refund: %w", err)
@@ -201,38 +204,37 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 		return fmt.Errorf("failed to refund wallet: %w", err)
 	}
 
-	refID := withdrawalID
 	desc := fmt.Sprintf("Payout webhook reverse for withdrawal %s (%s)", withdrawalID, reason)
-	txn := &entity.WalletTransaction{
+	reverseTxn := &entity.WalletTransaction{
 		ID:                uuid.New().String(),
 		ShopID:            shopID,
 		TransactionType:   entity.WalletTxDeposit,
 		AmountCents:       refundAmount,
 		BalanceAfterCents: wallet.BalanceCents,
 		ReferenceType:     &refType,
-		ReferenceID:       &refID,
+		ReferenceID:       &withdrawalID,
 		Description:       &desc,
 		Status:            entity.WalletTxCompleted,
 	}
 
-	if err := uc.txnRepo.WithTX(tx).Create(ctx, txn); err != nil {
-		msg := strings.ToLower(err.Error())
+	if createErr := uc.txnRepo.WithTX(tx).Create(ctx, reverseTxn); createErr != nil {
+		msg := strings.ToLower(createErr.Error())
 		if strings.Contains(msg, "duplicate key") ||
 			strings.Contains(msg, "unique constraint") ||
 			strings.Contains(msg, "23505") {
 
-			// Relecture pour vérifier que la transaction gagnante est correcte
-			existing, reErr := uc.txnRepo.WithTX(tx).FindByReferenceID(ctx, refType, withdrawalID)
-			if reErr != nil {
-				return fmt.Errorf("unique conflict but failed to re-read reversal: %w", reErr)
+			// 🆕 PR-126 FIX : Conflit unique : relire et valider la transaction gagnante
+			winner, winnerErr := uc.txnRepo.WithTX(tx).FindByReferenceID(ctx, refType, withdrawalID)
+			if winnerErr != nil || winner == nil {
+				return fmt.Errorf("unique violation but could not re-read winner: %w", winnerErr)
 			}
-			if existing == nil || existing.Status != entity.WalletTxCompleted || existing.AmountCents != refundAmount {
-				return fmt.Errorf("unique conflict with mismatched reversal transaction")
+			if winner.AmountCents != refundAmount || winner.ShopID != shopID {
+				return fmt.Errorf("conflicting reverse does not match expected values")
 			}
-			logger.Info().Msg("Ledger withdrawal_reversal unique hit — verified as idempotent success")
-		} else {
-			return fmt.Errorf("failed to create withdrawal_reversal ledger: %w", err)
+			logger.Info().Msg("Reverse already created by concurrent worker")
+			return nil
 		}
+		return fmt.Errorf("failed to create reverse: %w", createErr)
 	}
 
 	logger.Warn().
