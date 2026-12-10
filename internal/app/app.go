@@ -1030,6 +1030,7 @@ func (a *App) setupRouter() {
 	refundRecoverySched := appscheduler.NewRefundRecoveryScheduler(
 		a.DB,
 		paymentRepo,
+		paymentRegistry, // ✅ Ajout du registry
 		a.Logger.Logger,
 	)
 	a.Logger.Info().Msg("✅ PR-111 Refund recovery scheduler initialized")

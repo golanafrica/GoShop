@@ -905,8 +905,9 @@ func (r *PaymentRepositoryPostgres) FindBestPaymentForOrder(ctx context.Context,
 }
 
 // FindStuckPendingRefunds retourne les demandes de remboursement coincées en
-// statut pending ou reconciliation_required depuis plus de X minutes.
-// 🆕 PR-7 FIX : Permet à un scheduler ou à l'admin de récupérer les refunds incertains.
+// statut 'pending' depuis plus de X minutes.
+// 🆕 PR-128 FIX : Ne sélectionne plus que les 'pending'. Les 'reconciliation_required'
+// sont exclus de ce batch pour éviter de les retraiter en boucle.
 func (r *PaymentRepositoryPostgres) FindStuckPendingRefunds(
 	ctx context.Context,
 	minAgeMinutes int,
@@ -916,14 +917,14 @@ func (r *PaymentRepositoryPostgres) FindStuckPendingRefunds(
 		limit = 50
 	}
 	if minAgeMinutes <= 0 {
-		minAgeMinutes = 15 // 15 min par défaut pour éviter les faux positifs
+		minAgeMinutes = 30 // 30 min par défaut pour éviter les faux positifs
 	}
 
 	query := `
 		SELECT id, payment_id, shop_id, amount_cents, status, reason,
 		       idempotency_key, provider_ref, provider_error, created_at, updated_at
 		FROM payment_refunds
-		WHERE status IN ('pending', 'reconciliation_required')
+		WHERE status = 'pending'
 		  AND updated_at < NOW() - ($1 || ' minutes')::interval
 		ORDER BY updated_at ASC
 		LIMIT $2

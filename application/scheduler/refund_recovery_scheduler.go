@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	paymentusecase "Goshop/application/usecase/payment_usecase"
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 
@@ -18,6 +19,7 @@ const refundRecoveryAdvisoryLockID = 99996
 type RefundRecoveryScheduler struct {
 	db            *sql.DB
 	paymentRepo   repository.PaymentRepository
+	registry      paymentusecase.PaymentRegistry
 	logger        zerolog.Logger
 	maxPerRun     int
 	minAgeMinutes int
@@ -26,11 +28,13 @@ type RefundRecoveryScheduler struct {
 func NewRefundRecoveryScheduler(
 	db *sql.DB,
 	paymentRepo repository.PaymentRepository,
+	registry paymentusecase.PaymentRegistry,
 	logger zerolog.Logger,
 ) *RefundRecoveryScheduler {
 	return &RefundRecoveryScheduler{
 		db:            db,
 		paymentRepo:   paymentRepo,
+		registry:      registry,
 		logger:        logger.With().Str("scheduler", "refund_recovery").Logger(),
 		maxPerRun:     50,
 		minAgeMinutes: 30,
@@ -79,7 +83,7 @@ func (s *RefundRecoveryScheduler) Run(ctx context.Context) error {
 		}
 	}
 
-	log.Info().Int("marked_for_reconciliation", marked).Int("failed", failed).Msg("Refund recovery job completed")
+	log.Info().Int("marked_or_resolved", marked).Int("failed", failed).Msg("Refund recovery job completed")
 
 	if len(jobErrs) > 0 {
 		return fmt.Errorf("refund recovery completed with %d failures: %w", failed, errors.Join(jobErrs...))
@@ -93,24 +97,62 @@ func (s *RefundRecoveryScheduler) processOne(ctx context.Context, refund *entity
 		Str("payment_id", refund.PaymentID.String()).
 		Logger()
 
-	if refund.Status == entity.PaymentRefundReconciliationRequired {
-		log.Debug().Msg("Already marked for reconciliation, skipping")
-		return nil
+	// 1. Charger le paiement pour obtenir le provider et le provider_ref
+	payment, err := s.paymentRepo.FindByID(ctx, refund.PaymentID)
+	if err != nil {
+		return s.markReconciliation(ctx, refund, fmt.Sprintf("load payment failed: %v", err))
 	}
 
-	err := s.paymentRepo.UpdatePaymentRefundStatus(
+	if payment.ProviderRef == nil || *payment.ProviderRef == "" {
+		return s.markReconciliation(ctx, refund, "missing provider_ref — manual check required")
+	}
+
+	// 2. Obtenir le provider
+	provider, err := s.registry.Get(payment.Provider)
+	if err != nil {
+		return s.markReconciliation(ctx, refund, fmt.Sprintf("provider not found: %v", err))
+	}
+
+	// 3. Vérification du statut côté provider (Fail-closed en cas d'erreur)
+	status, err := provider.CheckStatus(ctx, *payment.ProviderRef)
+	if err != nil {
+		log.Warn().Err(err).Msg("Provider CheckStatus failed during refund recovery")
+		return s.markReconciliation(ctx, refund, fmt.Sprintf("provider check failed: %v", err))
+	}
+
+	// 4. Interprétation du statut retourné par le provider
+	switch status.Status {
+	case entity.PaymentStatusRefunded:
+		// Le provider confirme que le remboursement a réussi → finaliser localement
+		if err := s.paymentRepo.UpdatePaymentRefundStatus(ctx, refund.ID, entity.PaymentRefundCompleted, ""); err != nil {
+			return fmt.Errorf("mark refund completed after provider confirm: %w", err)
+		}
+		log.Info().Msg("Refund confirmed by provider and marked completed")
+		return nil
+
+	case entity.PaymentStatusFailed, entity.PaymentStatusCancelled:
+		// Le provider indique que le remboursement a échoué ou a été annulé
+		reason := status.FailureReason
+		if reason == "" {
+			reason = "provider indicated refund failed or cancelled"
+		}
+		if err := s.paymentRepo.UpdatePaymentRefundStatus(ctx, refund.ID, entity.PaymentRefundFailed, reason); err != nil {
+			return fmt.Errorf("mark refund failed based on provider status: %w", err)
+		}
+		log.Info().Msg("Refund marked failed based on provider status")
+		return nil
+
+	default:
+		// Statut toujours en cours ou inconnu → on passe en réconciliation manuelle
+		return s.markReconciliation(ctx, refund, fmt.Sprintf("provider status still %s — manual check required", status.Status))
+	}
+}
+
+func (s *RefundRecoveryScheduler) markReconciliation(ctx context.Context, refund *entity.PaymentRefund, reason string) error {
+	return s.paymentRepo.UpdatePaymentRefundStatus(
 		ctx,
 		refund.ID,
 		entity.PaymentRefundReconciliationRequired,
-		"stuck refund detected by recovery job — manual provider check required",
+		reason,
 	)
-	if err != nil {
-		return fmt.Errorf("failed to mark refund as reconciliation_required: %w", err)
-	}
-
-	log.Warn().
-		Int64("amount_cents", refund.AmountCents).
-		Msg("Stuck refund marked for manual reconciliation")
-
-	return nil
 }
