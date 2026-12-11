@@ -8,7 +8,7 @@ on:
 
 env:
   # Aligné avec go.mod
-  GO_VERSION: '1.26.11'
+  GO_VERSION: '1.26.12'
   DOCKER_IMAGE: ghcr.io/golanafrica/goshop
   DB_HOST: localhost
   DB_PORT: '5432'

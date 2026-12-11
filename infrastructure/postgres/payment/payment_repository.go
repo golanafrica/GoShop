@@ -963,10 +963,6 @@ func (r *PaymentRepositoryPostgres) FindStuckPendingRefunds(
 	return refunds, rows.Err()
 }
 
-// FindStuckWebhooks retourne les webhooks non traités dont le claim est expiré
-// ou qui n’ont jamais été correctement claimés.
-// FindStuckWebhooks retourne les webhooks non traités dont le claim est expiré
-// 🆕 PR-4 FIX : Ajout de la limite de tentatives (retry_count < 5) et d'un backoff
 func (r *PaymentRepositoryPostgres) FindStuckWebhooks(
 	ctx context.Context,
 	minAgeMinutes int,
@@ -979,7 +975,7 @@ func (r *PaymentRepositoryPostgres) FindStuckWebhooks(
 		minAgeMinutes = 15
 	}
 
-	maxRetries := 5
+	const maxRetries = 5
 
 	query := `
 		SELECT provider, external_id, event_type, payload::text,
@@ -987,6 +983,7 @@ func (r *PaymentRepositoryPostgres) FindStuckWebhooks(
 		       COALESCE(processing_error, ''), claimed_at
 		FROM payment_webhooks
 		WHERE processed = false
+		  AND dead_lettered = false
 		  AND retry_count < $3
 		  AND (
 		        claimed_at IS NULL
@@ -1038,6 +1035,58 @@ func (r *PaymentRepositoryPostgres) IncrementWebhookRetryCount(
 	_, err := r.execContext(ctx, query, provider, externalID)
 	if err != nil {
 		return fmt.Errorf("increment webhook retry count: %w", err)
+	}
+	return nil
+}
+
+// 🆕 PR-129 : Marque un webhook comme Dead Letter après échecs répétés
+func (r *PaymentRepositoryPostgres) MarkWebhookDeadLetter(
+	ctx context.Context,
+	provider entity.PaymentProvider,
+	externalID string,
+	lastError string,
+) error {
+	query := `
+		UPDATE payment_webhooks
+		SET dead_lettered = true,
+		    dead_lettered_at = NOW(),
+		    last_error = $3,
+		    updated_at = NOW()
+		WHERE provider = $1 AND external_id = $2
+		  AND processed = false
+		  AND dead_lettered = false
+	`
+	_, err := r.execContext(ctx, query, provider, externalID, lastError)
+	if err != nil {
+		return fmt.Errorf("mark webhook dead letter: %w", err)
+	}
+	return nil
+}
+
+// 🆕 PR-129 : Permet de réinjecter manuellement un webhook depuis la DLQ
+func (r *PaymentRepositoryPostgres) RequeueDeadLetterWebhook(
+	ctx context.Context,
+	provider entity.PaymentProvider,
+	externalID string,
+) error {
+	query := `
+		UPDATE payment_webhooks
+		SET dead_lettered = false,
+		    dead_lettered_at = NULL,
+		    retry_count = 0,
+		    claimed_at = NULL,
+		    last_error = NULL,
+		    updated_at = NOW()
+		WHERE provider = $1 AND external_id = $2
+		  AND dead_lettered = true
+	`
+	res, err := r.execContext(ctx, query, provider, externalID)
+	if err != nil {
+		return fmt.Errorf("requeue dead letter webhook: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("webhook not found or not in dead letter")
 	}
 	return nil
 }

@@ -70,6 +70,10 @@ type PaymentRepository interface {
 
 	// 🆕 PR-4 FIX : Incrémenter le compteur de tentative pour éviter les boucles infinies
 	IncrementWebhookRetryCount(ctx context.Context, provider entity.PaymentProvider, externalID string) error
+
+	// 🆕 PR-129 : Dead Letter Queue pour les webhooks
+	MarkWebhookDeadLetter(ctx context.Context, provider entity.PaymentProvider, externalID string, lastError string) error
+	RequeueDeadLetterWebhook(ctx context.Context, provider entity.PaymentProvider, externalID string) error
 }
 
 // PaymentFilters représente les filtres pour la recherche de paiements
