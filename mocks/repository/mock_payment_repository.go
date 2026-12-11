@@ -295,6 +295,34 @@ func (mr *MockPaymentRepositoryMockRecorder) IncrementWebhookRetryCount(ctx, pro
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IncrementWebhookRetryCount", reflect.TypeOf((*MockPaymentRepository)(nil).IncrementWebhookRetryCount), ctx, provider, externalID)
 }
 
+// MarkWebhookDeadLetter mocks base method.
+func (m *MockPaymentRepository) MarkWebhookDeadLetter(ctx context.Context, provider entity.PaymentProvider, externalID, lastError string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkWebhookDeadLetter", ctx, provider, externalID, lastError)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkWebhookDeadLetter indicates an expected call of MarkWebhookDeadLetter.
+func (mr *MockPaymentRepositoryMockRecorder) MarkWebhookDeadLetter(ctx, provider, externalID, lastError any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkWebhookDeadLetter", reflect.TypeOf((*MockPaymentRepository)(nil).MarkWebhookDeadLetter), ctx, provider, externalID, lastError)
+}
+
+// RequeueDeadLetterWebhook mocks base method.
+func (m *MockPaymentRepository) RequeueDeadLetterWebhook(ctx context.Context, provider entity.PaymentProvider, externalID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RequeueDeadLetterWebhook", ctx, provider, externalID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RequeueDeadLetterWebhook indicates an expected call of RequeueDeadLetterWebhook.
+func (mr *MockPaymentRepositoryMockRecorder) RequeueDeadLetterWebhook(ctx, provider, externalID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequeueDeadLetterWebhook", reflect.TypeOf((*MockPaymentRepository)(nil).RequeueDeadLetterWebhook), ctx, provider, externalID)
+}
+
 // ReverseRefundAmount mocks base method.
 func (m *MockPaymentRepository) ReverseRefundAmount(ctx context.Context, paymentID uuid.UUID, refundAmountCents int64, newStatus entity.PaymentStatus) (bool, error) {
 	m.ctrl.T.Helper()

@@ -74,11 +74,11 @@ func (s *WebhookRecoveryScheduler) Run(ctx context.Context) error {
 
 	log.Info().Int("count", len(stuckWebhooks)).Msg("Loaded stuck webhooks")
 
-	recovered, failed := 0, 0
+	recovered, failed, deadLettered := 0, 0, 0
 	var jobErrs []error
 
 	for _, wh := range stuckWebhooks {
-		// 🆕 PR-115 : Fail-closed — ne pas traiter si l'incrément échoue
+		// 🆕 PR-115/129 : Fail-closed — ne pas traiter si l'incrément échoue
 		if incErr := s.paymentRepo.IncrementWebhookRetryCount(ctx, wh.Provider, wh.ExternalID); incErr != nil {
 			log.Error().Err(incErr).Str("external_id", wh.ExternalID).Msg("Failed to increment retry count — skipping webhook")
 			failed++
@@ -88,6 +88,18 @@ func (s *WebhookRecoveryScheduler) Run(ctx context.Context) error {
 
 		if err := s.processOne(ctx, wh); err != nil {
 			log.Error().Err(err).Str("external_id", wh.ExternalID).Msg("Webhook recovery failed")
+
+			// 🆕 PR-129 : Marquer comme Dead Letter après échec (c'est la 5ème tentative)
+			if markErr := s.paymentRepo.MarkWebhookDeadLetter(ctx, wh.Provider, wh.ExternalID, err.Error()); markErr != nil {
+				log.Error().Err(markErr).Str("external_id", wh.ExternalID).Msg("Failed to mark webhook as dead letter")
+			} else {
+				log.Warn().
+					Str("external_id", wh.ExternalID).
+					Str("provider", string(wh.Provider)).
+					Msg("WEBHOOK DEAD-LETTERED — manual requeue required")
+				deadLettered++
+			}
+
 			failed++
 			jobErrs = append(jobErrs, fmt.Errorf("webhook %s: %w", wh.ExternalID, err))
 		} else {
@@ -95,9 +107,12 @@ func (s *WebhookRecoveryScheduler) Run(ctx context.Context) error {
 		}
 	}
 
-	log.Info().Int("recovered", recovered).Int("failed", failed).Msg("Webhook recovery job completed")
+	log.Info().
+		Int("recovered", recovered).
+		Int("failed", failed).
+		Int("dead_lettered", deadLettered).
+		Msg("Webhook recovery job completed")
 
-	// Remonter une erreur agrégée si des échecs ont eu lieu
 	if len(jobErrs) > 0 {
 		return fmt.Errorf("webhook recovery completed with %d failures: %w", failed, errors.Join(jobErrs...))
 	}
