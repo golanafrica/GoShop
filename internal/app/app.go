@@ -1100,6 +1100,9 @@ func (a *App) setupRouter() {
 		completePaymentUC,
 	)
 
+	// 🆕 PR-133 : Admin Webhook Handler
+	adminWebhookHandler := paymenthandler.NewAdminWebhookHandler(paymentRepo)
+
 	webhookHandler := paymenthandler.NewWebhookHandler(
 		processWebhookUC,
 		processPayoutWebhookUC,
@@ -1572,6 +1575,9 @@ func (a *App) setupRouter() {
 				r.Get("/global", reconciliationHandler.GetGlobalReconciliation)
 				r.Get("/shops/{shop_id}", reconciliationHandler.GetShopReconciliation)
 			})
+
+			// 🆕 PR-133 : Admin requeue of dead-lettered webhooks
+			r.Post("/webhooks/requeue", middl.ErrorHandler(adminWebhookHandler.RequeueDeadLetterWebhook))
 		}) // ✅ CORRECTION : Fermeture de r.Route("/admin", ...)
 	}) // ✅ CORRECTION : Fermeture de r.Route("/api", ...)
 
@@ -1700,7 +1706,7 @@ func (a *App) setupRouter() {
 	duration := time.Since(startTime)
 	a.Logger.Info().
 		Dur("setup_duration_ms", duration).
-		Msg("✅ Router configuré avec succès (v5.2.0: Customer Reliability Score integrated + P2.3 Freeze Job API + PR6 Notification Retry + PR4 Payment Reconciliation + PR-H Financial Reconciliation + PR-3 Webhook Recovery)")
+		Msg("✅ Router configuré avec succès (v5.2.0: Customer Reliability Score integrated + P2.3 Freeze Job API + PR6 Notification Retry + PR4 Payment Reconciliation + PR-H Financial Reconciliation + PR-3 Webhook Recovery + PR-133 Admin Webhook Requeue)")
 }
 
 func maskEmail(email string) string {
