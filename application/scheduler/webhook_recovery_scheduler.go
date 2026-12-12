@@ -78,7 +78,7 @@ func (s *WebhookRecoveryScheduler) Run(ctx context.Context) error {
 	var jobErrs []error
 
 	for _, wh := range stuckWebhooks {
-		// 🆕 PR-115/129 : Fail-closed — ne pas traiter si l'incrément échoue
+		// 🆕 PR-115/129/134 : Fail-closed — ne pas traiter si l'incrément échoue
 		if incErr := s.paymentRepo.IncrementWebhookRetryCount(ctx, wh.Provider, wh.ExternalID); incErr != nil {
 			log.Error().Err(incErr).Str("external_id", wh.ExternalID).Msg("Failed to increment retry count — skipping webhook")
 			failed++
@@ -89,15 +89,33 @@ func (s *WebhookRecoveryScheduler) Run(ctx context.Context) error {
 		if err := s.processOne(ctx, wh); err != nil {
 			log.Error().Err(err).Str("external_id", wh.ExternalID).Msg("Webhook recovery failed")
 
-			// 🆕 PR-129 : Marquer comme Dead Letter après échec (c'est la 5ème tentative)
-			if markErr := s.paymentRepo.MarkWebhookDeadLetter(ctx, wh.Provider, wh.ExternalID, err.Error()); markErr != nil {
-				log.Error().Err(markErr).Str("external_id", wh.ExternalID).Msg("Failed to mark webhook as dead letter")
+			// 🆕 PR-134 : Ne marquer DLQ que si on a atteint le max de tentatives
+			const maxRetries = 5
+			currentRetry, countErr := s.paymentRepo.GetWebhookRetryCount(ctx, wh.Provider, wh.ExternalID)
+			if countErr != nil {
+				log.Error().Err(countErr).Str("external_id", wh.ExternalID).Msg("Failed to read retry count after failure")
+				failed++
+				jobErrs = append(jobErrs, fmt.Errorf("webhook %s: get retry count: %w", wh.ExternalID, countErr))
+				continue
+			}
+
+			if currentRetry >= maxRetries {
+				if markErr := s.paymentRepo.MarkWebhookDeadLetter(ctx, wh.Provider, wh.ExternalID, err.Error()); markErr != nil {
+					log.Error().Err(markErr).Str("external_id", wh.ExternalID).Msg("Failed to mark webhook as dead letter")
+				} else {
+					log.Warn().
+						Str("external_id", wh.ExternalID).
+						Str("provider", string(wh.Provider)).
+						Int("retry_count", currentRetry).
+						Msg("WEBHOOK DEAD-LETTERED — manual requeue required")
+					deadLettered++
+				}
 			} else {
-				log.Warn().
+				log.Info().
 					Str("external_id", wh.ExternalID).
-					Str("provider", string(wh.Provider)).
-					Msg("WEBHOOK DEAD-LETTERED — manual requeue required")
-				deadLettered++
+					Int("retry_count", currentRetry).
+					Int("max_retries", maxRetries).
+					Msg("Webhook recovery failed — will retry later")
 			}
 
 			failed++
