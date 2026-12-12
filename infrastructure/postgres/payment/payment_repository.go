@@ -1090,3 +1090,26 @@ func (r *PaymentRepositoryPostgres) RequeueDeadLetterWebhook(
 	}
 	return nil
 }
+
+// GetWebhookRetryCount lit le retry_count actuel d'un webhook
+// 🆕 PR-134 : Nécessaire pour vérifier si le max de tentatives est atteint avant DLQ
+func (r *PaymentRepositoryPostgres) GetWebhookRetryCount(
+	ctx context.Context,
+	provider entity.PaymentProvider,
+	externalID string,
+) (int, error) {
+	query := `
+		SELECT retry_count
+		FROM payment_webhooks
+		WHERE provider = $1 AND external_id = $2
+	`
+	var count int
+	err := r.queryRowContext(ctx, query, provider, externalID).Scan(&count)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, fmt.Errorf("webhook not found")
+		}
+		return 0, fmt.Errorf("get webhook retry count: %w", err)
+	}
+	return count, nil
+}

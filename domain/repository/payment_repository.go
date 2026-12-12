@@ -74,6 +74,8 @@ type PaymentRepository interface {
 	// 🆕 PR-129 : Dead Letter Queue pour les webhooks
 	MarkWebhookDeadLetter(ctx context.Context, provider entity.PaymentProvider, externalID string, lastError string) error
 	RequeueDeadLetterWebhook(ctx context.Context, provider entity.PaymentProvider, externalID string) error
+
+	GetWebhookRetryCount(ctx context.Context, provider entity.PaymentProvider, externalID string) (int, error)
 }
 
 // PaymentFilters représente les filtres pour la recherche de paiements

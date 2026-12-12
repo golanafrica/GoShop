@@ -281,6 +281,21 @@ func (mr *MockPaymentRepositoryMockRecorder) FindStuckWebhooks(ctx, minAgeMinute
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindStuckWebhooks", reflect.TypeOf((*MockPaymentRepository)(nil).FindStuckWebhooks), ctx, minAgeMinutes, limit)
 }
 
+// GetWebhookRetryCount mocks base method.
+func (m *MockPaymentRepository) GetWebhookRetryCount(ctx context.Context, provider entity.PaymentProvider, externalID string) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetWebhookRetryCount", ctx, provider, externalID)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetWebhookRetryCount indicates an expected call of GetWebhookRetryCount.
+func (mr *MockPaymentRepositoryMockRecorder) GetWebhookRetryCount(ctx, provider, externalID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWebhookRetryCount", reflect.TypeOf((*MockPaymentRepository)(nil).GetWebhookRetryCount), ctx, provider, externalID)
+}
+
 // IncrementWebhookRetryCount mocks base method.
 func (m *MockPaymentRepository) IncrementWebhookRetryCount(ctx context.Context, provider entity.PaymentProvider, externalID string) error {
 	m.ctrl.T.Helper()
