@@ -651,6 +651,7 @@ func (a *App) setupRouter() {
 	redeemTontineVoucherUC := tontineusecase.NewRedeemTontineVoucherUsecase(
 		tontineVoucherRepo,
 		releaseHeldWalletUC,
+		txmanagerRepo,
 	)
 
 	uploadKYCUC := customerusecase.NewUploadKYCDocumentUsecase(
