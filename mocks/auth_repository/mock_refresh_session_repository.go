@@ -11,6 +11,8 @@ package auth_repository
 
 import (
 	authentity "Goshop/domain/auth_entity"
+	repository "Goshop/domain/repository"
+	authrepository "Goshop/domain/repository/auth_repository"
 	reflect "reflect"
 
 	gomock "go.uber.org/mock/gomock"
@@ -81,4 +83,18 @@ func (m *MockRefreshSessionRepository) Revoke(id string) error {
 func (mr *MockRefreshSessionRepositoryMockRecorder) Revoke(id any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Revoke", reflect.TypeOf((*MockRefreshSessionRepository)(nil).Revoke), id)
+}
+
+// WithTX mocks base method.
+func (m *MockRefreshSessionRepository) WithTX(tx repository.Tx) authrepository.RefreshSessionRepository {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithTX", tx)
+	ret0, _ := ret[0].(authrepository.RefreshSessionRepository)
+	return ret0
+}
+
+// WithTX indicates an expected call of WithTX.
+func (mr *MockRefreshSessionRepositoryMockRecorder) WithTX(tx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithTX", reflect.TypeOf((*MockRefreshSessionRepository)(nil).WithTX), tx)
 }
