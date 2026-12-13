@@ -419,6 +419,7 @@ func (a *App) setupRouter() {
 	refreshUsecase := authusecase.NewRefreshUsecase(
 		refreshSessionRepo,
 		userSessionRepo,
+		txmanagerRepo,
 		utils.ValidateToken,
 		utils.GenerateAccessToken,
 		utils.GenerateRefreshToken,
