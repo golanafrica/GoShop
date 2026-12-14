@@ -88,8 +88,9 @@ func (uc *FreezeJobUsecase) UpdateConfig(ctx context.Context, cfg *FreezeJobConf
 		return errors.New("unauthorized: valid user identity required to update config")
 	}
 
-	if cfg.Policy != "alert_only" && cfg.Policy != "auto_freeze" {
-		return errors.New("invalid policy: must be 'alert_only' or 'auto_freeze'")
+	// 🆕 PR-137 : Harmonisation des politiques pour inclure auto_suspend
+	if cfg.Policy != "alert_only" && cfg.Policy != "auto_freeze" && cfg.Policy != "auto_suspend" {
+		return errors.New("invalid policy: must be 'alert_only', 'auto_freeze' or 'auto_suspend'")
 	}
 	if cfg.MaxPerRun <= 0 {
 		return errors.New("invalid max_per_run: must be > 0")
@@ -119,15 +120,12 @@ func (uc *FreezeJobUsecase) UpdateConfig(ctx context.Context, cfg *FreezeJobConf
 	return nil
 }
 
-// 🛡️ A07 FIX : Retourne désormais le runID pour la traçabilité, et valide le mode en interne.
 func (uc *FreezeJobUsecase) RunJob(ctx context.Context, mode string, isSuperAdmin bool) (string, error) {
-	// 1. Validation du mode côté serveur (pas seulement dans le handler)
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode != "live" && mode != "dry_run" {
 		return "", errors.New("invalid mode: must be 'live' or 'dry_run'")
 	}
 
-	// 2. Vérification des permissions
 	if !isSuperAdmin {
 		cfg, err := uc.GetConfig(ctx)
 		if err != nil {
@@ -142,13 +140,11 @@ func (uc *FreezeJobUsecase) RunJob(ctx context.Context, mode string, isSuperAdmi
 		return "", errors.New("freeze job scheduler is not configured")
 	}
 
-	// 3. Récupération de l'acteur pour la traçabilité de l'exécution
 	actor, _ := utils.UserIDFromContext(ctx)
 	if actor == "" {
 		actor = "unknown_api_caller"
 	}
 
-	// 4. Lancement du job et récupération de l'identifiant d'exécution
 	runID, err := uc.scheduler.RunManual(ctx, mode, actor)
 	if err != nil {
 		return "", fmt.Errorf("failed to start manual freeze job: %w", err)
