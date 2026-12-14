@@ -1102,7 +1102,7 @@ func (a *App) setupRouter() {
 	)
 
 	// 🆕 PR-133 : Admin Webhook Handler
-	adminWebhookHandler := paymenthandler.NewAdminWebhookHandler(paymentRepo)
+	adminWebhookHandler := paymenthandler.NewAdminWebhookHandler(paymentRepo, a.DB)
 
 	webhookHandler := paymenthandler.NewWebhookHandler(
 		processWebhookUC,
