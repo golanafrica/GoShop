@@ -21,7 +21,7 @@
       - DB_HOST=db
       - DB_USER=${DB_USER:-postgres}
       - DB_PORT=5432
-      - DB_PASSWORD=${DB_PASSWORD} # 🆕 PR-121 : Suppression du fallback :-root
+      - DB_PASSWORD=${DB_PASSWORD}
       - DB_NAME=${DB_NAME:-goshop_db}
       - DB_SSLMODE=${DB_SSLMODE:-disable}
       - REDIS_HOST=redis
@@ -53,7 +53,7 @@
       - DB_HOST=db
       - DB_PORT=5432
       - DB_USER=${DB_USER:-postgres}
-      - DB_PASSWORD=${DB_PASSWORD} # 🆕 PR-121 : Suppression du fallback :-root
+      - DB_PASSWORD=${DB_PASSWORD}
       - DB_NAME=${DB_NAME:-goshop_db}
       - MIGRATIONS_DIR=/migrations
     volumes:
@@ -75,10 +75,9 @@
       - .env
     environment:
       POSTGRES_USER: ${DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${DB_PASSWORD} # 🆕 PR-121 : Suppression du fallback :-root
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
       POSTGRES_DB: ${DB_NAME:-goshop_db}
     ports:
-      # 🆕 PR-7 FIX : Bind à 127.0.0.1 pour empêcher l'exposition publique
       - "127.0.0.1:5433:5432"
     volumes:
       - postgres_:/var/lib/postgresql/data
@@ -97,7 +96,6 @@
     image: redis:7.2.5-alpine
     container_name: goshop-redis
     ports:
-      # 🆕 PR-7 FIX : Bind à 127.0.0.1 pour empêcher l'exposition publique
       - "127.0.0.1:6380:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -114,7 +112,6 @@
     image: prom/prometheus:v2.53.1
     container_name: goshop-prometheus
     ports:
-      # 🆕 PR-7 FIX : Bind à 127.0.0.1 pour empêcher l'exposition publique
       - "127.0.0.1:9090:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
@@ -136,14 +133,18 @@
   alertmanager:
     image: prom/alertmanager:v0.27.0
     container_name: goshop-alertmanager
-    ports:
-      - "127.0.0.1:9093:9093"
-    volumes:
-      - ./prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
-      - alertmanager_data:/alertmanager
     command:
       - '--config.file=/etc/alertmanager/alertmanager.yml'
       - '--storage.path=/alertmanager'
+    volumes:
+      - ./prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    environment:
+      # Exemple Telegram : http://telegram-bot:8080/alertmanager
+      # Exemple Slack : https://hooks.slack.com/services/...
+      ALERTMANAGER_WEBHOOK_URL: ${ALERTMANAGER_WEBHOOK_URL:-http://host.docker.internal:5001/webhook}
+    ports:
+      - "127.0.0.1:9093:9093"
     restart: unless-stopped
 
   # -------------------------------
@@ -153,7 +154,6 @@
     image: grafana/loki:3.2.1
     container_name: goshop-loki
     ports:
-      # 🆕 PR-7 FIX : Bind à 127.0.0.1 pour empêcher l'exposition publique
       - "127.0.0.1:3100:3100"
     volumes:
       - ./loki-config.yaml:/etc/loki/local-config.yaml:ro
@@ -168,12 +168,11 @@
     image: grafana/grafana:11.1.0
     container_name: goshop-grafana
     ports:
-      # 🆕 PR-7 FIX : Bind à 127.0.0.1 pour empêcher l'exposition publique
       - "127.0.0.1:3000:3000"
     env_file:
       - .env
     environment:
-      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER} # 🆕 PR-121 : Suppression du fallback :-admin
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER}
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD}
       - GF_USERS_ALLOW_SIGN_UP=false
       - GF_LOG_LEVEL=info
@@ -192,11 +191,6 @@
   # -------------------------------
   # SERVICE : Promtail
   # -------------------------------
-  # 🆕 PR-122 : Socket Docker supprimé.
-  # Raison : même en :ro, le socket donne accès à l'API Docker (lecture des conteneurs,
-  # variables d'environnement, logs). En dev local, utilisez `docker compose logs`.
-  # Pour réactiver la collecte multi-conteneurs en prod, montez le socket derrière
-  # un proxy (ex: docker-socket-proxy) ou utilisez le scraping de fichiers.
   promtail:
     image: grafana/promtail:3.2.1
     container_name: goshop-promtail

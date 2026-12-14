@@ -10,9 +10,10 @@ route:
 
 receivers:
   - name: 'default'
-    # Remplace par ton webhook Slack ou email en production
     webhook_configs:
-      - url: 'http://localhost:5001/webhook'  # Placeholder — configure selon tes besoins
+      # Configurable via variable d'environnement (Telegram, Slack, Discord, etc.)
+      - url: '${ALERTMANAGER_WEBHOOK_URL}'
+        send_resolved: true
 
 inhibit_rules:
   - source_match:
