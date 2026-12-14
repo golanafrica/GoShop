@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -29,7 +30,7 @@ const (
 type WalletGraceExpiryScheduler struct {
 	db           *sql.DB
 	walletRepo   repository.MerchantWalletRepository
-	freezeRepo   repository.AccountFreezeRepository // 🆕 PR-9 FIX
+	freezeRepo   repository.AccountFreezeRepository
 	notifService service.NotificationService
 	logger       zerolog.Logger
 }
@@ -37,14 +38,14 @@ type WalletGraceExpiryScheduler struct {
 func NewWalletGraceExpiryScheduler(
 	db *sql.DB,
 	walletRepo repository.MerchantWalletRepository,
-	freezeRepo repository.AccountFreezeRepository, // 🆕 PR-9 FIX
+	freezeRepo repository.AccountFreezeRepository,
 	notifService service.NotificationService,
 	logger zerolog.Logger,
 ) *WalletGraceExpiryScheduler {
 	return &WalletGraceExpiryScheduler{
 		db:           db,
 		walletRepo:   walletRepo,
-		freezeRepo:   freezeRepo, // 🆕 PR-9 FIX
+		freezeRepo:   freezeRepo,
 		notifService: notifService,
 		logger:       logger.With().Str("scheduler", "wallet_grace_expiry").Logger(),
 	}
@@ -104,8 +105,6 @@ func (s *WalletGraceExpiryScheduler) Run() {
 		return
 	}
 
-	// ✅ PR-2 FIX : On délègue l'acquisition du verrou et de la connexion à executeJobRun
-	// pour éviter le double verrouillage qui bloquait l'exécution planifiée.
 	s.executeJobRun(ctx, runID, "live", policy, maxPerRun, pageSize)
 }
 
@@ -125,7 +124,6 @@ func (s *WalletGraceExpiryScheduler) RunManual(ctx context.Context, mode string,
 		return "", fmt.Errorf("failed to create job run: %w", err)
 	}
 
-	// Lancement asynchrone avec un timeout de sécurité (15 min) pour éviter les fuites de goroutines
 	workCtx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	go func() {
 		defer cancel()
@@ -133,7 +131,7 @@ func (s *WalletGraceExpiryScheduler) RunManual(ctx context.Context, mode string,
 		policy, err := s.getConfigString(workCtx, configKeyPolicy)
 		if err != nil {
 			s.logger.Error().Err(err).Msg("Failed to read policy config from DB for manual run")
-			s.finishJobRun(workCtx, runID, 0, 0, 0, err.Error())
+			s.finishJobRun(workCtx, runID, 0, 0, 0, 0, err.Error())
 			return
 		}
 		if policy == "" {
@@ -143,7 +141,7 @@ func (s *WalletGraceExpiryScheduler) RunManual(ctx context.Context, mode string,
 		maxPerRun, err := s.getConfigInt(workCtx, configKeyMaxPerRun)
 		if err != nil {
 			s.logger.Error().Err(err).Msg("Failed to read max_per_run config from DB for manual run")
-			s.finishJobRun(workCtx, runID, 0, 0, 0, err.Error())
+			s.finishJobRun(workCtx, runID, 0, 0, 0, 0, err.Error())
 			return
 		}
 		if maxPerRun <= 0 {
@@ -153,14 +151,13 @@ func (s *WalletGraceExpiryScheduler) RunManual(ctx context.Context, mode string,
 		pageSize, err := s.getConfigInt(workCtx, configKeyBatchSize)
 		if err != nil {
 			s.logger.Error().Err(err).Msg("Failed to read batch_size config from DB for manual run")
-			s.finishJobRun(workCtx, runID, 0, 0, 0, err.Error())
+			s.finishJobRun(workCtx, runID, 0, 0, 0, 0, err.Error())
 			return
 		}
 		if pageSize <= 0 {
 			pageSize = defaultPageSize
 		}
 
-		// ✅ PR-2 FIX : RunManual utilise désormais le même chemin sécurisé (avec verrou unique) que Run()
 		s.executeJobRun(workCtx, runID, mode, policy, maxPerRun, pageSize)
 	}()
 
@@ -171,11 +168,10 @@ func (s *WalletGraceExpiryScheduler) RunManual(ctx context.Context, mode string,
 func (s *WalletGraceExpiryScheduler) executeJobRun(ctx context.Context, runID string, mode string, policy string, maxPerRun int, pageSize int) {
 	log := s.logger.With().Str("run_id", runID).Str("mode", mode).Logger()
 
-	// ✅ PR-2 FIX : Acquisition unique de la connexion et du verrou advisory pour TOUTES les exécutions
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to acquire DB connection for advisory lock")
-		s.finishJobRun(ctx, runID, 0, 0, 0, err.Error())
+		s.finishJobRun(ctx, runID, 0, 0, 0, 0, err.Error())
 		return
 	}
 	defer conn.Close()
@@ -183,25 +179,25 @@ func (s *WalletGraceExpiryScheduler) executeJobRun(ctx context.Context, runID st
 	acquired, err := s.acquireAdvisoryLockOnConn(ctx, conn)
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to acquire advisory lock")
-		s.finishJobRun(ctx, runID, 0, 0, 0, err.Error())
+		s.finishJobRun(ctx, runID, 0, 0, 0, 0, err.Error())
 		return
 	}
 	if !acquired {
 		log.Warn().Msg("🔒 Another instance is running, run skipped")
-		s.finishJobRun(ctx, runID, 0, 0, 0, "another instance running")
+		s.finishJobRun(ctx, runID, 0, 0, 0, 0, "another instance running")
 		return
 	}
-	// Le verrou sera libéré automatiquement à la fin de la fonction, même en cas de panic ou d'erreur
 	defer s.releaseAdvisoryLockOnConn(ctx, conn)
 
-	processed, skipped, scanned := 0, 0, 0
+	processed, skipped, failed, scanned := 0, 0, 0, 0
 	offset := 0
+	var jobErrs []error
 
 	for processed < maxPerRun {
 		wallets, err := s.walletRepo.FindGracePeriodExpiredPaginated(ctx, pageSize, offset)
 		if err != nil {
 			log.Error().Err(err).Msg("Failed to find expired wallets")
-			s.finishJobRun(ctx, runID, scanned, processed, skipped, err.Error())
+			s.finishJobRun(ctx, runID, scanned, processed, skipped, failed, err.Error())
 			return
 		}
 		if len(wallets) == 0 {
@@ -223,7 +219,8 @@ func (s *WalletGraceExpiryScheduler) executeJobRun(ctx context.Context, runID st
 			alreadyProcessed, err := s.isAlreadyProcessed(ctx, wallet.ShopID, wallet.FrozenUntil)
 			if err != nil {
 				log.Error().Err(err).Str("shop_id", wallet.ShopID).Msg("Failed to check idempotence")
-				skipped++
+				failed++
+				jobErrs = append(jobErrs, fmt.Errorf("shop %s: idempotence check: %w", wallet.ShopID, err))
 				continue
 			}
 			if alreadyProcessed {
@@ -233,7 +230,8 @@ func (s *WalletGraceExpiryScheduler) executeJobRun(ctx context.Context, runID st
 
 			if err := s.processExpiredWallet(ctx, runID, wallet, policy); err != nil {
 				log.Error().Err(err).Str("shop_id", wallet.ShopID).Msg("Failed to process expired wallet")
-				skipped++
+				failed++
+				jobErrs = append(jobErrs, fmt.Errorf("shop %s: %w", wallet.ShopID, err))
 				continue
 			}
 			processed++
@@ -245,18 +243,23 @@ func (s *WalletGraceExpiryScheduler) executeJobRun(ctx context.Context, runID st
 		}
 	}
 
-	s.finishJobRun(ctx, runID, scanned, processed, skipped, "")
-	log.Info().Int("processed", processed).Int("skipped", skipped).Msg("✅ Job completed")
+	errorMsg := ""
+	if len(jobErrs) > 0 {
+		errorMsg = fmt.Sprintf("%d wallet(s) failed: %v", failed, errors.Join(jobErrs...))
+	}
+
+	s.finishJobRun(ctx, runID, scanned, processed, skipped, failed, errorMsg)
+	log.Info().
+		Int("processed", processed).
+		Int("skipped", skipped).
+		Int("failed", failed).
+		Msg("✅ Job completed")
 }
 
-// 🆕 PR-9 FIX : Exécute réellement la suspension si la politique l'exige
-// 🆕 PR-5 FIX : Exécute réellement la suspension si la politique l'exige, avec fail-closed
 func (s *WalletGraceExpiryScheduler) processExpiredWallet(ctx context.Context, runID string, wallet *entity.MerchantWallet, policy string) error {
 	log := s.logger.With().Str("shop_id", wallet.ShopID).Logger()
 
-	// 1. Exécuter la suspension automatique si la politique l'exige
 	if policy == "auto_suspend" || policy == "auto_freeze" {
-		// 🆕 PR-5 FIX : Fail-closed
 		if s.freezeRepo == nil {
 			return fmt.Errorf("freezeRepo is not configured, cannot execute policy %s for shop %s", policy, wallet.ShopID)
 		}
@@ -276,12 +279,10 @@ func (s *WalletGraceExpiryScheduler) processExpiredWallet(ctx context.Context, r
 		}
 	}
 
-	// 2. Notification
 	if err := s.notifyAdmin(ctx, wallet); err != nil {
 		return fmt.Errorf("failed to notify admin, aborting action recording to allow retry: %w", err)
 	}
 
-	// 3. Enregistrement idempotent de l'action
 	if err := s.insertJobAction(ctx, runID, wallet.ShopID, wallet.FrozenUntil, "grace_expired_detected", policy); err != nil {
 		return fmt.Errorf("failed to insert job action: %w", err)
 	}
@@ -296,7 +297,6 @@ func (s *WalletGraceExpiryScheduler) processExpiredWallet(ctx context.Context, r
 }
 
 func (s *WalletGraceExpiryScheduler) notifyAdmin(ctx context.Context, wallet *entity.MerchantWallet) error {
-	// 🆕 PR-117 : Fail-closed si le service de notification est absent
 	if s.notifService == nil {
 		return fmt.Errorf("notification service is required but not configured")
 	}
@@ -396,18 +396,19 @@ func (s *WalletGraceExpiryScheduler) createJobRun(ctx context.Context, runType, 
 	return runID, err
 }
 
-func (s *WalletGraceExpiryScheduler) finishJobRun(ctx context.Context, runID string, scanned, processed, skipped int, errorMsg string) {
+func (s *WalletGraceExpiryScheduler) finishJobRun(ctx context.Context, runID string, scanned, processed, skipped, failed int, errorMsg string) {
 	query := `
 		UPDATE wallet_freeze_job_runs
 		SET wallets_scanned = $1,
 			wallets_processed = $2,
 			wallets_skipped = $3,
+			wallets_failed = $4,
 			finished_at = NOW(),
 			duration_ms = (EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000)::int,
-			error_message = NULLIF($4, '')
-		WHERE id = $5
+			error_message = NULLIF($5, '')
+		WHERE id = $6
 	`
-	_, err := s.db.ExecContext(ctx, query, scanned, processed, skipped, errorMsg, runID)
+	_, err := s.db.ExecContext(ctx, query, scanned, processed, skipped, failed, errorMsg, runID)
 	if err != nil {
 		s.logger.Error().Err(err).Str("run_id", runID).Msg("Failed to finish job run")
 	}
