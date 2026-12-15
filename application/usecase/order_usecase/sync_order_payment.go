@@ -112,7 +112,6 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 	}
 
 	// 5. Si le payment est déjà success, vérifier l'escrow
-	// 5. Si le payment est déjà success, vérifier l'escrow
 	if payment.Status == entity.PaymentStatusSuccess {
 		escrow, escrowErr := uc.escrowRepo.FindByOrderID(ctx, req.OrderID)
 		if escrowErr != nil {
@@ -121,8 +120,11 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 				logger.Error().Err(escrowErr).Str("order_id", req.OrderID).Msg("Failed to check escrow existence")
 				return nil, fmt.Errorf("failed to check escrow status for order %s: %w", req.OrderID, escrowErr)
 			}
-			// sql.ErrNoRows → escrow vraiment absent, on continue
-		} else if escrow != nil {
+			// sql.ErrNoRows → escrow vraiment absent
+			escrow = nil
+		}
+
+		if escrow != nil {
 			synced := false
 
 			if order.Status == string(entity.OrderStatusPending) || order.Status == string(entity.OrderStatusPendingConfirmation) {
@@ -144,6 +146,27 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 				EscrowStatus:  string(escrow.Status),
 				Synced:        synced,
 				Message:       "Payment already confirmed, escrow exists",
+			}, nil
+		}
+
+		// 🆕 PR-D : Paiement déjà success + commande déjà confirmée + escrow absent → réparer
+		if order.Status == string(entity.OrderStatusConfirmed) {
+			logger.Warn().
+				Str("order_id", req.OrderID).
+				Msg("Order confirmed but escrow missing — repairing")
+
+			if err := uc.repairMissingEscrow(ctx, order, payment, shop); err != nil {
+				return nil, fmt.Errorf("failed to repair missing escrow: %w", err)
+			}
+
+			return &SyncOrderPaymentResponse{
+				OrderID:       req.OrderID,
+				PaymentID:     payment.ID.String(),
+				OrderStatus:   order.Status,
+				PaymentStatus: string(payment.Status),
+				EscrowStatus:  string(entity.EscrowAccountFundsHeld),
+				Synced:        true,
+				Message:       "Missing escrow repaired for already-confirmed order",
 			}, nil
 		}
 	}
@@ -312,4 +335,80 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 		Synced:        false,
 		Message:       fmt.Sprintf("Payment status is %s, no action needed", statusResp.Status),
 	}, nil
+}
+
+// 🆕 PR-D : Répare un escrow manquant pour une commande déjà confirmée
+func (uc *SyncOrderPaymentUsecase) repairMissingEscrow(
+	ctx context.Context,
+	order *entity.Order,
+	payment *entity.Payment,
+	shop *entity.Shop,
+) error {
+	logger := zerolog.Ctx(ctx)
+
+	tx, err := uc.txManager.BeginTx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin repair tx: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	escrowRepoTx := uc.escrowRepo.WithTX(tx)
+	deliveryProofRepoTx := uc.deliveryProofRepo.WithTX(tx)
+
+	now := time.Now().UTC()
+	shopIDStr := shop.ID.String()
+	rateBps := paymentusecase.ResolveOnlineCommissionBps(ctx, uc.commissionRateRepo, shopIDStr, logger)
+	providerFeesCents := payment.ProviderFeesCents
+
+	settlement := paymentusecase.ComputeOrderSettlement(
+		payment.AmountCents,
+		providerFeesCents,
+		rateBps,
+	)
+
+	// ✅ FIX : order.ID est déjà un string, pas besoin de .String()
+	orderIDStr := order.ID
+	escrow := &entity.EscrowAccount{
+		ID:                  uuid.New().String(),
+		OrderID:             &orderIDStr,
+		SourceType:          entity.EscrowSourceOrder,
+		TotalAmountCents:    settlement.EscrowTotalCents,
+		CommissionCents:     settlement.CommissionCents,
+		ReleasedAmountCents: 0,
+		Status:              entity.EscrowAccountFundsHeld,
+		FundsHeldAt:         now,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+	}
+
+	if err = escrowRepoTx.Create(ctx, escrow); err != nil {
+		return fmt.Errorf("create escrow during repair: %w", err)
+	}
+
+	proof := &entity.DeliveryProof{
+		ID:           uuid.New().String(),
+		OrderID:      &orderIDStr,
+		EscrowStatus: entity.EscrowPendingShipment,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err = deliveryProofRepoTx.Create(ctx, proof); err != nil {
+		return fmt.Errorf("create delivery proof during repair: %w", err)
+	}
+
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("commit escrow repair: %w", err)
+	}
+	err = nil
+
+	logger.Info().
+		Str("order_id", orderIDStr).
+		Str("escrow_id", escrow.ID).
+		Msg("Missing escrow repaired successfully")
+
+	return nil
 }
