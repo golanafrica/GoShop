@@ -57,6 +57,15 @@ func createRefreshUsecase(
 	now := func() time.Time { return time.Now() }
 	newJTI := func() string { return "new-jti-456" }
 
+	// 🆕 PR-B FIX : Fournir des fonctions par défaut si nil est passé,
+	// car la génération des tokens se fait maintenant AVANT la transaction.
+	if generateAccess == nil {
+		generateAccess = func(sub, role string) (string, error) { return "dummy-access", nil }
+	}
+	if generateRefresh == nil {
+		generateRefresh = func(sub, jti, role string) (string, error) { return "dummy-refresh", nil }
+	}
+
 	return authusecase.NewRefreshUsecase(
 		mockRefreshRepo,
 		mockSessionRepo,

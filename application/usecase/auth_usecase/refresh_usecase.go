@@ -56,14 +56,8 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 	start := time.Now()
 	logger := zerolog.Ctx(ctx)
 
-	logger.Info().
-		Str("operation", "execute").
-		Int("token_length", len(oldRefreshToken)).
-		Msg("Starting refresh token process")
-
 	claims, err := uc.validateToken(oldRefreshToken)
 	if err != nil {
-		logger.Warn().Err(err).Msg("Refresh token validation failed")
 		return "", "", utils.ErrRefreshTokenInvalid
 	}
 
@@ -104,14 +98,29 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 		return "", "", errors.New("refresh token subject mismatch")
 	}
 
-	// 🆕 PR-136 : Rotation atomique
+	// 🆕 PR-B : Générer les tokens AVANT la transaction
+	newJti := uc.newJTI()
+	access, err := uc.generateAccess(sub, role)
+	if err != nil {
+		logger.Error().Err(err).Msg("Failed to generate access token")
+		return "", "", utils.ErrInternalServer
+	}
+
+	refresh, err := uc.generateRefresh(sub, newJti, role)
+	if err != nil {
+		logger.Error().Err(err).Msg("Failed to generate refresh token")
+		return "", "", utils.ErrInternalServer
+	}
+
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		logger.Error().Err(err).Msg("Failed to begin refresh rotation transaction")
 		return "", "", utils.ErrInternalServer
 	}
+
+	var txErr error
 	defer func() {
-		if err != nil {
+		if txErr != nil && tx != nil {
 			_ = tx.Rollback()
 		}
 	}()
@@ -119,13 +128,12 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 	repoTx := uc.repo.WithTX(tx)
 
 	if err = repoTx.Revoke(jti); err != nil {
+		txErr = err
 		logger.Error().Err(err).Msg("Failed to revoke refresh token")
 		return "", "", utils.ErrInternalServer
 	}
 
-	newJti := uc.newJTI()
 	expiresAt := now.Add(uc.refreshExpiryDelta)
-
 	newSession := &authentity.RefreshSession{
 		ID:        newJti,
 		UserID:    sub,
@@ -135,23 +143,14 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 	}
 
 	if err = repoTx.Create(newSession); err != nil {
+		txErr = err
 		logger.Error().Err(err).Msg("Failed to create new refresh session")
 		return "", "", utils.ErrInternalServer
 	}
 
 	if err = tx.Commit(); err != nil {
+		txErr = err
 		logger.Error().Err(err).Msg("Failed to commit refresh rotation")
-		return "", "", utils.ErrInternalServer
-	}
-	err = nil
-
-	access, err := uc.generateAccess(sub, role)
-	if err != nil {
-		return "", "", utils.ErrInternalServer
-	}
-
-	refresh, err := uc.generateRefresh(sub, newJti, role)
-	if err != nil {
 		return "", "", utils.ErrInternalServer
 	}
 
