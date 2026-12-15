@@ -23,7 +23,7 @@ func TestAdminWebhookHandler_RequeueDeadLetterWebhook_Success(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	handler := NewAdminWebhookHandler(mockRepo, nil) // nil db = skip audit
+	handler := NewAdminWebhookHandler(mockRepo, nil) // nil db = skip audit (test mode)
 
 	ctx := utils.WithUserID(context.Background(), "admin-123")
 
@@ -60,7 +60,8 @@ func TestAdminWebhookHandler_RequeueDeadLetterWebhook_InvalidPayload(t *testing.
 	mockRepo := mockrepo.NewMockPaymentRepository(ctrl)
 	handler := NewAdminWebhookHandler(mockRepo, nil)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/admin/webhooks/requeue", bytes.NewReader([]byte(`{invalid`)))
+	// ✅ FIX : Correction de la syntaxe []byte("invalid")
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/webhooks/requeue", bytes.NewReader([]byte("invalid")))
 	req = req.WithContext(context.Background())
 	w := httptest.NewRecorder()
 
