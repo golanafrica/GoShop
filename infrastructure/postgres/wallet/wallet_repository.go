@@ -458,12 +458,12 @@ func (r *MerchantWalletRepositoryInfrastructure) UpdateHeld(ctx context.Context,
 	return nil
 }
 
-// 🆕 FIX : ReleaseHeld libère les fonds bloqués et les transfère dans le solde disponible de manière atomique.
+// ⚠️ CORRECTION P0 : ReleaseHeld ne modifie QUE held_cents.
+// held_cents fait déjà partie de balance_cents. L'incrémenter créerait de l'argent artificiel.
 func (r *MerchantWalletRepositoryInfrastructure) ReleaseHeld(ctx context.Context, shopID string, amountCents int64) error {
 	query := `
 		UPDATE merchant_wallets
 		SET held_cents = held_cents - $1,
-		    balance_cents = balance_cents + $1,
 		    updated_at = NOW()
 		WHERE shop_id = $2
 		  AND held_cents >= $1

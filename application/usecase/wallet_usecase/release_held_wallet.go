@@ -130,9 +130,10 @@ func (uc *ReleaseHeldWalletUsecase) ExecuteWithTx(
 		return nil, fmt.Errorf("release held: %w", err)
 	}
 
-	// Met à jour la structure en mémoire pour que le debt sweep et la réponse soient cohérents
+	// ⚠️ CORRECTION P0 : On ne touche PAS à BalanceCents ici.
+	// En diminuant HeldCents, le AvailableCents() augmentera automatiquement.
+	// Ajouter BalanceCents créerait de l'argent artificiellement.
 	wallet.HeldCents -= req.AmountCents
-	wallet.BalanceCents += req.AmountCents
 
 	var swept int64
 	if wallet.DebtCents > 0 {

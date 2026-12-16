@@ -208,7 +208,8 @@ func TestTontineRedeem_ConcurrentRedemption_OnlyOneSucceeds(t *testing.T) {
 	require.Equal(t, "redeemed", status, "voucher must be marked as redeemed in DB")
 	require.Equal(t, int64(0), heldAmount, "held amount must be 0 after successful redeem")
 
-	// Vérifier que le wallet a bien été mis à jour (held = 0, balance = 15000)
+	// ⚠️ CORRECTION P0 : Vérifier que le wallet a bien été mis à jour (held = 0, balance = 10000)
+	// Le solde ne doit PAS augmenter, car les fonds gelés en faisaient déjà partie.
 	var walletBalance, walletHeld int64
 	err = testDB.QueryRowContext(ctx, `
 		SELECT balance_cents, held_cents FROM merchant_wallets WHERE shop_id = $1`, shopID.String()).
@@ -216,7 +217,7 @@ func TestTontineRedeem_ConcurrentRedemption_OnlyOneSucceeds(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, int64(0), walletHeld, "wallet held_cents must be 0")
-	require.Equal(t, int64(15000), walletBalance, "wallet balance must reflect the released held funds")
+	require.Equal(t, int64(10000), walletBalance, "wallet balance must remain 10000 (held funds were already part of balance)")
 }
 
 // containsAny est un helper simple pour vérifier si une chaîne contient l'un des sous-chaînes
