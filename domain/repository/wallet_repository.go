@@ -72,6 +72,10 @@ type MerchantWalletRepository interface {
 	Update(ctx context.Context, wallet *entity.MerchantWallet) error
 	UpdateAdmin(ctx context.Context, wallet *entity.MerchantWallet) error
 	CreateAdmin(ctx context.Context, wallet *entity.MerchantWallet) error
+
+	// 🆕 FIX : Ajout de la méthode ReleaseHeld à l'interface
+	ReleaseHeld(ctx context.Context, shopID string, amountCents int64) error
+
 	WithTX(tx Tx) MerchantWalletRepository
 }
 
