@@ -458,6 +458,27 @@ func (r *MerchantWalletRepositoryInfrastructure) UpdateHeld(ctx context.Context,
 	return nil
 }
 
+// 🆕 FIX : ReleaseHeld libère les fonds bloqués et les transfère dans le solde disponible de manière atomique.
+func (r *MerchantWalletRepositoryInfrastructure) ReleaseHeld(ctx context.Context, shopID string, amountCents int64) error {
+	query := `
+		UPDATE merchant_wallets
+		SET held_cents = held_cents - $1,
+		    balance_cents = balance_cents + $1,
+		    updated_at = NOW()
+		WHERE shop_id = $2
+		  AND held_cents >= $1
+	`
+	result, err := r.execContext(ctx, query, amountCents, shopID)
+	if err != nil {
+		return fmt.Errorf("failed to release held funds: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return fmt.Errorf("insufficient held funds or wallet not found")
+	}
+	return nil
+}
+
 func (r *MerchantWalletRepositoryInfrastructure) Freeze(ctx context.Context, shopID string, reason string, details string) error {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {

@@ -122,13 +122,17 @@ func (uc *ReleaseHeldWalletUsecase) ExecuteWithTx(
 		return nil, fmt.Errorf("failed to find wallet: %w", err)
 	}
 
-	if err := wallet.ReleaseHeld(req.AmountCents); err != nil {
+	// 🆕 FIX : Utiliser le repository pour une mise à jour atomique en base de données
+	if err := uc.walletRepo.WithTX(tx).ReleaseHeld(ctx, req.ShopID, req.AmountCents); err != nil {
 		logger.Warn().Err(err).
 			Int64("requested", req.AmountCents).
-			Int64("held", wallet.HeldCents).
 			Msg("ReleaseHeld refused")
 		return nil, fmt.Errorf("release held: %w", err)
 	}
+
+	// Met à jour la structure en mémoire pour que le debt sweep et la réponse soient cohérents
+	wallet.HeldCents -= req.AmountCents
+	wallet.BalanceCents += req.AmountCents
 
 	var swept int64
 	if wallet.DebtCents > 0 {

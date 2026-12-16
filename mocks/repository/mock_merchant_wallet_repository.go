@@ -325,6 +325,20 @@ func (mr *MockMerchantWalletRepositoryMockRecorder) GetReconciliationSnapshot(ct
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetReconciliationSnapshot", reflect.TypeOf((*MockMerchantWalletRepository)(nil).GetReconciliationSnapshot), ctx, shopID)
 }
 
+// ReleaseHeld mocks base method.
+func (m *MockMerchantWalletRepository) ReleaseHeld(ctx context.Context, shopID string, amountCents int64) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReleaseHeld", ctx, shopID, amountCents)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ReleaseHeld indicates an expected call of ReleaseHeld.
+func (mr *MockMerchantWalletRepositoryMockRecorder) ReleaseHeld(ctx, shopID, amountCents any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReleaseHeld", reflect.TypeOf((*MockMerchantWalletRepository)(nil).ReleaseHeld), ctx, shopID, amountCents)
+}
+
 // SumFrozenBalance mocks base method.
 func (m *MockMerchantWalletRepository) SumFrozenBalance(ctx context.Context) (int64, error) {
 	m.ctrl.T.Helper()

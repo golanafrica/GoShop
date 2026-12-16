@@ -295,7 +295,10 @@ func (r *TontineVoucherRepositoryInfrastructure) Redeem(ctx context.Context, vou
 
 	query := `
 		UPDATE tontine_vouchers
-		SET status = 'redeemed', redeemed_at = NOW(), redeemed_by = $2
+		SET status = 'redeemed', 
+		    redeemed_at = NOW(), 
+		    redeemed_by = $2,
+		    held_amount_cents = 0
 		WHERE voucher_code = $1 AND shop_id = $3 AND status = 'generated' AND expires_at > NOW()
 	`
 	result, err := r.execContext(ctx, query, voucherCode, redeemedBy, shopID)
