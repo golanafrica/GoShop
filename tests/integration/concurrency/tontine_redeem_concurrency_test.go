@@ -13,7 +13,6 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/tenant"
 
-	// ⚠️ ADAPTE CES CHEMINS si tes dossiers d'infrastructure ont des noms légèrement différents
 	voucherrepo "Goshop/infrastructure/postgres/tontine"
 	txmanager "Goshop/infrastructure/postgres/tx_manager"
 	walletrepo "Goshop/infrastructure/postgres/wallet"
@@ -42,7 +41,6 @@ func TestTontineRedeem_ConcurrentRedemption_OnlyOneSucceeds(t *testing.T) {
 	participantID := uuid.New()
 	voucherID := uuid.New()
 
-	// ✅ FIX : voucher_code limité à 10 caractères (VARCHAR(20) max en DB)
 	voucherCode := fmt.Sprintf("VC%s", uuid.New().String()[:8])
 	redeemedBy := userID
 
@@ -58,7 +56,7 @@ func TestTontineRedeem_ConcurrentRedemption_OnlyOneSucceeds(t *testing.T) {
 		_, _ = testDB.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, userID)
 	})
 
-	// A. Créer l'utilisateur (requis par shops.owner_id)
+	// A. Créer l'utilisateur
 	_, err := testDB.ExecContext(ctx, `
 		INSERT INTO users (id, email, password, created_at, updated_at) 
 		VALUES ($1, $2, 'hashed_password', NOW(), NOW())
@@ -78,13 +76,6 @@ func TestTontineRedeem_ConcurrentRedemption_OnlyOneSucceeds(t *testing.T) {
 		VALUES ($1, 10000, 5000, 0) 
 		ON CONFLICT (shop_id) DO UPDATE SET held_cents = 5000, balance_cents = 10000`, shopID.String())
 	require.NoError(t, err, "Failed to create test wallet")
-
-	// 🔍 DEBUG : Vérifier que le wallet a bien été créé avec les bons montants en base
-	var actualHeld, actualBalance int64
-	err = testDB.QueryRowContext(ctx, `SELECT held_cents, balance_cents FROM merchant_wallets WHERE shop_id = $1`, shopID.String()).Scan(&actualHeld, &actualBalance)
-	require.NoError(t, err, "Failed to query wallet after creation")
-	require.Equal(t, int64(5000), actualHeld, "🔍 DEBUG: Wallet held_cents should be 5000 after setup, got %d", actualHeld)
-	require.Equal(t, int64(10000), actualBalance, "🔍 DEBUG: Wallet balance_cents should be 10000 after setup, got %d", actualBalance)
 
 	// D. Créer le customer
 	_, err = testDB.ExecContext(ctx, `
@@ -122,16 +113,8 @@ func TestTontineRedeem_ConcurrentRedemption_OnlyOneSucceeds(t *testing.T) {
 		voucherID, groupID, participantID, customerID, productID, shopID.String(), voucherCode)
 	require.NoError(t, err, "Failed to create test voucher")
 
-	// 🔍 DEBUG : Vérifier que le voucher a bien le held_amount_cents
-	var actualVoucherHeld int64
-	err = testDB.QueryRowContext(ctx, `SELECT held_amount_cents FROM tontine_vouchers WHERE id = $1`, voucherID).Scan(&actualVoucherHeld)
-	require.NoError(t, err, "Failed to query voucher after creation")
-	require.Equal(t, int64(5000), actualVoucherHeld, "🔍 DEBUG: Voucher held_amount_cents should be 5000 after setup, got %d", actualVoucherHeld)
-
-	// 2. Initialisation des vrais composants (Repositories + Usecases)
+	// 2. Initialisation des vrais composants
 	txMgr := txmanager.NewTxManagerPostgresInfra(testDB)
-
-	// ⚠️ ADAPTE les noms des constructeurs si ils diffèrent dans ton code
 	voucherRepo := voucherrepo.NewTontineVoucherRepositoryInfrastructure(testDB)
 	walletRepo := walletrepo.NewMerchantWalletRepositoryInfrastructure(testDB)
 	txnRepo := walletrepo.NewWalletTransactionRepositoryInfrastructure(testDB)
@@ -167,7 +150,7 @@ func TestTontineRedeem_ConcurrentRedemption_OnlyOneSucceeds(t *testing.T) {
 	close(results)
 	close(responses)
 
-	// 4. Assertions
+	// 4. Assertions avec diagnostic d'erreur
 	successCount := 0
 	var firstErr error
 	var successResp *tontineusecase.RedeemTontineVoucherResponse
@@ -182,22 +165,23 @@ func TestTontineRedeem_ConcurrentRedemption_OnlyOneSucceeds(t *testing.T) {
 		}
 	}
 
-	// PREUVE DE CONCURRENCE : Exactement 1 doit réussir
+	// 🔍 DIAGNOSTIC : Afficher l'erreur exacte si le test échoue
+	if successCount != 1 {
+		t.Errorf("DIAGNOSTIC: Expected 1 success, got %d. First error was: %v", successCount, firstErr)
+	}
+
 	require.Equal(t, 1, successCount, "exactly one concurrent redeem should succeed")
 	require.Error(t, firstErr, "the second concurrent redeem must fail")
 
-	// Vérifier que l'erreur est bien liée au statut du voucher (déjà redeemé ou non trouvé)
-	// Note: on accepte aussi "release held" car c'est l'erreur qui remonte si le held est déjà à 0
 	require.True(t,
 		containsAny(firstErr.Error(), "redeem", "release held", "not found"),
 		"error should mention redeem, release held, or not found. Got: %s", firstErr.Error())
 
-	// Vérifier que la réponse réussie indique bien le release des fonds
 	require.NotNil(t, successResp)
 	require.Equal(t, "redeemed", successResp.Status)
 	require.Equal(t, int64(5000), successResp.ReleasedCents)
 
-	// 5. Vérification en base de données (Proof of Work)
+	// 5. Vérification en base de données
 	var status string
 	var heldAmount int64
 	err = testDB.QueryRowContext(ctx, `
@@ -208,8 +192,6 @@ func TestTontineRedeem_ConcurrentRedemption_OnlyOneSucceeds(t *testing.T) {
 	require.Equal(t, "redeemed", status, "voucher must be marked as redeemed in DB")
 	require.Equal(t, int64(0), heldAmount, "held amount must be 0 after successful redeem")
 
-	// ⚠️ CORRECTION P0 : Vérifier que le wallet a bien été mis à jour (held = 0, balance = 10000)
-	// Le solde ne doit PAS augmenter, car les fonds gelés en faisaient déjà partie.
 	var walletBalance, walletHeld int64
 	err = testDB.QueryRowContext(ctx, `
 		SELECT balance_cents, held_cents FROM merchant_wallets WHERE shop_id = $1`, shopID.String()).
@@ -220,7 +202,6 @@ func TestTontineRedeem_ConcurrentRedemption_OnlyOneSucceeds(t *testing.T) {
 	require.Equal(t, int64(10000), walletBalance, "wallet balance must remain 10000 (held funds were already part of balance)")
 }
 
-// containsAny est un helper simple pour vérifier si une chaîne contient l'un des sous-chaînes
 func containsAny(s string, substrs ...string) bool {
 	for _, substr := range substrs {
 		if len(s) >= len(substr) {
