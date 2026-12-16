@@ -137,7 +137,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -d tests/integration ]; then
-            go test -v -count=1 ./tests/integration/...
+            # 🆕 FIX P1-06 : Ajout de -tags=integration et -race pour exécuter réellement les tests de concurrence
+            go test -tags=integration -race -v -count=1 ./tests/integration/...
           else
             echo "No tests/integration — skip"
           fi
