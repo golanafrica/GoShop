@@ -2,6 +2,7 @@ package paymentusecase
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -206,30 +207,20 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 	requiresProviderCall := paymentRequiresProviderRefund(paymentEntity.Provider)
 	if requiresProviderCall {
 		if paymentEntity.ProviderRef == nil || *paymentEntity.ProviderRef == "" {
-			if _, revErr := uc.paymentRepo.ReverseRefundAmountAndRecompute(ctx, paymentID, refundAmount); revErr != nil {
-				logger.Error().Err(revErr).
-					Str("payment_id", paymentID.String()).
-					Msg("CRITICAL: missing provider_ref and reverse reservation failed")
-				if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, entity.PaymentRefundReconciliationRequired, revErr.Error()); stErr != nil {
-					logger.Error().Err(stErr).Msg("CRITICAL: failed to mark payment_refund reconciliation_required")
-				}
-			} else if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, entity.PaymentRefundFailed, "missing provider_ref"); stErr != nil {
-				logger.Error().Err(stErr).Msg("CRITICAL: failed to mark payment_refund failed after missing provider_ref")
+			cause := fmt.Errorf("cannot refund: missing provider reference for provider %s", paymentEntity.Provider)
+			if reverseErr := uc.reverseRejectedRefund(ctx, refundRow, "missing provider_ref"); reverseErr != nil {
+				return nil, errors.Join(cause, reverseErr)
 			}
-			return nil, fmt.Errorf("cannot refund: missing provider reference for provider %s — manual reconciliation required", paymentEntity.Provider)
+			return nil, cause
 		}
 
 		provider, err := uc.registry.Get(paymentEntity.Provider)
 		if err != nil {
-			if _, revErr := uc.paymentRepo.ReverseRefundAmountAndRecompute(ctx, paymentID, refundAmount); revErr != nil {
-				logger.Error().Err(revErr).Msg("CRITICAL: failed to reverse refund reservation after provider not found")
-				if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, entity.PaymentRefundReconciliationRequired, revErr.Error()); stErr != nil {
-					logger.Error().Err(stErr).Msg("CRITICAL: failed to mark payment_refund reconciliation_required")
-				}
-			} else if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, entity.PaymentRefundFailed, err.Error()); stErr != nil {
-				logger.Error().Err(stErr).Msg("CRITICAL: failed to mark payment_refund failed after provider not found")
+			cause := fmt.Errorf("provider not found: %w", err)
+			if reverseErr := uc.reverseRejectedRefund(ctx, refundRow, err.Error()); reverseErr != nil {
+				return nil, errors.Join(cause, reverseErr)
 			}
-			return nil, fmt.Errorf("provider not found: %w", err)
+			return nil, cause
 		}
 
 		customerPhone := ""
@@ -249,20 +240,11 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 
 			if errors.As(err, &errDefinitive) {
 				logger.Warn().Err(err).Msg("Refund definitively rejected by provider, reversing local reservation")
-				if _, revErr := uc.paymentRepo.ReverseRefundAmountAndRecompute(ctx, paymentID, refundAmount); revErr != nil {
-					logger.Error().Err(revErr).
-						Str("payment_id", paymentID.String()).
-						Int64("amount", refundAmount).
-						Msg("CRITICAL: definitive provider reject AND reverse failed — manual reconciliation required")
-					if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, entity.PaymentRefundReconciliationRequired, revErr.Error()); stErr != nil {
-						logger.Error().Err(stErr).Msg("CRITICAL: failed to mark payment_refund reconciliation_required after reverse failure")
-					}
-					return nil, fmt.Errorf("refund rejected by provider and reverse failed: %w", err)
+				cause := fmt.Errorf("refund rejected by provider: %w", err)
+				if reverseErr := uc.reverseRejectedRefund(ctx, refundRow, errDefinitive.Message); reverseErr != nil {
+					return nil, errors.Join(cause, reverseErr)
 				}
-				if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, entity.PaymentRefundFailed, errDefinitive.Message); stErr != nil {
-					logger.Error().Err(stErr).Msg("CRITICAL: reverse OK but failed to mark payment_refund failed")
-				}
-				return nil, fmt.Errorf("refund rejected by provider: %w", err)
+				return nil, cause
 			}
 
 			if errors.As(err, &errUncertain) {
@@ -332,6 +314,60 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 		Msg("Refund completed successfully (atomic reservation)")
 
 	return mapPaymentToResponse(paymentEntity), nil
+}
+
+// reverseRejectedRefund may only be called when no cash-out was submitted or
+// the provider definitively rejected it. Never call it for uncertain outcomes.
+func (uc *RefundPaymentUsecase) reverseRejectedRefund(ctx context.Context, refund *entity.PaymentRefund, reason string) error {
+	if err := uc.reverseRejectedRefundTx(ctx, refund, reason); err != nil {
+		zerolog.Ctx(ctx).Error().Err(err).
+			Str("refund_id", refund.ID.String()).
+			Str("payment_id", refund.PaymentID.String()).
+			Msg("CRITICAL: refund compensation unresolved; manual reconciliation required")
+
+		// The compensation transaction has exited. The repository's terminal
+		// status guard prevents overwriting a committed/terminal refund if a
+		// commit outcome was ambiguous or another operation resolved it.
+		cause := fmt.Errorf("refund reversal unresolved — manual reconciliation required: %w", err)
+		if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refund.ID, entity.PaymentRefundReconciliationRequired, cause.Error()); stErr != nil {
+			zerolog.Ctx(ctx).Error().Err(stErr).Str("refund_id", refund.ID.String()).
+				Msg("CRITICAL: failed to persist refund reconciliation requirement")
+			return errors.Join(cause, fmt.Errorf("failed to flag refund for reconciliation: %w", stErr))
+		}
+		return cause
+	}
+	return nil
+}
+
+func (uc *RefundPaymentUsecase) reverseRejectedRefundTx(ctx context.Context, refund *entity.PaymentRefund, reason string) (err error) {
+	tx, err := uc.txManager.BeginTx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin refund reversal transaction: %w", err)
+	}
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			err = errors.Join(err, fmt.Errorf("rollback refund reversal transaction: %w", rbErr))
+		}
+	}()
+
+	txRepo := uc.paymentRepo.WithTX(tx)
+	// Claim the individual refund row via its guarded status transition before
+	// subtracting the reservation. A terminal row cannot be reversed twice.
+	// Both operations roll back together if either fails.
+	if err := txRepo.UpdatePaymentRefundStatus(ctx, refund.ID, entity.PaymentRefundFailed, reason); err != nil {
+		return fmt.Errorf("claim refund failure for reversal: %w", err)
+	}
+	ok, err := txRepo.ReverseRefundAmountAndRecompute(ctx, refund.PaymentID, refund.AmountCents)
+	if err != nil {
+		return fmt.Errorf("reverse refund reservation: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("reverse refund reservation affected no row")
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit refund reversal: %w", err)
+	}
+	return nil
 }
 
 func paymentRequiresProviderRefund(p entity.PaymentProvider) bool {

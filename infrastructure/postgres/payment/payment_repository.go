@@ -803,9 +803,12 @@ func (r *PaymentRepositoryPostgres) UpdatePaymentRefundStatus(
 	if err != nil {
 		return fmt.Errorf("update payment refund status: %w", err)
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return fmt.Errorf("payment refund not found or already terminal: %s", id)
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update payment refund status rows affected: %w", err)
+	}
+	if n != 1 {
+		return fmt.Errorf("payment refund not found or already terminal: %s (affected=%d)", id, n)
 	}
 	return nil
 }
