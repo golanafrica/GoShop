@@ -186,11 +186,14 @@ Doc métier : [12-wallet-debt-sweep.md](12-wallet-debt-sweep.md).
 | `POST` | `/api/orders/{id}/disputes` (ou route open équivalente) | Ouvrir un litige sur commande |
 | `GET` | `/api/admin/disputes` | Liste admin (filtres status) |
 | `GET` | `/api/admin/disputes/{id}` | Détail |
-| `POST` | `/api/admin/disputes/{id}/resolve` | Résoudre : `customer_wins` \| `merchant_wins` |
+| `POST` | `/api/admin/disputes/{id}/resolve` | `merchant_wins` : libération et crédit atomiques ; `customer_wins` : 409 `DISPUTE_REFUND_REQUIRES_VERIFICATION` |
 
 **Effets métier (résumé) :**
 - **Pré-release** + `merchant_wins` → release / crédit wallet (+ sweep si dette)
-- **Post-release** + `customer_wins` → clawback puis `debt_cents` si besoin, pas de freeze auto
+- **Post-release** + `customer_wins` → traitement suspendu jusqu'au flux de remboursement vérifié et clawback.
+
+
+**Sécurité financière / mesure temporaire :** les résolutions `customer_wins` ne déclenchent plus de cash-out directement auprès du prestataire. Le litige reste ouvert et ses fonds ne sont pas modifiés. Cette branche sera réactivée avec une réservation de remboursement partagée, une confirmation prestataire spécifique au remboursement et un traitement atomique escrow/clawback. Ne pas contourner ce contrôle par un remboursement manuel non réconcilié. Les litiges historiques dont le résultat prestataire est incertain doivent être rapprochés avant arbitrage. Une seule demande active est admise par commande ; la migration 077 refuse les doublons existants sans les supprimer.
 
 ---
 

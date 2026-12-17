@@ -44,6 +44,8 @@ func NewDisputeHandler(
 // mapResolveErr mappe les conflits concurrent → HTTP 409
 func mapResolveErr(err error) error {
 	switch {
+	case errors.Is(err, disputeusecase.ErrDisputeRefundRequiresVerification):
+		return utils.NewAppError("DISPUTE_REFUND_REQUIRES_VERIFICATION", err.Error(), http.StatusConflict)
 	case errors.Is(err, disputeusecase.ErrDisputeAlreadyResolved),
 		errors.Is(err, disputeusecase.ErrEscrowClaimConflict),
 		errors.Is(err, disputeusecase.ErrEscrowNotDisputed):
@@ -111,6 +113,9 @@ func (h *DisputeHandler) OpenDispute(w http.ResponseWriter, r *http.Request) err
 			Float64("duration_seconds", duration).
 			Msg("Failed to open dispute")
 
+		if errors.Is(err, disputeusecase.ErrActiveDispute) {
+			return utils.NewAppError("DISPUTE_CONFLICT", err.Error(), http.StatusConflict)
+		}
 		return fmt.Errorf("failed to open dispute: %w", err)
 	}
 

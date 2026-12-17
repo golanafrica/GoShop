@@ -858,11 +858,8 @@ func (a *App) setupRouter() {
 	resolveDisputeUC := disputeusecase.NewResolveDisputeUsecase(
 		disputeRepo,
 		escrowRepo,
-		walletRepo,
-		walletTxnRepo,
+		creditWalletUC,
 		txmanagerRepo,
-		paymentRepo,
-		paymentRegistry,
 		postgresOrderRepo,
 		notifService,
 	)
