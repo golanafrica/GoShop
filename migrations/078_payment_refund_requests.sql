@@ -4,7 +4,7 @@ BEGIN;
 ALTER TABLE payment_refunds
   DROP CONSTRAINT IF EXISTS payment_refunds_status_check,
   ADD CONSTRAINT payment_refunds_status_check CHECK (
-    status IN ('requested', 'pending', 'completed', 'failed', 'reconciliation_required')
+    status IN ('requested', 'pending', 'completed', 'failed', 'reconciliation_required', 'cancelled')
   ),
   ADD COLUMN IF NOT EXISTS requested_full BOOLEAN NOT NULL DEFAULT FALSE;
 

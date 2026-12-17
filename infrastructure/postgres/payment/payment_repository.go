@@ -818,11 +818,14 @@ func (r *PaymentRepositoryPostgres) createRefundRequest(ctx context.Context, ref
 
 	var amount, refunded int64
 	var status entity.PaymentStatus
-	var providerRef sql.NullString
+	var providerRef, orderID, referenceType, referenceID sql.NullString
+	var providerFees int64
 	err = r.queryRowContext(ctx, `
-		SELECT amount_cents, refunded_amount_cents, status, provider_ref
+		SELECT amount_cents, refunded_amount_cents, status, provider_ref,
+		       order_id::text, reference_type, reference_id::text, COALESCE(provider_fees_cents, 0)
 		FROM payments WHERE id = $1 AND shop_id = $2 FOR UPDATE
-	`, refund.PaymentID, shopID).Scan(&amount, &refunded, &status, &providerRef)
+	`, refund.PaymentID, shopID).Scan(&amount, &refunded, &status, &providerRef,
+		&orderID, &referenceType, &referenceID, &providerFees)
 	if errors.Is(err, sql.ErrNoRows) {
 		return repository.ErrPaymentNotFound
 	}
@@ -835,22 +838,91 @@ func (r *PaymentRepositoryPostgres) createRefundRequest(ctx context.Context, ref
 		return repository.ErrRefundRequestConflict
 	}
 
+	// Lock the tenant-owned order before reading escrow. All ordinary escrow
+	// settlement transitions use the same order lock (migration 079).
+	// A marker is not a debit, and no provider request is issued.
+	fundingStatus := entity.RefundFundingReviewRequired
+	var protectedCents int64
+	var lockedOrder string
+	if orderID.Valid && (!referenceType.Valid || referenceType.String == "order") &&
+		(!referenceID.Valid || referenceID.String == orderID.String) {
+		var existingHold sql.NullString
+		err = r.queryRowContext(ctx, `
+			SELECT id::text, refund_hold_id::text
+			FROM orders WHERE id = $1 AND shop_id = $2 FOR UPDATE
+		`, orderID.String, shopID).Scan(&lockedOrder, &existingHold)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("lock order for refund protection: %w", err)
+		}
+		if err == nil {
+			if existingHold.Valid {
+				return repository.ErrRefundRequestConflict
+			}
+			var openOrderRefund bool
+			err = r.queryRowContext(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM payment_refunds rf JOIN payments p ON p.id = rf.payment_id
+					WHERE p.order_id = $1 AND p.shop_id = $2 AND rf.shop_id = $2
+					  AND (p.reference_type IS NULL OR p.reference_type = 'order')
+					  AND rf.status IN ('requested', 'pending', 'reconciliation_required')
+				)
+			`, lockedOrder, shopID).Scan(&openOrderRefund)
+			if err != nil {
+				return fmt.Errorf("check open order refunds: %w", err)
+			}
+			if openOrderRefund {
+				return repository.ErrRefundRequestConflict
+			}
+			var paidCount int
+			err = r.queryRowContext(ctx, `
+				SELECT COUNT(*) FROM payments
+				WHERE order_id = $1 AND shop_id = $2
+				  AND (reference_type IS NULL OR reference_type = 'order')
+				  AND status IN ('success', 'partially_refunded', 'refunded')
+			`, lockedOrder, shopID).Scan(&paidCount)
+			if err != nil {
+				return fmt.Errorf("check matching paid order payments: %w", err)
+			}
+			var escrowCount int
+			var total, released, commission int64
+			var escrowStatus string
+			err = r.queryRowContext(ctx, `
+				SELECT COUNT(*), COALESCE(MAX(total_amount_cents), 0),
+				       COALESCE(MAX(released_amount_cents), 0), COALESCE(MAX(commission_cents), 0),
+				       COALESCE(MAX(status), '')
+				FROM escrow_accounts WHERE source_type = 'order' AND order_id = $1
+			`, lockedOrder).Scan(&escrowCount, &total, &released, &commission, &escrowStatus)
+			if err != nil {
+				return fmt.Errorf("assess order escrow protection: %w", err)
+			}
+			// Preserve the entire verified escrow against release. This is
+			// deliberately not a claim that the requested amount is fully
+			// financed (provider fees and commission still need settlement).
+			if paidCount == 1 && escrowCount == 1 && (escrowStatus == "funds_held" || escrowStatus == "disputed") &&
+				released == 0 && refunded == 0 && total > 0 && commission >= 0 && commission <= total &&
+				providerFees >= 0 && providerFees <= amount && total == amount-providerFees {
+				fundingStatus = entity.RefundFundingEscrowProtected
+				protectedCents = total
+			}
+		}
+	}
+
 	// Check legacy ambiguous reservations as well as new intents. The payment
 	// lock serializes all requests for this payment; ON CONFLICT handles key
 	// races across different payments without aborting the transaction.
 	result, err := r.execContext(ctx, `
 		INSERT INTO payment_refunds (
 			id, payment_id, shop_id, amount_cents, status, reason,
-			idempotency_key, provider_ref, requested_full, created_at, updated_at
+			idempotency_key, provider_ref, requested_full, funding_status, protected_escrow_cents, created_at, updated_at
 		)
-		SELECT $1, $2, $3, $4, 'requested', $5, $6, $7, $8, NOW(), NOW()
+		SELECT $1, $2, $3, $4, 'requested', $5, $6, $7, $8, $9, $10, NOW(), NOW()
 		WHERE NOT EXISTS (
 			SELECT 1 FROM payment_refunds
 			WHERE payment_id = $2 AND status IN ('requested', 'pending', 'reconciliation_required')
 		)
 		ON CONFLICT DO NOTHING
 	`, refund.ID, refund.PaymentID, shopID, refund.AmountCents, refund.Reason,
-		refund.IdempotencyKey, providerRef, refund.RequestedFull)
+		refund.IdempotencyKey, providerRef, refund.RequestedFull, fundingStatus, protectedCents)
 	if err != nil {
 		return fmt.Errorf("insert refund request: %w", err)
 	}
@@ -861,6 +933,24 @@ func (r *PaymentRepositoryPostgres) createRefundRequest(ctx context.Context, ref
 	if n != 1 {
 		return repository.ErrRefundRequestConflict
 	}
+	if lockedOrder != "" {
+		res, err := r.execContext(ctx, `
+			UPDATE orders SET refund_hold_id = $1
+			WHERE id = $2 AND shop_id = $3 AND refund_hold_id IS NULL
+		`, refund.ID, lockedOrder, shopID)
+		if err != nil {
+			return fmt.Errorf("protect order escrow: %w", err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("order protection rows affected: %w", err)
+		}
+		if affected != 1 {
+			return fmt.Errorf("order refund protection affected %d rows after intent insert", affected)
+		}
+	}
+	refund.FundingStatus = fundingStatus
+	refund.ProtectedEscrowCents = protectedCents
 	return nil
 }
 
@@ -870,7 +960,7 @@ func (r *PaymentRepositoryPostgres) UpdatePaymentRefundStatus(
 	status entity.PaymentRefundStatus,
 	providerErr string,
 ) error {
-	if status == entity.PaymentRefundRequested {
+	if status == entity.PaymentRefundRequested || status == entity.PaymentRefundCancelled {
 		return repository.ErrRefundRequestConflict
 	}
 	var pe interface{}
@@ -904,7 +994,7 @@ func (r *PaymentRepositoryPostgres) FindPaymentRefundByIdempotency(
 ) (*entity.PaymentRefund, error) {
 	query := `
 		SELECT id, payment_id, shop_id, amount_cents, status, reason,
-		       idempotency_key, provider_ref, provider_error, requested_full, created_at, updated_at
+		       idempotency_key, provider_ref, provider_error, requested_full, funding_status, protected_escrow_cents, created_at, updated_at
 		FROM payment_refunds
 		WHERE shop_id = $1 AND idempotency_key = $2
 	`
@@ -914,7 +1004,7 @@ func (r *PaymentRepositoryPostgres) FindPaymentRefundByIdempotency(
 	var reason, providerRef, providerError sql.NullString
 	err := row.Scan(
 		&rf.ID, &rf.PaymentID, &rf.ShopID, &rf.AmountCents, &rf.Status, &reason,
-		&rf.IdempotencyKey, &providerRef, &providerError, &rf.RequestedFull, &rf.CreatedAt, &rf.UpdatedAt,
+		&rf.IdempotencyKey, &providerRef, &providerError, &rf.RequestedFull, &rf.FundingStatus, &rf.ProtectedEscrowCents, &rf.CreatedAt, &rf.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

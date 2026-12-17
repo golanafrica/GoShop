@@ -123,6 +123,8 @@ type PaymentResponse struct {
 	RefundRequestID     string                     `json:"refund_request_id,omitempty"`
 	RefundRequestStatus entity.PaymentRefundStatus `json:"refund_request_status,omitempty"`
 	RefundRequestAmountCents int64 `json:"refund_request_amount_cents,omitempty"`
+	RefundFundingStatus string `json:"refund_funding_status,omitempty"`
+	RefundProtectedEscrowCents int64 `json:"refund_protected_escrow_cents,omitempty"`
 }
 
 // RefundPaymentRequest représente la requête de remboursement

@@ -1,0 +1,89 @@
+package payment
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"Goshop/domain/entity"
+	"Goshop/domain/repository"
+
+	"github.com/google/uuid"
+)
+
+// CancelUnsubmittedRefundRequest releases only an unsent intent. Never use
+// this operation for pending or reconciliation-required provider outcomes.
+func (r *PaymentRepositoryPostgres) CancelUnsubmittedRefundRequest(ctx context.Context, paymentID, refundID uuid.UUID) error {
+	if r.tx == nil {
+		return fmt.Errorf("refund cancellation requires a transaction")
+	}
+	shopID, err := r.getShopID(ctx)
+	if err != nil {
+		return err
+	}
+	var orderID, referenceType, referenceID sql.NullString
+	err = r.queryRowContext(ctx, `
+		SELECT order_id::text, reference_type, reference_id::text
+		FROM payments WHERE id = $1 AND shop_id = $2 FOR UPDATE
+	`, paymentID, shopID).Scan(&orderID, &referenceType, &referenceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return repository.ErrPaymentNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lock payment for refund cancellation: %w", err)
+	}
+	// Use the same payment -> order -> refund lock order as intent creation.
+	var lockedOrder string
+	if orderID.Valid && (!referenceType.Valid || referenceType.String == "order") &&
+		(!referenceID.Valid || referenceID.String == orderID.String) {
+		err = r.queryRowContext(ctx, `
+			SELECT id::text FROM orders WHERE id = $1 AND shop_id = $2 FOR UPDATE
+		`, orderID.String, shopID).Scan(&lockedOrder)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("lock order for refund cancellation: %w", err)
+		}
+	}
+	var status entity.PaymentRefundStatus
+	err = r.queryRowContext(ctx, `
+		SELECT status FROM payment_refunds
+		WHERE id = $1 AND payment_id = $2 AND shop_id = $3 FOR UPDATE
+	`, refundID, paymentID, shopID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return repository.ErrRefundRequestConflict
+	}
+	if err != nil {
+		return fmt.Errorf("lock refund intent: %w", err)
+	}
+	if status == entity.PaymentRefundCancelled {
+		return nil
+	}
+	if status != entity.PaymentRefundRequested {
+		return repository.ErrRefundRequestConflict
+	}
+	res, err := r.execContext(ctx, `
+		UPDATE payment_refunds SET status = 'cancelled', updated_at = NOW()
+		WHERE id = $1 AND payment_id = $2 AND shop_id = $3 AND status = 'requested'
+	`, refundID, paymentID, shopID)
+	if err != nil {
+		return fmt.Errorf("cancel unsubmitted refund: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("cancel refund rows affected: %w", err)
+	}
+	if n != 1 {
+		return fmt.Errorf("cancel refund affected %d rows", n)
+	}
+	if lockedOrder != "" {
+		// Conditional clear: never remove a different refund's hold.
+		// The database trigger also checks that this intent is cancelled.
+		if _, err := r.execContext(ctx, `
+			UPDATE orders SET refund_hold_id = NULL
+			WHERE id = $1 AND shop_id = $2 AND refund_hold_id = $3
+		`, lockedOrder, shopID, refundID); err != nil {
+			return fmt.Errorf("clear cancelled refund hold: %w", err)
+		}
+	}
+	return nil
+}

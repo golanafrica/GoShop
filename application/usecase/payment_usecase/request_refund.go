@@ -15,7 +15,7 @@ import (
 )
 
 // Execute records an unsubmitted refund intent. A future settlement worker
-// must reserve escrow/wallet funds and verify provider evidence before dispatch
+// must validate funding allocation and provider evidence before dispatch
 // or finalization. Never treat the existence of an intent as refunded money.
 func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.RefundPaymentRequest) (resp *paymentdto.PaymentResponse, err error) {
 	shop, err := tenant.FromContext(ctx)
@@ -116,5 +116,7 @@ func refundRequestResponse(p *entity.Payment, row *entity.PaymentRefund) *paymen
 	resp.RefundRequestID = row.ID.String()
 	resp.RefundRequestStatus = row.Status
 	resp.RefundRequestAmountCents = row.AmountCents
+	resp.RefundFundingStatus = row.FundingStatus
+	resp.RefundProtectedEscrowCents = row.ProtectedEscrowCents
 	return resp
 }

@@ -3,6 +3,7 @@ package entity
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -289,7 +290,16 @@ func (w *MerchantWallet) ApplyClawback(amountCents int64) error {
 	if amountCents <= 0 {
 		return errors.New("clawback amount must be positive")
 	}
+	if w == nil || w.HeldCents < 0 || w.DebtCents < 0 {
+		return errors.New("invalid wallet")
+	}
+	if w.BalanceCents < math.MinInt64+amountCents {
+		return errors.New("clawback balance underflow")
+	}
 	newBalance := w.BalanceCents - amountCents
+	if w.HeldCents > 0 && newBalance < w.HeldCents {
+		return errors.New("clawback would consume held funds")
+	}
 	if newBalance < w.MaxNegativeBalanceCents {
 		return fmt.Errorf(
 			"clawback would exceed max negative balance: new=%d min=%d",
@@ -308,15 +318,26 @@ func (w *MerchantWallet) ApplyClawbackToDebt(amountCents int64) (fromBalance int
 	if amountCents <= 0 {
 		return 0, 0, errors.New("clawback amount must be positive")
 	}
-	available := w.BalanceCents
-	if available < 0 {
-		available = 0
+	if w.HeldCents < 0 || w.DebtCents < 0 {
+		return 0, 0, errors.New("invalid wallet held or debt amount")
+	}
+	// Do not consume held funds belonging to unrelated orders or cash
+	// already committed to existing debt. Calculate without underflow.
+	var available int64
+	if w.BalanceCents > w.HeldCents {
+		unheld := w.BalanceCents - w.HeldCents
+		if unheld > w.DebtCents {
+			available = unheld - w.DebtCents
+		}
 	}
 	fromBalance = amountCents
 	if fromBalance > available {
 		fromBalance = available
 	}
 	toDebt = amountCents - fromBalance
+	if toDebt > math.MaxInt64-w.DebtCents {
+		return 0, 0, errors.New("clawback debt overflow")
+	}
 	w.BalanceCents -= fromBalance
 	if toDebt > 0 {
 		w.DebtCents += toDebt
