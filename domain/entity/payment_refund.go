@@ -9,6 +9,8 @@ import (
 type PaymentRefundStatus string
 
 const (
+	// Requested is a durable intent only: no cash-out or accounting reservation has occurred.
+	PaymentRefundRequested PaymentRefundStatus = "requested"
 	PaymentRefundPending                PaymentRefundStatus = "pending"
 	PaymentRefundCompleted              PaymentRefundStatus = "completed"
 	PaymentRefundFailed                 PaymentRefundStatus = "failed"
@@ -23,6 +25,7 @@ type PaymentRefund struct {
 	Status         PaymentRefundStatus
 	Reason         string
 	IdempotencyKey string
+	RequestedFull  bool
 	ProviderRef    *string
 	ProviderError  *string
 	CreatedAt      time.Time

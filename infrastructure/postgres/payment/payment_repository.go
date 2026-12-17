@@ -776,6 +776,9 @@ func (r *PaymentRepositoryPostgres) ReverseRefundAmountAndRecompute(
 }
 
 func (r *PaymentRepositoryPostgres) CreatePaymentRefund(ctx context.Context, refund *entity.PaymentRefund) error {
+	if refund.Status == entity.PaymentRefundRequested {
+		return r.createRefundRequest(ctx, refund)
+	}
 	query := `
 		INSERT INTO payment_refunds (
 			id, payment_id, shop_id, amount_cents, status, reason,
@@ -799,12 +802,77 @@ func (r *PaymentRepositoryPostgres) CreatePaymentRefund(ctx context.Context, ref
 	return nil
 }
 
+// createRefundRequest serializes new intents on the tenant-scoped payment row.
+// No amount, payment status, ledger or provider state is mutated here.
+func (r *PaymentRepositoryPostgres) createRefundRequest(ctx context.Context, refund *entity.PaymentRefund) error {
+	if r.tx == nil {
+		return fmt.Errorf("refund request requires a transaction")
+	}
+	shopID, err := r.getShopID(ctx)
+	if err != nil {
+		return err
+	}
+	if refund.ShopID.String() != shopID || refund.AmountCents <= 0 {
+		return repository.ErrRefundRequestConflict
+	}
+
+	var amount, refunded int64
+	var status entity.PaymentStatus
+	var providerRef sql.NullString
+	err = r.queryRowContext(ctx, `
+		SELECT amount_cents, refunded_amount_cents, status, provider_ref
+		FROM payments WHERE id = $1 AND shop_id = $2 FOR UPDATE
+	`, refund.PaymentID, shopID).Scan(&amount, &refunded, &status, &providerRef)
+	if errors.Is(err, sql.ErrNoRows) {
+		return repository.ErrPaymentNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lock payment for refund request: %w", err)
+	}
+	if (status != entity.PaymentStatusSuccess && status != entity.PaymentStatusPartiallyRefunded) ||
+		refunded < 0 || refunded > amount || refund.AmountCents > amount-refunded ||
+		(refund.RequestedFull && refund.AmountCents != amount-refunded) {
+		return repository.ErrRefundRequestConflict
+	}
+
+	// Check legacy ambiguous reservations as well as new intents. The payment
+	// lock serializes all requests for this payment; ON CONFLICT handles key
+	// races across different payments without aborting the transaction.
+	result, err := r.execContext(ctx, `
+		INSERT INTO payment_refunds (
+			id, payment_id, shop_id, amount_cents, status, reason,
+			idempotency_key, provider_ref, requested_full, created_at, updated_at
+		)
+		SELECT $1, $2, $3, $4, 'requested', $5, $6, $7, $8, NOW(), NOW()
+		WHERE NOT EXISTS (
+			SELECT 1 FROM payment_refunds
+			WHERE payment_id = $2 AND status IN ('requested', 'pending', 'reconciliation_required')
+		)
+		ON CONFLICT DO NOTHING
+	`, refund.ID, refund.PaymentID, shopID, refund.AmountCents, refund.Reason,
+		refund.IdempotencyKey, providerRef, refund.RequestedFull)
+	if err != nil {
+		return fmt.Errorf("insert refund request: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("refund request rows affected: %w", err)
+	}
+	if n != 1 {
+		return repository.ErrRefundRequestConflict
+	}
+	return nil
+}
+
 func (r *PaymentRepositoryPostgres) UpdatePaymentRefundStatus(
 	ctx context.Context,
 	id uuid.UUID,
 	status entity.PaymentRefundStatus,
 	providerErr string,
 ) error {
+	if status == entity.PaymentRefundRequested {
+		return repository.ErrRefundRequestConflict
+	}
 	var pe interface{}
 	if providerErr != "" {
 		pe = providerErr
@@ -813,7 +881,7 @@ func (r *PaymentRepositoryPostgres) UpdatePaymentRefundStatus(
 		UPDATE payment_refunds
 		SET status = $1, provider_error = $2, updated_at = NOW()
 		WHERE id = $3
-		  AND status NOT IN ('completed', 'failed')
+		  AND status IN ('pending', 'reconciliation_required')
 	`
 	res, err := r.execContext(ctx, query, string(status), pe, id)
 	if err != nil {
@@ -836,7 +904,7 @@ func (r *PaymentRepositoryPostgres) FindPaymentRefundByIdempotency(
 ) (*entity.PaymentRefund, error) {
 	query := `
 		SELECT id, payment_id, shop_id, amount_cents, status, reason,
-		       idempotency_key, provider_ref, provider_error, created_at, updated_at
+		       idempotency_key, provider_ref, provider_error, requested_full, created_at, updated_at
 		FROM payment_refunds
 		WHERE shop_id = $1 AND idempotency_key = $2
 	`
@@ -846,7 +914,7 @@ func (r *PaymentRepositoryPostgres) FindPaymentRefundByIdempotency(
 	var reason, providerRef, providerError sql.NullString
 	err := row.Scan(
 		&rf.ID, &rf.PaymentID, &rf.ShopID, &rf.AmountCents, &rf.Status, &reason,
-		&rf.IdempotencyKey, &providerRef, &providerError, &rf.CreatedAt, &rf.UpdatedAt,
+		&rf.IdempotencyKey, &providerRef, &providerError, &rf.RequestedFull, &rf.CreatedAt, &rf.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

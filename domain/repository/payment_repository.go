@@ -19,6 +19,9 @@ import (
 // ErrPaymentNotFound signale une absence confirmée de paiement.
 var ErrPaymentNotFound = errors.New("payment not found")
 
+// ErrRefundRequestConflict indicates an open refund, a changed balance or an idempotency conflict.
+var ErrRefundRequestConflict = errors.New("refund request conflicts with an existing or non-refundable payment")
+
 // StuckWebhook représente un webhook non finalisé nécessitant un rejeu
 type StuckWebhook struct {
 	Provider        entity.PaymentProvider

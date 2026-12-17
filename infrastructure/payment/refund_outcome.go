@@ -6,7 +6,8 @@ import "fmt"
 // Erreurs de remboursement (Refund) - PR-D
 // ============================================================
 
-// ErrRefundDefinitive : Le prestataire a explicitement rejeté la demande (ex: 4xx).
+// ErrRefundDefinitive: no cash-out was submitted, or authoritative evidence proves rejection.
+// An HTTP 4xx alone is not sufficient evidence.
 // Action : Annuler la réservation locale immédiatement.
 type ErrRefundDefinitive struct {
 	HTTPStatus int

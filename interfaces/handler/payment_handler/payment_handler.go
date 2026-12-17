@@ -12,9 +12,11 @@ import (
 	"Goshop/application/metrics"
 	paymentusecase "Goshop/application/usecase/payment_usecase"
 	"Goshop/domain/entity"
+	"Goshop/domain/repository"
 	"Goshop/interfaces/utils"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 )
 
@@ -236,7 +238,7 @@ func (h *PaymentHandler) ListPayments(w http.ResponseWriter, r *http.Request) er
 // @Produce json
 // @Param id path string true "ID du paiement (UUID)"
 // @Param request body paymentdto.RefundPaymentRequest true "Détails du remboursement (montant, motif)"
-// @Success 200 {object} paymentdto.PaymentResponse
+// @Success 202 {object} paymentdto.PaymentResponse "Refund request recorded, not submitted or settled"
 // @Failure 400 {object} utils.AppError "Payload invalide ou remboursement impossible"
 // @Failure 401 {object} utils.AppError "Non autorisé"
 // @Failure 403 {object} utils.AppError "Le paiement n'appartient pas à votre boutique"
@@ -249,7 +251,7 @@ func (h *PaymentHandler) RefundPayment(w http.ResponseWriter, r *http.Request) e
 	logger := zerolog.Ctx(ctx)
 
 	paymentID := chi.URLParam(r, "id")
-	if paymentID == "" {
+	if _, err := uuid.Parse(paymentID); err != nil {
 		return utils.ErrInvalidPayload
 	}
 
@@ -272,15 +274,21 @@ func (h *PaymentHandler) RefundPayment(w http.ResponseWriter, r *http.Request) e
 
 		errMsg := err.Error()
 		switch {
-		case errMsg == "payment not found":
-			return utils.NewAppError("PAYMENT_NOT_FOUND", errMsg, http.StatusNotFound)
+		case errors.Is(err, repository.ErrRefundRequestConflict):
+			return utils.NewAppError("REFUND_REQUEST_CONFLICT", "Refund request conflicts with an existing or non-refundable payment", http.StatusConflict)
+		case errors.Is(err, repository.ErrPaymentNotFound) || errMsg == "payment not found":
+			return utils.NewAppError("PAYMENT_NOT_FOUND", "Payment not found", http.StatusNotFound)
 		case errMsg == "payment does not belong to current shop":
 			return utils.ErrForbidden
 		default:
-			return utils.NewAppError("REFUND_FAILED", errMsg, http.StatusBadRequest)
+			return utils.NewAppError("REFUND_REQUEST_UNAVAILABLE", "Unable to record refund request; retry with the same idempotency key", http.StatusInternalServerError)
 		}
 	}
 
+	if resp.RefundRequestStatus == entity.PaymentRefundRequested {
+		utils.WriteJSON(w, http.StatusAccepted, resp)
+		return nil
+	}
 	utils.WriteJSON(w, http.StatusOK, resp)
 	return nil
 }
