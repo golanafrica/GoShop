@@ -1338,10 +1338,11 @@ func (a *App) setupRouter() {
 	r.Route("/api", func(r chi.Router) {
 		r.Use(authMiddlewareWithSession)
 
-		r.Use(middl.IdempotencyMiddleware(middl.IdempotencyConfig{
+		// Apply to opted-in financial mutation routes only, after tenant and permission checks.
+		financialIdempotency := middl.IdempotencyMiddleware(middl.IdempotencyConfig{
 			IdempotencyRepo: idempotencyRepo,
 			TTL:             24 * time.Hour,
-		}))
+		})
 
 		r.Route("/reports", func(r chi.Router) {
 			r.Group(func(r chi.Router) {
@@ -1397,26 +1398,26 @@ func (a *App) setupRouter() {
 
 			r.Route("/orders", func(r chi.Router) {
 				r.Get("/", middl.ErrorHandler(orderHandler.GetAllOrderHandler))
-				r.Post("/", middl.ErrorHandler(orderHandler.CreateOrderHandler))
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/", middl.ErrorHandler(orderHandler.CreateOrderHandler))
 				r.Get("/{id}", middl.ErrorHandler(orderHandler.GetOrderByIdHandler))
-				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders)).Post("/{id}/pay", middl.ErrorHandler(paymentHandler.InitiatePayment))
-				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders)).Post("/{id}/sync", middl.ErrorHandler(syncOrderHandler.SyncOrderPayment))
-				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders)).Post("/{id}/accept", middl.ErrorHandler(cashOrderHandler.AcceptOrder))
-				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders)).Post("/{id}/reject", middl.ErrorHandler(cashOrderHandler.RejectOrder))
-				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders)).Post("/{id}/out-for-delivery", middl.ErrorHandler(cashOrderHandler.OutForDelivery))
-				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders)).Post("/{id}/deliver", middl.ErrorHandler(cashOrderHandler.DeliverOrder))
-				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders)).Post("/{id}/cancel", middl.ErrorHandler(cashOrderHandler.CancelOrder))
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/{id}/pay", middl.ErrorHandler(paymentHandler.InitiatePayment))
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/{id}/sync", middl.ErrorHandler(syncOrderHandler.SyncOrderPayment))
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/{id}/accept", middl.ErrorHandler(cashOrderHandler.AcceptOrder))
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/{id}/reject", middl.ErrorHandler(cashOrderHandler.RejectOrder))
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/{id}/out-for-delivery", middl.ErrorHandler(cashOrderHandler.OutForDelivery))
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/{id}/deliver", middl.ErrorHandler(cashOrderHandler.DeliverOrder))
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/{id}/cancel", middl.ErrorHandler(cashOrderHandler.CancelOrder))
 			})
 
 			r.Route("/payments", func(r chi.Router) {
 				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionViewPayments)).Get("/", middl.ErrorHandler(paymentHandler.ListPayments))
 				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionViewPayments)).Get("/{id}", middl.ErrorHandler(paymentHandler.GetPayment))
-				r.With(middl.RequireShopOwner()).Post("/{id}/refund", middl.ErrorHandler(paymentHandler.RefundPayment))
-				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders)).Post("/{id}/complete", middl.ErrorHandler(paymentHandler.CompletePayment))
+				r.With(middl.RequireShopOwner(), financialIdempotency).Post("/{id}/refund", middl.ErrorHandler(paymentHandler.RefundPayment))
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/{id}/complete", middl.ErrorHandler(paymentHandler.CompletePayment))
 			})
 
 			r.Route("/withdrawals", func(r chi.Router) {
-				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionWithdraw)).Post("/", middl.ErrorHandler(withdrawalHandler.CreateWithdrawal))
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionWithdraw), financialIdempotency).Post("/", middl.ErrorHandler(withdrawalHandler.CreateWithdrawal))
 				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionViewPayments)).Get("/", middl.ErrorHandler(withdrawalHandler.ListWithdrawals))
 				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionViewPayments)).Get("/{id}", middl.ErrorHandler(withdrawalHandler.GetWithdrawal))
 			})
@@ -1441,23 +1442,23 @@ func (a *App) setupRouter() {
 			})
 
 			r.Get("/tontine/vouchers", middl.ErrorHandler(tontineHandler.ListVouchers))
-			r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders)).Post("/tontine/vouchers/redeem", middl.ErrorHandler(tontineHandler.RedeemVoucher))
+			r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/tontine/vouchers/redeem", middl.ErrorHandler(tontineHandler.RedeemVoucher))
 
 			r.Route("/cod", func(r chi.Router) {
-				codHandler.RegisterRoutes(r, shopCollabRepo)
+				codHandler.RegisterRoutes(r, shopCollabRepo, financialIdempotency)
 			})
 
-			installmentHandler.RegisterRoutes(r, shopCollabRepo)
+			installmentHandler.RegisterRoutes(r, shopCollabRepo, financialIdempotency)
 
 			r.Route("/merchant", func(r chi.Router) {
 				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionViewReports)).Get("/overview", middl.ErrorHandler(merchantOverviewHandler.GetOverview))
 			})
 
 			r.Route("/delivery/proof", func(r chi.Router) {
-				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders)).Post("/shipping", deliveryProofHandler.SubmitShippingProof)
-				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders)).Post("/tontine-shipping", deliveryProofHandler.SubmitTontineShippingProof)
-				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders)).Post("/delivery", deliveryProofHandler.SubmitDeliveryProof)
-				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders)).Post("/tontine-delivery", deliveryProofHandler.SubmitTontineDeliveryProof)
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/shipping", deliveryProofHandler.SubmitShippingProof)
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/tontine-shipping", deliveryProofHandler.SubmitTontineShippingProof)
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/delivery", deliveryProofHandler.SubmitDeliveryProof)
+				r.With(middl.RequireShopPermission(shopCollabRepo, middl.ShopPermissionManageOrders), financialIdempotency).Post("/tontine-delivery", deliveryProofHandler.SubmitTontineDeliveryProof)
 			})
 
 		})
@@ -1473,15 +1474,15 @@ func (a *App) setupRouter() {
 				fileHandler.RegisterRoutes(r)
 			})
 
-			r.Post("/tontine/groups", middl.ErrorHandler(tontineHandler.CreateGroup))
-			r.Post("/tontine/groups/join", middl.ErrorHandler(tontineHandler.JoinGroup))
-			r.Post("/tontine/groups/{group_id}/pay", middl.ErrorHandler(tontineHandler.PayCycle))
+			r.With(financialIdempotency).Post("/tontine/groups", middl.ErrorHandler(tontineHandler.CreateGroup))
+			r.With(financialIdempotency).Post("/tontine/groups/join", middl.ErrorHandler(tontineHandler.JoinGroup))
+			r.With(financialIdempotency).Post("/tontine/groups/{group_id}/pay", middl.ErrorHandler(tontineHandler.PayCycle))
 			r.Get("/tontine/groups/{group_id}/payments", middl.ErrorHandler(tontineHandler.ListCustomerPayments))
 
-			r.Post("/tontine/payments/sync", middl.ErrorHandler(tontineHandler.SyncPayment))
+			r.With(financialIdempotency).Post("/tontine/payments/sync", middl.ErrorHandler(tontineHandler.SyncPayment))
 			r.Get("/tontine/vouchers", middl.ErrorHandler(tontineHandler.ListVouchers))
 
-			r.Post("/orders/{id}/dispute", middl.ErrorHandler(disputeHandler.OpenDispute))
+			r.With(financialIdempotency).Post("/orders/{id}/dispute", middl.ErrorHandler(disputeHandler.OpenDispute))
 		})
 
 		r.Route("/admin/scheduler", func(r chi.Router) {

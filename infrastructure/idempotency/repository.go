@@ -121,6 +121,7 @@ func (r *PostgresIdempotencyRepository) Create(ctx context.Context, ik *entity.I
 			response_status, response_headers, response_body,
 			created_at, expires_at
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (idempotency_key) DO NOTHING
 	`
 
 	headersJSON, err := json.Marshal(ik.ResponseHeaders)
@@ -133,7 +134,7 @@ func (r *PostgresIdempotencyRepository) Create(ctx context.Context, ik *entity.I
 		return err
 	}
 
-	_, err = r.execContext(ctx, query,
+	result, err := r.execContext(ctx, query,
 		ik.IdempotencyKey,
 		ik.UserID,
 		ik.Endpoint,
@@ -145,7 +146,17 @@ func (r *PostgresIdempotencyRepository) Create(ctx context.Context, ik *entity.I
 		ik.ExpiresAt,
 	)
 
-	return err
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return repository.ErrIdempotencyKeyExists
+	}
+	return nil
 }
 
 // UpdateResponse met à jour la réponse stockée
@@ -153,7 +164,7 @@ func (r *PostgresIdempotencyRepository) UpdateResponse(ctx context.Context, key 
 	query := `
 		UPDATE idempotency_keys
 		SET response_status = $1, response_headers = $2, response_body = $3
-		WHERE idempotency_key = $4
+		WHERE idempotency_key = $4 AND response_status = 0
 	`
 
 	headersJSON, err := json.Marshal(headers)
@@ -166,25 +177,35 @@ func (r *PostgresIdempotencyRepository) UpdateResponse(ctx context.Context, key 
 		return err
 	}
 
-	_, err = r.execContext(ctx, query, status, headersJSON, bodyJSON, key)
-	return err
+	if status < 200 || status >= 500 {
+		return errors.New("invalid final idempotency response status")
+	}
+	result, err := r.execContext(ctx, query, status, headersJSON, bodyJSON, key)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return errors.New("idempotency reservation is not pending")
+	}
+	return nil
 }
 
-// DeleteExpired supprime toutes les clés expirées
-func (r *PostgresIdempotencyRepository) DeleteExpired(ctx context.Context) (int64, error) {
-	query := `DELETE FROM idempotency_keys WHERE expires_at < $1`
+// PurgeExpiredResponses removes expired payloads while retaining reservations.
+// An expired or uncertain request must never become a fresh financial request.
+func (r *PostgresIdempotencyRepository) PurgeExpiredResponses(ctx context.Context) (int64, error) {
+	query := `UPDATE idempotency_keys
+		SET response_headers = '{}'::jsonb, response_body = '{}'::jsonb
+		WHERE expires_at <= $1
+		  AND (response_headers <> '{}'::jsonb OR response_body <> '{}'::jsonb)`
 	result, err := r.execContext(ctx, query, time.Now())
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
-}
-
-// DeleteByKey supprime une clé spécifique
-func (r *PostgresIdempotencyRepository) DeleteByKey(ctx context.Context, key string) error {
-	query := `DELETE FROM idempotency_keys WHERE idempotency_key = $1`
-	_, err := r.execContext(ctx, query, key)
-	return err
 }
 
 // CountActive compte les clés non expirées

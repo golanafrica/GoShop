@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"Goshop/domain/entity"
 )
@@ -12,6 +13,9 @@ import (
 // IDEMPOTENCY REPOSITORY
 // ============================================================
 
+// ErrIdempotencyKeyExists indicates an atomic reservation conflict, not a storage failure.
+var ErrIdempotencyKeyExists = errors.New("idempotency key already reserved")
+
 // IdempotencyRepository définit le contrat pour la gestion des clés d'idempotence
 type IdempotencyRepository interface {
 	// FindByKey récupère une clé d'idempotence par sa clé unique
@@ -19,18 +23,15 @@ type IdempotencyRepository interface {
 	FindByKey(ctx context.Context, key string) (*entity.IdempotencyKey, error)
 
 	// Create crée une nouvelle clé d'idempotence
-	// Retourne une erreur si la clé existe déjà (conflit)
+	// Retourne ErrIdempotencyKeyExists si la clé est déjà réservée.
 	Create(ctx context.Context, ik *entity.IdempotencyKey) error
 
-	// UpdateResponse met à jour la réponse stockée pour une clé existante
+	// UpdateResponse finalise uniquement une réservation encore pending.
 	UpdateResponse(ctx context.Context, key string, status int, headers map[string]string, body map[string]interface{}) error
 
-	// DeleteExpired supprime toutes les clés expirées
-	// Retourne le nombre de clés supprimées
-	DeleteExpired(ctx context.Context) (int64, error)
-
-	// DeleteByKey supprime une clé spécifique
-	DeleteByKey(ctx context.Context, key string) error
+	// PurgeExpiredResponses efface les payloads expirés mais conserve les clés
+	// comme tombstones, sans réautoriser une opération déjà exécutée.
+	PurgeExpiredResponses(ctx context.Context) (int64, error)
 
 	// CountActive compte les clés d'idempotence actives (non expirées)
 	CountActive(ctx context.Context) (int, error)

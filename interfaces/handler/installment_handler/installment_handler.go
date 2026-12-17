@@ -66,15 +66,15 @@ func NewInstallmentHandler(
 	}
 }
 
-func (h *InstallmentHandler) RegisterRoutes(r chi.Router, collabRepo repository.ShopCollaboratorRepository) {
-	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionManageProducts)).Post("/products/{product_id}/installment-plan", middl.ErrorHandler(h.ConfigurePlan))
+func (h *InstallmentHandler) RegisterRoutes(r chi.Router, collabRepo repository.ShopCollaboratorRepository, idempotency func(http.Handler) http.Handler) {
+	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionManageProducts), idempotency).Post("/products/{product_id}/installment-plan", middl.ErrorHandler(h.ConfigurePlan))
 	r.Get("/products/{product_id}/installment-plan", middl.ErrorHandler(h.GetPlan))
 
 	// 🆕 AJOUT : Endpoint pour créer une commande en tranches
-	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionManageOrders)).Post("/orders/installment", middl.ErrorHandler(h.CreateInstallmentOrder))
+	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionManageOrders), idempotency).Post("/orders/installment", middl.ErrorHandler(h.CreateInstallmentOrder))
 
 	r.Get("/orders/{order_id}/installments", middl.ErrorHandler(h.GetInstallments))
-	r.With(middl.RequireShopOwner()).Post("/orders/{order_id}/release-escrow", middl.ErrorHandler(h.ReleaseEscrow))
+	r.With(middl.RequireShopOwner(), idempotency).Post("/orders/{order_id}/release-escrow", middl.ErrorHandler(h.ReleaseEscrow))
 
 	// 🆕 v5.3.0 : Routes Dashboard Marchand
 	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionViewReports)).Get("/merchant/installments/dashboard", middl.ErrorHandler(h.GetMerchantDashboard))

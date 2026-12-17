@@ -86,33 +86,19 @@ func (mr *MockIdempotencyRepositoryMockRecorder) Create(ctx, ik any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Create", reflect.TypeOf((*MockIdempotencyRepository)(nil).Create), ctx, ik)
 }
 
-// DeleteByKey mocks base method.
-func (m *MockIdempotencyRepository) DeleteByKey(ctx context.Context, key string) error {
+// PurgeExpiredResponses mocks base method.
+func (m *MockIdempotencyRepository) PurgeExpiredResponses(ctx context.Context) (int64, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteByKey", ctx, key)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// DeleteByKey indicates an expected call of DeleteByKey.
-func (mr *MockIdempotencyRepositoryMockRecorder) DeleteByKey(ctx, key any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteByKey", reflect.TypeOf((*MockIdempotencyRepository)(nil).DeleteByKey), ctx, key)
-}
-
-// DeleteExpired mocks base method.
-func (m *MockIdempotencyRepository) DeleteExpired(ctx context.Context) (int64, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteExpired", ctx)
+	ret := m.ctrl.Call(m, "PurgeExpiredResponses", ctx)
 	ret0, _ := ret[0].(int64)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// DeleteExpired indicates an expected call of DeleteExpired.
-func (mr *MockIdempotencyRepositoryMockRecorder) DeleteExpired(ctx any) *gomock.Call {
+// PurgeExpiredResponses indicates an expected call of PurgeExpiredResponses.
+func (mr *MockIdempotencyRepositoryMockRecorder) PurgeExpiredResponses(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteExpired", reflect.TypeOf((*MockIdempotencyRepository)(nil).DeleteExpired), ctx)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PurgeExpiredResponses", reflect.TypeOf((*MockIdempotencyRepository)(nil).PurgeExpiredResponses), ctx)
 }
 
 // FindByKey mocks base method.
