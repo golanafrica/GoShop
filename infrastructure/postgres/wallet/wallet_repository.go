@@ -342,11 +342,11 @@ func (r *MerchantWalletRepositoryInfrastructure) CountNegativeBalance(ctx contex
 	return count, nil
 }
 
-// ✅ PR-4 FIX : Utilisation de gross_amount_cents pour éviter le double comptage du debt_sweep
+// Le ledger mesure les variations effectives de balance_cents, jamais le montant brut.
 func (r *MerchantWalletRepositoryInfrastructure) GetLedgerSum(ctx context.Context, shopID string) (*repository.LedgerSum, error) {
 	query := `
 		SELECT
-			COALESCE(SUM(CASE WHEN amount_cents > 0 THEN COALESCE(gross_amount_cents, amount_cents) ELSE 0 END), 0) as total_credits,
+			COALESCE(SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END), 0) as total_credits,
 			COALESCE(SUM(CASE WHEN amount_cents < 0 THEN amount_cents ELSE 0 END), 0) as total_debits
 		FROM wallet_transactions
 		WHERE shop_id = $1 AND status = 'completed'
