@@ -3,12 +3,16 @@ package wallet
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
+
+	"github.com/lib/pq" // 🆕 PR-C FIX : Pour la détection robuste des codes d'erreur PostgreSQL
 )
 
 // ============================================================
@@ -91,8 +95,8 @@ func (r *MerchantWalletRepositoryInfrastructure) scanWallet(row *sql.Row) (*enti
 		&wallet.UpdatedAt,
 	)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("merchant wallet not found")
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, repository.ErrWalletNotFound
 		}
 		return nil, fmt.Errorf("failed to scan merchant wallet: %w", err)
 	}
@@ -246,7 +250,6 @@ func (r *MerchantWalletRepositoryInfrastructure) FindFrozenByShopID(ctx context.
 }
 
 func (r *MerchantWalletRepositoryInfrastructure) FindNegativeBalance(ctx context.Context) ([]*entity.MerchantWallet, error) {
-	// Legacy balance < 0 OU dette explicite
 	query := `SELECT ` + merchantWalletSelectCols + `
 		FROM merchant_wallets
 		WHERE balance_cents < 0 OR debt_cents > 0
@@ -339,6 +342,24 @@ func (r *MerchantWalletRepositoryInfrastructure) CountNegativeBalance(ctx contex
 	return count, nil
 }
 
+// ✅ PR-4 FIX : Utilisation de gross_amount_cents pour éviter le double comptage du debt_sweep
+func (r *MerchantWalletRepositoryInfrastructure) GetLedgerSum(ctx context.Context, shopID string) (*repository.LedgerSum, error) {
+	query := `
+		SELECT
+			COALESCE(SUM(CASE WHEN amount_cents > 0 THEN COALESCE(gross_amount_cents, amount_cents) ELSE 0 END), 0) as total_credits,
+			COALESCE(SUM(CASE WHEN amount_cents < 0 THEN amount_cents ELSE 0 END), 0) as total_debits
+		FROM wallet_transactions
+		WHERE shop_id = $1 AND status = 'completed'
+	`
+	sum := &repository.LedgerSum{}
+	err := r.queryRowContext(ctx, query, shopID).Scan(&sum.TotalCredits, &sum.TotalDebits)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get ledger sum: %w", err)
+	}
+	sum.NetBalance = sum.TotalCredits + sum.TotalDebits
+	return sum, nil
+}
+
 func (r *MerchantWalletRepositoryInfrastructure) Update(ctx context.Context, wallet *entity.MerchantWallet) error {
 	shopID, err := r.getShopID(ctx)
 	if err != nil {
@@ -406,7 +427,7 @@ func (r *MerchantWalletRepositoryInfrastructure) UpdateBalance(ctx context.Conte
 	}
 	rows, _ := result.RowsAffected()
 	if rows == 0 {
-		return fmt.Errorf("merchant wallet not found")
+		return repository.ErrWalletNotFound
 	}
 	return nil
 }
@@ -432,7 +453,28 @@ func (r *MerchantWalletRepositoryInfrastructure) UpdateHeld(ctx context.Context,
 	}
 	rows, _ := result.RowsAffected()
 	if rows == 0 {
-		return fmt.Errorf("merchant wallet not found")
+		return repository.ErrWalletNotFound
+	}
+	return nil
+}
+
+// ⚠️ CORRECTION P0 : ReleaseHeld ne modifie QUE held_cents.
+// held_cents fait déjà partie de balance_cents. L'incrémenter créerait de l'argent artificiel.
+func (r *MerchantWalletRepositoryInfrastructure) ReleaseHeld(ctx context.Context, shopID string, amountCents int64) error {
+	query := `
+		UPDATE merchant_wallets
+		SET held_cents = held_cents - $1,
+		    updated_at = NOW()
+		WHERE shop_id = $2
+		  AND held_cents >= $1
+	`
+	result, err := r.execContext(ctx, query, amountCents, shopID)
+	if err != nil {
+		return fmt.Errorf("failed to release held funds: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return fmt.Errorf("insufficient held funds or wallet not found")
 	}
 	return nil
 }
@@ -504,7 +546,7 @@ func (r *MerchantWalletRepositoryInfrastructure) UpdateStats(ctx context.Context
 	}
 	rows, _ := result.RowsAffected()
 	if rows == 0 {
-		return fmt.Errorf("merchant wallet not found")
+		return repository.ErrWalletNotFound
 	}
 	return nil
 }
@@ -558,15 +600,21 @@ func (r *WalletTransactionRepositoryInfrastructure) getShopID(ctx context.Contex
 func (r *WalletTransactionRepositoryInfrastructure) scanTransaction(row *sql.Row) (*entity.WalletTransaction, error) {
 	txn := &entity.WalletTransaction{}
 	var referenceType, referenceID, description sql.NullString
+	var grossAmountCents sql.NullInt64 // 🆕 PR-C FIX
+
 	err := row.Scan(
-		&txn.ID, &txn.ShopID, &txn.TransactionType, &txn.AmountCents, &txn.BalanceAfterCents,
+		&txn.ID, &txn.ShopID, &txn.TransactionType, &txn.AmountCents, &grossAmountCents, &txn.BalanceAfterCents,
 		&referenceType, &referenceID, &description, &txn.Status, &txn.CreatedAt,
 	)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("wallet transaction not found")
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, repository.ErrWalletTransactionNotFound
 		}
 		return nil, fmt.Errorf("failed to scan wallet transaction: %w", err)
+	}
+
+	if grossAmountCents.Valid {
+		txn.GrossAmountCents = &grossAmountCents.Int64
 	}
 	if referenceType.Valid {
 		txn.ReferenceType = &referenceType.String
@@ -590,12 +638,18 @@ func (r *WalletTransactionRepositoryInfrastructure) scanTransactions(ctx context
 	for rows.Next() {
 		txn := &entity.WalletTransaction{}
 		var referenceType, referenceID, description sql.NullString
+		var grossAmountCents sql.NullInt64 // 🆕 PR-C FIX
+
 		err := rows.Scan(
-			&txn.ID, &txn.ShopID, &txn.TransactionType, &txn.AmountCents, &txn.BalanceAfterCents,
+			&txn.ID, &txn.ShopID, &txn.TransactionType, &txn.AmountCents, &grossAmountCents, &txn.BalanceAfterCents,
 			&referenceType, &referenceID, &description, &txn.Status, &txn.CreatedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
+		}
+
+		if grossAmountCents.Valid {
+			txn.GrossAmountCents = &grossAmountCents.Int64
 		}
 		if referenceType.Valid {
 			txn.ReferenceType = &referenceType.String
@@ -622,15 +676,23 @@ func (r *WalletTransactionRepositoryInfrastructure) Create(ctx context.Context, 
 	if txn.ShopID != shopID {
 		return fmt.Errorf("access denied: transaction shop_id does not match tenant shop")
 	}
+
+	var grossAmountCents interface{}
+	if txn.GrossAmountCents != nil {
+		grossAmountCents = *txn.GrossAmountCents
+	} else {
+		grossAmountCents = nil
+	}
+
 	query := `
 		INSERT INTO wallet_transactions (
-			shop_id, transaction_type, amount_cents, balance_after_cents,
+			shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 			reference_type, reference_id, description, status, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
 		RETURNING id, created_at
 	`
 	err = r.queryRowContext(ctx, query,
-		txn.ShopID, txn.TransactionType, txn.AmountCents, txn.BalanceAfterCents,
+		txn.ShopID, txn.TransactionType, txn.AmountCents, grossAmountCents, txn.BalanceAfterCents,
 		txn.ReferenceType, txn.ReferenceID, txn.Description, txn.Status,
 	).Scan(&txn.ID, &txn.CreatedAt)
 	if err != nil {
@@ -645,7 +707,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByID(ctx context.Context
 		return nil, err
 	}
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions WHERE id = $1 AND shop_id = $2
 	`
@@ -661,7 +723,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByShopID(ctx context.Con
 		return nil, fmt.Errorf("access denied: cannot query transactions of another shop")
 	}
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions WHERE shop_id = $1 ORDER BY created_at DESC
 	`
@@ -677,7 +739,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByShopIDPaginated(ctx co
 		return nil, fmt.Errorf("access denied: cannot query transactions of another shop")
 	}
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions WHERE shop_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3
 	`
@@ -690,7 +752,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByType(ctx context.Conte
 		return nil, err
 	}
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions WHERE shop_id = $1 AND transaction_type = $2 ORDER BY created_at DESC
 	`
@@ -706,7 +768,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByShopIDAndType(ctx cont
 		return nil, fmt.Errorf("access denied: cannot query transactions of another shop")
 	}
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions WHERE shop_id = $1 AND transaction_type = $2 ORDER BY created_at DESC
 	`
@@ -719,7 +781,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByStatus(ctx context.Con
 		return nil, err
 	}
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions WHERE shop_id = $1 AND status = $2 ORDER BY created_at DESC
 	`
@@ -735,7 +797,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByDateRange(ctx context.
 		return nil, fmt.Errorf("access denied: cannot query transactions of another shop")
 	}
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions
 		WHERE shop_id = $1 AND created_at >= $2 AND created_at <= $3 ORDER BY created_at DESC
@@ -749,7 +811,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByReferenceID(ctx contex
 		return nil, err
 	}
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions
 		WHERE shop_id = $1 AND reference_type = $2 AND reference_id = $3 LIMIT 1
@@ -766,7 +828,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindCreditsByShopID(ctx cont
 		return nil, fmt.Errorf("access denied: cannot query transactions of another shop")
 	}
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions WHERE shop_id = $1 AND amount_cents > 0 ORDER BY created_at DESC
 	`
@@ -782,7 +844,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindDebitsByShopID(ctx conte
 		return nil, fmt.Errorf("access denied: cannot query transactions of another shop")
 	}
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions WHERE shop_id = $1 AND amount_cents < 0 ORDER BY created_at DESC
 	`
@@ -795,7 +857,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindPendingTransactions(ctx 
 		return nil, err
 	}
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions WHERE shop_id = $1 AND status = 'pending' ORDER BY created_at ASC
 	`
@@ -808,7 +870,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindFailedTransactions(ctx c
 		return nil, err
 	}
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions WHERE shop_id = $1 AND status = 'failed' ORDER BY created_at DESC
 	`
@@ -824,7 +886,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindRecent(ctx context.Conte
 		return nil, fmt.Errorf("access denied: cannot query transactions of another shop")
 	}
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions WHERE shop_id = $1 ORDER BY created_at DESC LIMIT $2
 	`
@@ -993,7 +1055,7 @@ func (r *WalletTransactionRepositoryInfrastructure) UpdateStatus(ctx context.Con
 	}
 	rows, _ := result.RowsAffected()
 	if rows == 0 {
-		return fmt.Errorf("wallet transaction not found")
+		return repository.ErrWalletTransactionNotFound
 	}
 	return nil
 }
@@ -1078,15 +1140,22 @@ func (r *MerchantWalletRepositoryInfrastructure) CreateAdmin(ctx context.Context
 }
 
 func (r *WalletTransactionRepositoryInfrastructure) CreateAdmin(ctx context.Context, txn *entity.WalletTransaction) error {
+	var grossAmountCents interface{}
+	if txn.GrossAmountCents != nil {
+		grossAmountCents = *txn.GrossAmountCents
+	} else {
+		grossAmountCents = nil
+	}
+
 	query := `
 		INSERT INTO wallet_transactions (
-			shop_id, transaction_type, amount_cents, balance_after_cents,
+			shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 			reference_type, reference_id, description, status, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
 		RETURNING id, created_at
 	`
 	err := r.queryRowContext(ctx, query,
-		txn.ShopID, txn.TransactionType, txn.AmountCents, txn.BalanceAfterCents,
+		txn.ShopID, txn.TransactionType, txn.AmountCents, grossAmountCents, txn.BalanceAfterCents,
 		txn.ReferenceType, txn.ReferenceID, txn.Description, txn.Status,
 	).Scan(&txn.ID, &txn.CreatedAt)
 	if err != nil {
@@ -1102,7 +1171,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByReferenceIDAdmin(
 	refID string,
 ) (*entity.WalletTransaction, error) {
 	query := `
-		SELECT id, shop_id, transaction_type, amount_cents, balance_after_cents,
+		SELECT id, shop_id, transaction_type, amount_cents, gross_amount_cents, balance_after_cents,
 		       reference_type, reference_id, description, status, created_at
 		FROM wallet_transactions
 		WHERE reference_type = $1 AND reference_id = $2
@@ -1156,4 +1225,78 @@ func (r *MerchantWalletRepositoryInfrastructure) FindGracePeriodExpiredPaginated
 	}
 
 	return wallets, rows.Err()
+}
+
+// ============================================================
+// HELPERS D'ERREUR
+// ============================================================
+
+// isUniqueViolation détecte une violation de contrainte unique (23505) de manière robuste.
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		return pqErr.Code == "23505"
+	}
+	// Fallback de sécurité si l'erreur est enveloppée différemment
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "duplicate key") ||
+		strings.Contains(msg, "unique constraint") ||
+		strings.Contains(msg, "uq_wallet_txn_ref_completed") ||
+		strings.Contains(msg, "23505")
+}
+
+// ✅ P0-03 FIX : GetReconciliationSnapshot récupère le wallet et le ledger en une seule opération cohérente.
+// On utilise UNIQUEMENT t.amount_cents pour les crédits, car c'est la variation réelle appliquée au solde.
+// L'ancien usage de gross_amount_cents créait un écart artificiel lors des debt_sweeps.
+func (r *MerchantWalletRepositoryInfrastructure) GetReconciliationSnapshot(ctx context.Context, shopID string) (*repository.ReconciliationSnapshot, error) {
+	query := `
+		SELECT
+			COALESCE(w.balance_cents, 0) as wallet_balance,
+			COALESCE(w.held_cents, 0) as wallet_held,
+			COALESCE(w.debt_cents, 0) as wallet_debt,
+			-- ✅ FIX : Utiliser t.amount_cents (variation réelle du solde) au lieu de gross_amount_cents
+			COALESCE(SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents ELSE 0 END), 0) as ledger_credits,
+			COALESCE(SUM(CASE WHEN t.amount_cents < 0 THEN t.amount_cents ELSE 0 END), 0) as ledger_debits,
+			CASE WHEN w.shop_id IS NOT NULL THEN true ELSE false END as wallet_exists
+		FROM merchant_wallets w
+		LEFT JOIN wallet_transactions t ON w.shop_id = t.shop_id AND t.status = 'completed'
+		WHERE w.shop_id = $1
+		GROUP BY w.shop_id, w.balance_cents, w.held_cents, w.debt_cents
+	`
+
+	var snapshot repository.ReconciliationSnapshot
+	var walletExists bool
+
+	err := r.queryRowContext(ctx, query, shopID).Scan(
+		&snapshot.WalletBalance,
+		&snapshot.WalletHeld,
+		&snapshot.WalletDebt,
+		&snapshot.LedgerCredits,
+		&snapshot.LedgerDebits,
+		&walletExists,
+	)
+
+	if err != nil {
+		// ✅ Si le wallet n'existe pas, on retourne un snapshot à zéro au lieu d'une erreur.
+		if errors.Is(err, sql.ErrNoRows) {
+			return &repository.ReconciliationSnapshot{
+				WalletExists:  false,
+				WalletBalance: 0,
+				WalletHeld:    0,
+				WalletDebt:    0,
+				LedgerCredits: 0,
+				LedgerDebits:  0,
+				LedgerNet:     0,
+			}, nil
+		}
+		return nil, fmt.Errorf("failed to get reconciliation snapshot: %w", err)
+	}
+
+	snapshot.WalletExists = walletExists
+	snapshot.LedgerNet = snapshot.LedgerCredits + snapshot.LedgerDebits
+
+	return &snapshot, nil
 }

@@ -1,4 +1,3 @@
-# .github/workflows/ci-cd.yml
 name: GoShop CI/CD Pipeline
 
 on:
@@ -8,7 +7,8 @@ on:
     branches: [ main ]
 
 env:
-  GO_VERSION: '1.26.9'
+  # Aligné avec go.mod
+  GO_VERSION: '1.26.12'
   DOCKER_IMAGE: ghcr.io/golanafrica/goshop
   DB_HOST: localhost
   DB_PORT: '5432'
@@ -18,35 +18,30 @@ env:
 
 jobs:
   test:
-    name: Run Unit Tests
+    name: Run Unit Tests (with Race Detector)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/setup-go@0c52d547c9bc32b1aa3301fd7a9cb496313a4491 # v5.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
       - run: go mod download
-      - name: Run unit tests
+      - name: Run unit tests with race detector
         run: |
           set -euo pipefail
-          PACKAGES=$(go list ./... | \
-            grep -v '/tests$' | \
-            grep -v '/tests/' | \
-            grep -v '/usecase/order_usecase' | \
-            grep -v '/usecase/auth_usecase' | \
-            grep -v '/usecase/shop_usecase' | \
-            grep -v '/usecase/wallet_usecase' | \
-            grep -v '/usecase/withdrawal_usecase' | \
-            grep -v '/handler/orders' | \
-            grep -v '/infrastructure/postgres' | \
-            grep -v '/mocks/' || true)
+          PACKAGES=$(go list ./... | tr -d '\r' | grep -vE '/tests$|/tests/|/mocks/' || true)
+
           if [ -z "${PACKAGES}" ]; then
             echo "No packages selected"
             exit 1
           fi
-          go test -v -count=1 -coverprofile=coverage.out ${PACKAGES}
-      - uses: codecov/codecov-action@v4
+
+          echo "Testing packages:"
+          echo "${PACKAGES}"
+
+          go test -v -count=1 -race -short -coverprofile=coverage.out ${PACKAGES}
+      - uses: codecov/codecov-action@e28ff129e5465c2c0dcc6f003fc735cb6ae0c673 # v4.3.0
         if: always()
         continue-on-error: true
         with:
@@ -82,8 +77,8 @@ jobs:
         ports:
           - 6379:6379
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/setup-go@0c52d547c9bc32b1aa3301fd7a9cb496313a4491 # v5.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -142,7 +137,10 @@ jobs:
         run: |
           set -euo pipefail
           if [ -d tests/integration ]; then
-            go test -v -count=1 -tags=integration ./tests/integration/...
+            # 🆕 FIX P1-06 : Ajout de -tags=integration et -race pour exécuter réellement les tests de concurrence
+            # Both integration packages use goshop_test; TestServer cleanup truncates
+            # shared tables. Serialize packages, not goroutines within concurrency tests.
+            go test -p 1 -tags=integration -race -v -count=1 ./tests/integration/...
           else
             echo "No tests/integration — skip"
           fi
@@ -150,7 +148,6 @@ jobs:
   e2e-test:
     name: Run E2E Tests
     runs-on: ubuntu-latest
-    # HARD-FAIL : plus de continue-on-error
     services:
       postgres:
         image: postgres:16-alpine
@@ -175,8 +172,8 @@ jobs:
         ports:
           - 6379:6379
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/setup-go@0c52d547c9bc32b1aa3301fd7a9cb496313a4491 # v5.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -249,8 +246,8 @@ jobs:
     name: Build API
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/setup-go@0c52d547c9bc32b1aa3301fd7a9cb496313a4491 # v5.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -272,7 +269,7 @@ jobs:
       - name: Generate Swagger (best effort)
         continue-on-error: true
         run: |
-          go install github.com/swaggo/swag/cmd/swag@latest
+          go install github.com/swaggo/swag/cmd/swag@v1.16.3
           export PATH="$(go env GOPATH)/bin:$PATH"
           swag init --generalInfo ./cmd/api/main.go --dir ./ --output ./docs --parseDependency --parseInternal
 
@@ -280,54 +277,65 @@ jobs:
     name: Security Scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/setup-go@0c52d547c9bc32b1aa3301fd7a9cb496313a4491 # v5.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
       - run: go mod download && go mod verify
-      - name: Run gosec
-        id: gosec
-        continue-on-error: true
+
+      - name: Run gosec (text)
         run: |
           set -euo pipefail
           docker run --rm \
+            -e GOTOOLCHAIN=auto \
+            -v "$PWD:/src" -w /src \
+            securego/gosec:2.22.1 \
+            -fmt=text \
+            -exclude-dir=tests -exclude-dir=mocks \
+            ./...
+
+      - name: Run gosec (json report)
+        if: always()
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -e GOTOOLCHAIN=auto \
             -v "$PWD:/src" -w /src \
             securego/gosec:2.22.1 \
             -fmt=json -out=gosec-report.json \
-            -exclude-dir=tests -exclude=G104 \
-            ./...
-      - uses: actions/upload-artifact@v4
+            -exclude-dir=tests -exclude-dir=mocks \
+            ./... || true
+          test -f gosec-report.json || echo '{"Issues":[]}' > gosec-report.json
+
+      - uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4.3.3
         if: always()
         with:
           name: security-report
           path: gosec-report.json
           retention-days: 30
+
       - name: Run govulncheck
-        id: govuln
-        continue-on-error: true
         run: |
           set -euo pipefail
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          # 🆕 PR-10 FIX : Épinglage à v1.10.0 pour garantir la reproductibilité du CI 
+          # tout en restant 100% compatible avec Go 1.26.11 (évite l'erreur de compilation de x/tools@v0.23.0).
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           govulncheck ./...
-      - name: Security scan warnings
-        if: steps.gosec.outcome == 'failure' || steps.govuln.outcome == 'failure'
-        run: |
-          echo "::warning::gosec and/or govulncheck reported issues (non-blocking transition). See artifacts / logs."
 
   lint:
     name: Code Quality
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/setup-go@0c52d547c9bc32b1aa3301fd7a9cb496313a4491 # v5.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-      - uses: golangci/golangci-lint-action@v6
-        continue-on-error: true
+      - uses: golangci/golangci-lint-action@971e284b6050e8a5849b72094c50ab08da042db8 # v6.1.1
         with:
-          version: latest
+          install-mode: goinstall
+          version: v1.64.6
           args: --timeout=10m
 
   docker:
@@ -336,38 +344,43 @@ jobs:
     needs: [test, integration-test, e2e-test, build, security, lint]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: docker/setup-qemu-action@68827325e0b33c7199eb31dd4e31fbe9023e06e3 # v3.0.0
+      - uses: docker/setup-buildx-action@f95db51fddba0c2d1ec667646a06c2ce06100226 # v3.1.0
+      - uses: docker/login-action@343f7c4344506bcbf9b4de18042ae17996df046d # v3.0.0
         with:
           registry: ghcr.io
           username: golanafrica
           password: ${{ secrets.CR_PAT }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@8e5442c4ef9f78752691e2d8f8d19755c6f78e81 # v5.5.1
         with:
           images: ${{ env.DOCKER_IMAGE }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,format=long
             type=ref,event=branch
-      - uses: docker/build-push-action@v5
+      - uses: docker/build-push-action@4a13e500e55cf31b7a5d59a38ab2040ab0f42f56 # v5.3.0
         with:
           context: .
           load: true
           tags: ${{ env.DOCKER_IMAGE }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - uses: aquasecurity/trivy-action@master
+          build-args: |
+            CACHEBUST=${{ github.sha }}
+
+      - name: Scan Docker image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.DOCKER_IMAGE }}:latest
           format: table
-          exit-code: '0'
+          exit-code: '1'
           ignore-unfixed: true
           vuln-type: 'os,library'
           severity: 'CRITICAL,HIGH'
-      - uses: docker/build-push-action@v5
+
+      - uses: docker/build-push-action@4a13e500e55cf31b7a5d59a38ab2040ab0f42f56 # v5.3.0
         with:
           context: .
           push: true
@@ -375,3 +388,5 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          build-args: |
+            CACHEBUST=${{ github.sha }}

@@ -1,14 +1,14 @@
 # ==================================================================
 # STAGE 1 : BUILD
 # ==================================================================
-# CVE stdlib (net/http, http2, crypto/tls) : correctifs dès Go 1.26.9 / 1.27.2
-# Tag sans digest : Dependabot pourra ré-épingler le SHA ensuite.
-FROM golang:1.26.9-alpine AS builder
+FROM golang:1.26.12-alpine AS builder
 
 RUN apk add --no-cache git ca-certificates tzdata
 
 WORKDIR /app
 
+# Force invalidation du cache Docker quand les dépendances changent
+ARG CACHEBUST=1
 COPY go.mod go.sum ./
 RUN go mod download
 
@@ -20,9 +20,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o ./bin/api ./cmd/a
 # ==================================================================
 # STAGE 2 : RUNTIME
 # ==================================================================
-FROM alpine:3.22.0@sha256:8a1f59ffb675680d47db6337b49d22281a139e9d709335b492be023728e11715
+FROM alpine:3.21
 
-RUN apk --no-cache add ca-certificates tzdata
+# 🆕 PR-10 FIX : Mise à jour ciblée de busybox pour corriger la vulnérabilité CVE-2026-140044 détectée par Trivy
+RUN apk --no-cache add ca-certificates tzdata && \
+    apk --no-cache upgrade busybox
 
 # UID 10001 déterministe (K8s runAsUser)
 RUN adduser -D -u 10001 -s /bin/sh goshop
@@ -38,5 +40,9 @@ RUN mkdir -p /app/uploads && chown -R goshop:goshop /app/uploads
 USER goshop
 
 EXPOSE 8080
+
+# HEALTHCHECK aligné avec docker-compose.yml (/health/live)
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health/live || exit 1
 
 CMD ["./api"]

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"Goshop/domain/entity"
@@ -163,6 +164,12 @@ func (r *TontineVoucherRepositoryInfrastructure) Create(ctx context.Context, vou
 	).Scan(&voucher.ID, &voucher.CreatedAt)
 
 	if err != nil {
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "uq_tontine_vouchers_group_cycle") ||
+			strings.Contains(msg, "duplicate key") ||
+			strings.Contains(msg, "23505") {
+			return fmt.Errorf("voucher already exists for group/cycle: %w", err)
+		}
 		return fmt.Errorf("failed to create voucher: %w", err)
 	}
 
@@ -288,7 +295,10 @@ func (r *TontineVoucherRepositoryInfrastructure) Redeem(ctx context.Context, vou
 
 	query := `
 		UPDATE tontine_vouchers
-		SET status = 'redeemed', redeemed_at = NOW(), redeemed_by = $2
+		SET status = 'redeemed', 
+		    redeemed_at = NOW(), 
+		    redeemed_by = $2,
+		    held_amount_cents = 0
 		WHERE voucher_code = $1 AND shop_id = $3 AND status = 'generated' AND expires_at > NOW()
 	`
 	result, err := r.execContext(ctx, query, voucherCode, redeemedBy, shopID)

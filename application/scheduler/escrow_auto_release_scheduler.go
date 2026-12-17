@@ -20,14 +20,6 @@ import (
 // ============================================================
 // ESCROW AUTO-RELEASE SCHEDULER
 // ============================================================
-//
-// Anti race multi-instance & Atomicité (PR 2 Audit) :
-//  1. Pour les Tontines : ClaimRelease immédiat (le crédit wallet est géré ailleurs et est idempotent).
-//  2. Pour les Orders : ClaimRelease + Commission + Ledger + Wallet.Update dans UNE SEULE transaction SQL.
-//     → Plus de divergence comptable en cas de panne. Si le crédit échoue, le claim est rollbacké.
-//  3. FindByReferenceIDAdmin avant crédit pour l'idempotence.
-//  4. Si claim déjà fait ailleurs mais ledger absent → reprise du crédit uniquement (orphan recovery).
-// ============================================================
 
 type EscrowAutoReleaseScheduler struct {
 	deliveryProofRepo   repository.DeliveryProofRepository
@@ -130,6 +122,10 @@ func (s *EscrowAutoReleaseScheduler) RunAutoRelease(ctx context.Context) error {
 		Int("duration_ms", int(duration.Milliseconds())).
 		Msg("Escrow auto-release completed")
 
+	if failedCount > 0 {
+		return fmt.Errorf("auto-release completed with %d failures", failedCount)
+	}
+
 	return nil
 }
 
@@ -144,7 +140,6 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 	}
 
 	var shopID string
-	var err error
 
 	if proof.OrderID != nil {
 		order, err := s.orderRepo.FindByIDAdmin(ctx, *proof.OrderID)
@@ -157,6 +152,9 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 		if err != nil {
 			return 0, fmt.Errorf("failed to find tontine voucher: %w", err)
 		}
+		if voucher == nil {
+			return 0, fmt.Errorf("tontine voucher not found")
+		}
 		shopID = voucher.ShopID
 	} else {
 		return 0, fmt.Errorf("proof has no valid reference (order or tontine voucher)")
@@ -165,21 +163,35 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 	itemLogger = itemLogger.With().Str("shop_id", shopID).Logger()
 
 	var escrow *entity.EscrowAccount
+	var err error
+
 	if proof.OrderID != nil {
 		escrow, err = s.escrowRepo.FindByOrderID(ctx, *proof.OrderID)
+		if err != nil {
+			return 0, fmt.Errorf("failed to find escrow by order: %w", err)
+		}
 	} else if proof.TontineVoucherID != nil {
-		voucher, _ := s.tontineVoucherRepo.FindByIDAdmin(ctx, *proof.TontineVoucherID)
-		if voucher != nil {
-			group, gErr := s.findTontineGroupByVoucher(ctx, voucher)
-			if gErr != nil {
-				return 0, fmt.Errorf("failed to find tontine group: %w", gErr)
-			}
-			escrow, err = s.escrowRepo.FindByTontineGroupID(ctx, group.ID)
+		voucher, err := s.tontineVoucherRepo.FindByIDAdmin(ctx, *proof.TontineVoucherID)
+		if err != nil {
+			return 0, fmt.Errorf("failed to find tontine voucher for escrow lookup: %w", err)
+		}
+		if voucher == nil {
+			return 0, fmt.Errorf("tontine voucher not found for escrow lookup")
+		}
+
+		group, err := s.findTontineGroupByVoucher(ctx, voucher)
+		if err != nil {
+			return 0, fmt.Errorf("failed to find tontine group: %w", err)
+		}
+
+		escrow, err = s.escrowRepo.FindByTontineGroupID(ctx, group.ID)
+		if err != nil {
+			return 0, fmt.Errorf("failed to find escrow by tontine group: %w", err)
 		}
 	}
 
-	if err != nil || escrow == nil {
-		return 0, fmt.Errorf("failed to find escrow account: %w", err)
+	if escrow == nil {
+		return 0, fmt.Errorf("failed to find escrow account")
 	}
 
 	itemLogger = itemLogger.With().
@@ -190,32 +202,39 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 
 	merchantAmount := escrow.GetMerchantAmount()
 
-	// 🛡️ CAS TONTINE : Le crédit wallet est géré ailleurs (idempotent). On claim ici directement.
+	// 🛡️ CAS TONTINE : crédit wallet géré ailleurs (idempotent). Claim ici uniquement.
 	if proof.TontineVoucherID != nil {
-		claimed, err := s.escrowRepo.ClaimRelease(ctx, escrow.ID, entity.EscrowAccountFundsHeld, merchantAmount)
+		_, err = s.escrowRepo.ClaimRelease(ctx, escrow.ID, entity.EscrowAccountFundsHeld, merchantAmount)
 		if err != nil {
 			return 0, fmt.Errorf("claim release failed: %w", err)
 		}
-		if !claimed {
-			itemLogger.Info().Msg("Escrow already claimed by another instance — skip")
-			return 0, nil
-		}
 
-		itemLogger.Info().Msg("Tontine proof: escrow claimed, wallet already credited at cycle — skip credit")
-		if err := proof.ReleaseFunds(); err != nil {
-			itemLogger.Warn().Err(err).Msg("proof.ReleaseFunds in-memory failed")
-		}
+		itemLogger.Info().Msg("Tontine proof: escrow claimed (or already claimed), ensuring proof is updated")
+
+		proof.EscrowStatus = entity.EscrowReleased
 		if err := s.deliveryProofRepo.Update(ctx, proof); err != nil {
-			itemLogger.Error().Err(err).Msg("failed to update delivery proof after tontine claim")
+			itemLogger.Error().Err(err).
+				Str("proof_id", proof.ID).
+				Str("escrow_id", escrow.ID).
+				Msg("CRITICAL: tontine claim OK but delivery proof update failed")
+			return 0, fmt.Errorf("delivery proof update failed after tontine claim: %w", err)
 		}
 		return merchantAmount, nil
 	}
 
-	// 🛡️ CAS ORDER : ClaimRelease + crédit dans la même TX (PR 2 Audit).
+	// 🛡️ CAS ORDER : ClaimRelease + commission + crédit dans la même TX.
 	var lastErr error
+	var isIdempotentConflict bool
+
 	for attempt := 1; attempt <= s.maxRetries; attempt++ {
 		err := s.creditMerchantWallet(ctx, shopID, merchantAmount, escrow.CommissionCents, proof.ID, escrow.ID, escrow.Status)
 		if err != nil {
+			if strings.Contains(err.Error(), "unique constraint violation on marker") {
+				isIdempotentConflict = true
+				lastErr = err
+				break
+			}
+
 			lastErr = err
 			itemLogger.Warn().
 				Err(err).
@@ -230,15 +249,35 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 		break
 	}
 
+	if isIdempotentConflict {
+		itemLogger.Info().Msg("Verifying winning transaction after unique constraint conflict")
+		winner, wErr := s.walletTxnRepo.FindByReferenceIDAdmin(ctx, "escrow_auto_release", proof.ID)
+		if wErr != nil {
+			if !errors.Is(wErr, repository.ErrWalletTransactionNotFound) {
+				return 0, fmt.Errorf("failed to verify winning transaction after conflict (DB error): %w", wErr)
+			}
+			return 0, fmt.Errorf("unique conflict but winning transaction not found: %w", wErr)
+		}
+
+		if err := validateEscrowReleaseTxn(winner, shopID, merchantAmount, "escrow_auto_release", proof.ID); err != nil {
+			return 0, fmt.Errorf("unique conflict but winning transaction validation failed: %w", err)
+		}
+
+		itemLogger.Info().Str("winner_txn_id", winner.ID).Msg("Idempotent success verified")
+		lastErr = nil
+	}
+
 	if lastErr != nil {
 		return 0, fmt.Errorf("failed to credit merchant wallet after %d attempts: %w", s.maxRetries, lastErr)
 	}
 
-	if err := proof.ReleaseFunds(); err != nil {
-		itemLogger.Warn().Err(err).Msg("proof.ReleaseFunds in-memory failed (may already be released)")
-	}
+	proof.EscrowStatus = entity.EscrowReleased
 	if err := s.deliveryProofRepo.Update(ctx, proof); err != nil {
-		itemLogger.Error().Err(err).Msg("failed to update delivery proof after successful release — reconcile manually")
+		itemLogger.Error().Err(err).
+			Str("proof_id", proof.ID).
+			Str("escrow_id", escrow.ID).
+			Msg("CRITICAL: wallet credited but delivery proof update failed — ledger intact, no blind re-credit")
+		return 0, fmt.Errorf("delivery proof update failed after successful wallet credit: %w", err)
 	}
 
 	itemLogger.Info().
@@ -248,12 +287,7 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 	return merchantAmount, nil
 }
 
-// creditMerchantWallet exécute le ClaimRelease, le crédit commission et le crédit wallet dans UNE SEULE transaction SQL.
-// Si le claim a déjà été pris ailleurs mais le ledger est absent, complète uniquement le crédit (orphan recovery).
-// creditMerchantWallet exécute le ClaimRelease, le crédit commission et le crédit wallet dans UNE SEULE transaction SQL.
-// Si le claim a déjà été pris ailleurs mais le ledger est absent, complète uniquement le crédit (orphan recovery).
-// creditMerchantWallet exécute le ClaimRelease, le crédit commission et le crédit wallet dans UNE SEULE transaction SQL.
-// Si le claim a déjà été pris ailleurs mais le ledger est absent, complète uniquement le crédit (orphan recovery).
+// creditMerchantWallet exécute ClaimRelease + commission + crédit wallet dans UNE SEULE TX.
 func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 	ctx context.Context,
 	shopID string,
@@ -269,13 +303,19 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 		return fmt.Errorf("txManager is required for atomic escrow wallet credit (proof=%s)", proofID)
 	}
 
-	// 1. Idempotence check AVANT la transaction (optimisation)
 	existing, err := s.walletTxnRepo.FindByReferenceIDAdmin(ctx, refType, proofID)
-	if err == nil && existing != nil {
+	if err != nil {
+		if !errors.Is(err, repository.ErrWalletTransactionNotFound) {
+			return fmt.Errorf("failed to check existing wallet transaction (DB error): %w", err)
+		}
+	} else if existing != nil {
+		if err := validateEscrowReleaseTxn(existing, shopID, merchantAmountCents, refType, proofID); err != nil {
+			return fmt.Errorf("existing wallet transaction validation failed: %w", err)
+		}
 		s.logger.Info().
 			Str("proof_id", proofID).
 			Str("existing_txn_id", existing.ID).
-			Msg("Wallet already credited for this proof — skip")
+			Msg("Wallet already credited for this proof — verified idempotent skip")
 		return nil
 	}
 
@@ -299,54 +339,67 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 		}
 	}()
 
-	// 🛡️ 2. ClaimRelease DANS la transaction (Atomicité garantie - PR 2 Audit)
 	escrowRepoTx := s.escrowRepo.WithTX(tx)
 	claimed, err := escrowRepoTx.ClaimRelease(ctx, escrowID, currentEscrowStatus, merchantAmountCents)
 	if err != nil {
 		return fmt.Errorf("claim release failed in tx: %w", err)
 	}
+
+	// 🆕 P0-04 FIX : Le claim a échoué. NE PAS FORCER LE CRÉDIT.
+	// Relire l'escrow avec un verrou exclusif pour comprendre pourquoi le claim a échoué.
 	if !claimed {
-		// Une autre instance (ou un run précédent interrompu) a déjà claimé.
-		existingRetry, errRetry := s.walletTxnRepo.FindByReferenceIDAdmin(ctx, refType, proofID)
-		if errRetry == nil && existingRetry != nil {
+		lockedEscrow, err := escrowRepoTx.FindByIDForUpdate(ctx, escrowID)
+		if err != nil {
+			return fmt.Errorf("failed to re-read escrow with lock after failed claim: %w", err)
+		}
+
+		// Cas 1 : L'escrow a déjà été libéré par un autre processus (idempotence)
+		if lockedEscrow.Status == entity.EscrowAccountFullyReleased {
 			s.logger.Info().
 				Str("proof_id", proofID).
-				Msg("Escrow already claimed and wallet already credited — skip")
+				Str("escrow_id", escrowID).
+				Msg("Escrow already released by another process, skipping safely (idempotent)")
 			return nil
 		}
-		// 🛡️ PR2 : claim OK ailleurs, ledger absent → on complète le crédit
-		// SANS re-claim (statut déjà "released"). Même TX, étapes commission + wallet.
-		s.logger.Warn().
+
+		// Cas 2 : L'escrow est dans un état incompatible (disputed, refunded, etc.)
+		s.logger.Error().
 			Str("proof_id", proofID).
 			Str("escrow_id", escrowID).
-			Msg("Escrow already claimed but wallet NOT credited — recovering credit only")
-		// fall-through : pas de return, on enchaîne commission + wallet ci-dessous
+			Str("current_status", string(lockedEscrow.Status)).
+			Str("expected_status", string(currentEscrowStatus)).
+			Msg("SECURITY BLOCK: Escrow release claim failed and state is not 'released'. Aborting to prevent double/unauthorized credit.")
+
+		return fmt.Errorf("escrow release aborted: invalid state for release (current status: %s)", lockedEscrow.Status)
 	}
 
-	// 🛡️ 3. Créditer la commission plateforme DANS la transaction
-	if commissionCents > 0 && s.platformRevenueRepo != nil {
-		const commRefType = "escrow_auto_release_commission"
-		if txRepo, ok := s.platformRevenueRepo.(interface {
-			WithTx(repository.Tx) repository.PlatformRevenueRepository
-		}); ok {
-			if err := txRepo.WithTx(tx).CreditRevenue(ctx, commissionCents, commRefType, proofID); err != nil {
-				return fmt.Errorf("failed to credit platform commission: %w", err)
-			}
-		} else {
-			if err := s.platformRevenueRepo.CreditRevenue(ctx, commissionCents, commRefType, proofID); err != nil {
-				return fmt.Errorf("failed to credit platform commission: %w", err)
-			}
+	if commissionCents > 0 {
+		if s.platformRevenueRepo == nil {
+			return fmt.Errorf("platform revenue repository is not configured, aborting escrow release to prevent commission loss (proof=%s)", proofID)
 		}
+
+		const commRefType = "escrow_auto_release_commission"
+
+		txRepo, ok := s.platformRevenueRepo.(interface {
+			WithTx(repository.Tx) repository.PlatformRevenueRepository
+		})
+		if !ok {
+			return fmt.Errorf("platform revenue repository does not support WithTx, aborting to prevent accounting divergence (proof=%s)", proofID)
+		}
+
+		if err := txRepo.WithTx(tx).CreditRevenue(ctx, commissionCents, commRefType, proofID); err != nil {
+			return fmt.Errorf("failed to credit platform commission in tx: %w", err)
+		}
+
 		s.logger.Info().
 			Str("proof_id", proofID).
 			Int64("commission_cents", commissionCents).
 			Msg("Platform revenue credited atomically")
 	}
 
-	// 🛡️ 4. Créditer le wallet marchand DANS la transaction
-	wallet, err := s.walletRepo.WithTX(tx).FindByShopID(shopCtx, shopID)
+	wallet, err := s.walletRepo.WithTX(tx).FindByShopIDForUpdate(shopCtx, shopID)
 	if err != nil {
-		if err.Error() == "merchant wallet not found" {
+		if errors.Is(err, repository.ErrWalletNotFound) {
 			wallet = entity.NewMerchantWallet(shopID)
 			if err := s.walletRepo.WithTX(tx).Create(shopCtx, wallet); err != nil {
 				return fmt.Errorf("failed to create merchant wallet: %w", err)
@@ -361,8 +414,6 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 		return fmt.Errorf("failed to credit wallet with debt sweep: %w", err)
 	}
 
-	// 🛡️ PR 2 AUDIT : Créer TOUJOURS un marqueur idempotent, même si netToBalance == 0.
-	// Cela empêche le scheduler de retenter indéfiniment un crédit déjà traité (ou partiellement traité).
 	refTypeCopy := refType
 	desc := fmt.Sprintf("Auto-release (Proof: %s, Escrow: %s) gross=%d net=%d swept=%d",
 		proofID, escrowID, merchantAmountCents, netToBalance, swept)
@@ -370,8 +421,9 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 	markerTxn := &entity.WalletTransaction{
 		ID:                uuid.New().String(),
 		ShopID:            shopID,
-		TransactionType:   entity.WalletTxSaleCredit, // Utilisé comme marqueur de référence
-		AmountCents:       netToBalance,              // Sera 0 si dette totale absorbée
+		TransactionType:   entity.WalletTxSaleCredit,
+		AmountCents:       netToBalance,
+		GrossAmountCents:  &merchantAmountCents,
 		BalanceAfterCents: wallet.BalanceCents,
 		ReferenceType:     &refTypeCopy,
 		ReferenceID:       &proofID,
@@ -382,15 +434,11 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 
 	if err := s.walletTxnRepo.WithTX(tx).Create(shopCtx, markerTxn); err != nil {
 		if isUniqueViolation(err) {
-			s.logger.Info().
-				Str("proof_id", proofID).
-				Msg("Unique constraint hit — wallet already credited concurrently")
-			return nil // Idempotence garantie
+			return fmt.Errorf("unique constraint violation on marker: %w", err)
 		}
 		return fmt.Errorf("failed to create wallet transaction marker: %w", err)
 	}
 
-	// Si un debt sweep a eu lieu, on l'enregistre aussi pour la traçabilité comptable
 	if swept > 0 {
 		sweepRefType := "debt_sweep"
 		sweepDesc := fmt.Sprintf("Debt sweep on auto-release proof=%s escrow=%s", proofID, escrowID)
@@ -418,7 +466,6 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 		return fmt.Errorf("failed to update wallet balance: %w", err)
 	}
 
-	// 🛡️ 5. Commit de TOUTES les opérations (Claim + Commission + Wallet, ou credit-only recovery)
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit tx: %w", err)
 	}
@@ -433,6 +480,40 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 		Int64("balance_cents", wallet.BalanceCents).
 		Msg("Commission + Wallet credited atomically with debt sweep")
 
+	return nil
+}
+
+func validateEscrowReleaseTxn(
+	txn *entity.WalletTransaction,
+	expectedShopID string,
+	expectedAmountCents int64,
+	expectedRefType string,
+	expectedRefID string,
+) error {
+	if txn == nil {
+		return fmt.Errorf("transaction is nil")
+	}
+	if txn.Status != entity.WalletTxCompleted {
+		return fmt.Errorf("transaction status is not completed (status=%s)", txn.Status)
+	}
+	if txn.ShopID != expectedShopID {
+		return fmt.Errorf("shop_id mismatch (existing=%s, expected=%s)", txn.ShopID, expectedShopID)
+	}
+
+	actualAmount := txn.AmountCents
+	if txn.GrossAmountCents != nil {
+		actualAmount = *txn.GrossAmountCents
+	}
+	if actualAmount != expectedAmountCents {
+		return fmt.Errorf("amount mismatch (existing=%d, expected=%d)", actualAmount, expectedAmountCents)
+	}
+
+	if txn.ReferenceType == nil || *txn.ReferenceType != expectedRefType {
+		return fmt.Errorf("reference_type mismatch")
+	}
+	if txn.ReferenceID == nil || *txn.ReferenceID != expectedRefID {
+		return fmt.Errorf("reference_id mismatch")
+	}
 	return nil
 }
 

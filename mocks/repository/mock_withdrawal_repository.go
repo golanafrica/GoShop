@@ -87,6 +87,21 @@ func (mr *MockWithdrawalRepositoryMockRecorder) FindByID(ctx, id any) *gomock.Ca
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindByID", reflect.TypeOf((*MockWithdrawalRepository)(nil).FindByID), ctx, id)
 }
 
+// FindByIDForUpdate mocks base method.
+func (m *MockWithdrawalRepository) FindByIDForUpdate(ctx context.Context, id uuid.UUID) (*entity.Withdrawal, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FindByIDForUpdate", ctx, id)
+	ret0, _ := ret[0].(*entity.Withdrawal)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FindByIDForUpdate indicates an expected call of FindByIDForUpdate.
+func (mr *MockWithdrawalRepositoryMockRecorder) FindByIDForUpdate(ctx, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindByIDForUpdate", reflect.TypeOf((*MockWithdrawalRepository)(nil).FindByIDForUpdate), ctx, id)
+}
+
 // FindByProviderRef mocks base method.
 func (m *MockWithdrawalRepository) FindByProviderRef(ctx context.Context, providerRef string) (*entity.Withdrawal, error) {
 	m.ctrl.T.Helper()
@@ -100,6 +115,21 @@ func (m *MockWithdrawalRepository) FindByProviderRef(ctx context.Context, provid
 func (mr *MockWithdrawalRepositoryMockRecorder) FindByProviderRef(ctx, providerRef any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindByProviderRef", reflect.TypeOf((*MockWithdrawalRepository)(nil).FindByProviderRef), ctx, providerRef)
+}
+
+// FindByProviderRefForUpdate mocks base method.
+func (m *MockWithdrawalRepository) FindByProviderRefForUpdate(ctx context.Context, providerRef string) (*entity.Withdrawal, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FindByProviderRefForUpdate", ctx, providerRef)
+	ret0, _ := ret[0].(*entity.Withdrawal)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FindByProviderRefForUpdate indicates an expected call of FindByProviderRefForUpdate.
+func (mr *MockWithdrawalRepositoryMockRecorder) FindByProviderRefForUpdate(ctx, providerRef any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindByProviderRefForUpdate", reflect.TypeOf((*MockWithdrawalRepository)(nil).FindByProviderRefForUpdate), ctx, providerRef)
 }
 
 // FindByShopID mocks base method.
@@ -145,6 +175,36 @@ func (m *MockWithdrawalRepository) FindStuckPendingWithdrawals(ctx context.Conte
 func (mr *MockWithdrawalRepositoryMockRecorder) FindStuckPendingWithdrawals(ctx, limit, minAgeMinutes any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindStuckPendingWithdrawals", reflect.TypeOf((*MockWithdrawalRepository)(nil).FindStuckPendingWithdrawals), ctx, limit, minAgeMinutes)
+}
+
+// MarkFailedIfCompensationPending mocks base method.
+func (m *MockWithdrawalRepository) MarkFailedIfCompensationPending(ctx context.Context, id uuid.UUID, errorMsg string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkFailedIfCompensationPending", ctx, id, errorMsg)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// MarkFailedIfCompensationPending indicates an expected call of MarkFailedIfCompensationPending.
+func (mr *MockWithdrawalRepositoryMockRecorder) MarkFailedIfCompensationPending(ctx, id, errorMsg any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkFailedIfCompensationPending", reflect.TypeOf((*MockWithdrawalRepository)(nil).MarkFailedIfCompensationPending), ctx, id, errorMsg)
+}
+
+// RecordCompensationAttemptIfPending mocks base method.
+func (m *MockWithdrawalRepository) RecordCompensationAttemptIfPending(ctx context.Context, withdrawalID uuid.UUID, reason string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordCompensationAttemptIfPending", ctx, withdrawalID, reason)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RecordCompensationAttemptIfPending indicates an expected call of RecordCompensationAttemptIfPending.
+func (mr *MockWithdrawalRepositoryMockRecorder) RecordCompensationAttemptIfPending(ctx, withdrawalID, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordCompensationAttemptIfPending", reflect.TypeOf((*MockWithdrawalRepository)(nil).RecordCompensationAttemptIfPending), ctx, withdrawalID, reason)
 }
 
 // TransitionToReconciliationRequired mocks base method.

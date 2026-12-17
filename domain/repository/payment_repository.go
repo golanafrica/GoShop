@@ -4,17 +4,43 @@ package repository
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"Goshop/domain/entity"
 
 	"github.com/google/uuid"
 )
 
+// ============================================================
+// ERREURS SENTINELLES (Typées pour errors.Is)
+// ============================================================
+
+// ErrPaymentNotFound signale une absence confirmée de paiement.
+var ErrPaymentNotFound = errors.New("payment not found")
+
+// StuckWebhook représente un webhook non finalisé nécessitant un rejeu
+type StuckWebhook struct {
+	Provider        entity.PaymentProvider
+	ExternalID      string
+	EventType       string
+	Payload         string
+	Signature       string //  PR-3 FIX : Ajouté pour permettre la re-validation du webhook
+	ProcessingError string
+	ClaimedAt       *time.Time
+}
+
 // PaymentRepository définit les opérations sur les paiements
 type PaymentRepository interface {
 	Create(ctx context.Context, payment *entity.Payment) error
 	FindByID(ctx context.Context, id uuid.UUID) (*entity.Payment, error)
 	FindByOrderID(ctx context.Context, orderID uuid.UUID) ([]*entity.Payment, error)
+
+	// 🆕 PR-2 FIX : Sélection déterministe du dernier paiement pour une commande
+	// 🆕 PR-4 FIX : Sélection par priorité métier (Success > Pending/Processing > Failed)
+	// Empêche qu'un paiement échoué récent ne masque un paiement déjà réussi.
+	FindBestPaymentForOrder(ctx context.Context, orderID uuid.UUID) (*entity.Payment, error)
+
 	FindByProviderRef(ctx context.Context, provider entity.PaymentProvider, providerRef string) (*entity.Payment, error)
 	FindByShop(ctx context.Context, shopID uuid.UUID, filters PaymentFilters) ([]*entity.Payment, error)
 	Update(ctx context.Context, payment *entity.Payment) error
@@ -36,6 +62,23 @@ type PaymentRepository interface {
 	CreatePaymentRefund(ctx context.Context, refund *entity.PaymentRefund) error
 	UpdatePaymentRefundStatus(ctx context.Context, id uuid.UUID, status entity.PaymentRefundStatus, providerErr string) error
 	FindPaymentRefundByIdempotency(ctx context.Context, shopID uuid.UUID, key string) (*entity.PaymentRefund, error)
+	// 🆕 PR-7 FIX : Retrouver les remboursements coincés pour réconciliation manuelle ou automatique
+	FindStuckPendingRefunds(ctx context.Context, minAgeMinutes int, limit int) ([]*entity.PaymentRefund, error)
+
+	// 🆕 PR-8 FIX : Webhooks coincés (claim expiré ou jamais finalisés)
+	FindStuckWebhooks(ctx context.Context, minAgeMinutes int, limit int) ([]*StuckWebhook, error)
+
+	// 🆕 PR-4 FIX : Incrémenter le compteur de tentative pour éviter les boucles infinies
+	IncrementWebhookRetryCount(ctx context.Context, provider entity.PaymentProvider, externalID string) error
+
+	// 🆕 PR-129 : Dead Letter Queue pour les webhooks
+	MarkWebhookDeadLetter(ctx context.Context, provider entity.PaymentProvider, externalID string, lastError string) error
+	RequeueDeadLetterWebhook(ctx context.Context, provider entity.PaymentProvider, externalID string) error
+
+	GetWebhookRetryCount(ctx context.Context, provider entity.PaymentProvider, externalID string) (int, error)
+
+	// 🆕 P0-05 FIX : Met à jour uniquement les métadonnées sans écraser les montants financiers
+	UpdatePaymentMetadata(ctx context.Context, paymentID uuid.UUID, metadata map[string]interface{}) error
 }
 
 // PaymentFilters représente les filtres pour la recherche de paiements

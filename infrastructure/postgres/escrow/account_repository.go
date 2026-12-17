@@ -163,9 +163,7 @@ func (r *EscrowAccountRepositoryInfrastructure) scanAccounts(ctx context.Context
 // IMPLÉMENTATION
 // ============================================================
 
-// Create crée un nouveau compte séquestre
 func (r *EscrowAccountRepositoryInfrastructure) Create(ctx context.Context, account *entity.EscrowAccount) error {
-	// Valider le compte
 	if err := account.Validate(); err != nil {
 		return fmt.Errorf("validation error: %w", err)
 	}
@@ -200,7 +198,6 @@ func (r *EscrowAccountRepositoryInfrastructure) Create(ctx context.Context, acco
 	return nil
 }
 
-// FindByID trouve un compte séquestre par ID
 func (r *EscrowAccountRepositoryInfrastructure) FindByID(ctx context.Context, id string) (*entity.EscrowAccount, error) {
 	query := `
 		SELECT id, order_id, credit_contract_id, tontine_group_id,
@@ -211,11 +208,25 @@ func (r *EscrowAccountRepositoryInfrastructure) FindByID(ctx context.Context, id
 		FROM escrow_accounts
 		WHERE id = $1
 	`
-
 	return r.scanAccount(r.queryRowContext(ctx, query, id))
 }
 
-// FindByOrderID trouve un compte séquestre par commande
+// 🆕 P0-04 FIX : FindByIDForUpdate verrouille la ligne pour éviter les conditions de course
+// lors de l'investigation d'un échec de ClaimRelease.
+func (r *EscrowAccountRepositoryInfrastructure) FindByIDForUpdate(ctx context.Context, id string) (*entity.EscrowAccount, error) {
+	query := `
+		SELECT id, order_id, credit_contract_id, tontine_group_id,
+		       source_type, total_amount_cents,
+		       released_amount_cents, commission_cents,
+		       status, funds_held_at, funds_released_at,
+		       created_at, updated_at
+		FROM escrow_accounts
+		WHERE id = $1
+		FOR UPDATE
+	`
+	return r.scanAccount(r.queryRowContext(ctx, query, id))
+}
+
 func (r *EscrowAccountRepositoryInfrastructure) FindByOrderID(ctx context.Context, orderID string) (*entity.EscrowAccount, error) {
 	query := `
 		SELECT id, order_id, credit_contract_id, tontine_group_id,
@@ -226,11 +237,9 @@ func (r *EscrowAccountRepositoryInfrastructure) FindByOrderID(ctx context.Contex
 		FROM escrow_accounts
 		WHERE order_id = $1
 	`
-
 	return r.scanAccount(r.queryRowContext(ctx, query, orderID))
 }
 
-// FindByCreditContractID trouve un compte séquestre par contrat de crédit
 func (r *EscrowAccountRepositoryInfrastructure) FindByCreditContractID(ctx context.Context, contractID string) (*entity.EscrowAccount, error) {
 	query := `
 		SELECT id, order_id, credit_contract_id, tontine_group_id,
@@ -241,11 +250,9 @@ func (r *EscrowAccountRepositoryInfrastructure) FindByCreditContractID(ctx conte
 		FROM escrow_accounts
 		WHERE credit_contract_id = $1
 	`
-
 	return r.scanAccount(r.queryRowContext(ctx, query, contractID))
 }
 
-// FindByTontineGroupID trouve un compte séquestre par groupe tontine
 func (r *EscrowAccountRepositoryInfrastructure) FindByTontineGroupID(ctx context.Context, groupID string) (*entity.EscrowAccount, error) {
 	query := `
 		SELECT id, order_id, credit_contract_id, tontine_group_id,
@@ -256,11 +263,9 @@ func (r *EscrowAccountRepositoryInfrastructure) FindByTontineGroupID(ctx context
 		FROM escrow_accounts
 		WHERE tontine_group_id = $1
 	`
-
 	return r.scanAccount(r.queryRowContext(ctx, query, groupID))
 }
 
-// FindByReferenceID trouve un compte séquestre par référence (polymorphique)
 func (r *EscrowAccountRepositoryInfrastructure) FindByReferenceID(ctx context.Context, sourceType entity.EscrowSourceType, referenceID string) (*entity.EscrowAccount, error) {
 	var query string
 	switch sourceType {
@@ -301,7 +306,6 @@ func (r *EscrowAccountRepositoryInfrastructure) FindByReferenceID(ctx context.Co
 	return r.scanAccount(r.queryRowContext(ctx, query, referenceID, sourceType))
 }
 
-// FindByStatus retourne les comptes séquestres par statut
 func (r *EscrowAccountRepositoryInfrastructure) FindByStatus(ctx context.Context, status entity.EscrowAccountStatus) ([]*entity.EscrowAccount, error) {
 	query := `
 		SELECT id, order_id, credit_contract_id, tontine_group_id,
@@ -313,13 +317,10 @@ func (r *EscrowAccountRepositoryInfrastructure) FindByStatus(ctx context.Context
 		WHERE status = $1
 		ORDER BY created_at DESC
 	`
-
 	return r.scanAccounts(ctx, query, status)
 }
 
-// FindHeldByShopID retourne les comptes séquestres bloqués d'une boutique
 func (r *EscrowAccountRepositoryInfrastructure) FindHeldByShopID(ctx context.Context, shopID string) ([]*entity.EscrowAccount, error) {
-	// Vérifier le multi-tenant
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return nil, err
@@ -346,13 +347,10 @@ func (r *EscrowAccountRepositoryInfrastructure) FindHeldByShopID(ctx context.Con
 		  )
 		ORDER BY ea.created_at DESC
 	`
-
 	return r.scanAccounts(ctx, query, shopID)
 }
 
-// FindDisputedByShopID retourne les comptes séquestres en litige d'une boutique
 func (r *EscrowAccountRepositoryInfrastructure) FindDisputedByShopID(ctx context.Context, shopID string) ([]*entity.EscrowAccount, error) {
-	// Vérifier le multi-tenant
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return nil, err
@@ -379,13 +377,10 @@ func (r *EscrowAccountRepositoryInfrastructure) FindDisputedByShopID(ctx context
 		  )
 		ORDER BY ea.created_at DESC
 	`
-
 	return r.scanAccounts(ctx, query, shopID)
 }
 
-// SumHeldAmountByShopID somme des montants bloqués par boutique
 func (r *EscrowAccountRepositoryInfrastructure) SumHeldAmountByShopID(ctx context.Context, shopID string) (int64, error) {
-	// Vérifier le multi-tenant
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return 0, err
@@ -417,7 +412,6 @@ func (r *EscrowAccountRepositoryInfrastructure) SumHeldAmountByShopID(ctx contex
 	return total, nil
 }
 
-// SumTotalHeldAmount somme totale des montants bloqués (toutes boutiques)
 func (r *EscrowAccountRepositoryInfrastructure) SumTotalHeldAmount(ctx context.Context) (int64, error) {
 	query := `
 		SELECT COALESCE(SUM(total_amount_cents - released_amount_cents - commission_cents), 0)
@@ -434,9 +428,7 @@ func (r *EscrowAccountRepositoryInfrastructure) SumTotalHeldAmount(ctx context.C
 	return total, nil
 }
 
-// Update met à jour un compte séquestre
 func (r *EscrowAccountRepositoryInfrastructure) Update(ctx context.Context, account *entity.EscrowAccount) error {
-	// Valider le compte
 	if err := account.Validate(); err != nil {
 		return fmt.Errorf("validation error: %w", err)
 	}
@@ -469,7 +461,6 @@ func (r *EscrowAccountRepositoryInfrastructure) Update(ctx context.Context, acco
 	return nil
 }
 
-// UpdateStatus met à jour uniquement le statut
 func (r *EscrowAccountRepositoryInfrastructure) UpdateStatus(ctx context.Context, id string, status entity.EscrowAccountStatus) error {
 	if !status.IsValid() {
 		return fmt.Errorf("invalid status: %s", status)
@@ -479,7 +470,6 @@ func (r *EscrowAccountRepositoryInfrastructure) UpdateStatus(ctx context.Context
 	var args []interface{}
 
 	if status == entity.EscrowAccountFullyReleased || status == entity.EscrowAccountRefunded {
-		// Définir funds_released_at
 		query = `
 			UPDATE escrow_accounts
 			SET status = $2,
@@ -511,12 +501,7 @@ func (r *EscrowAccountRepositoryInfrastructure) UpdateStatus(ctx context.Context
 	return nil
 }
 
-// ============================================================
-// MÉTHODES UTILITAIRES
-// ============================================================
-
 // ClaimRelease — UPDATE conditionnel anti race multi-instance
-// fromStatus typique : funds_held (auto-release) ou disputed (merchant_wins)
 func (r *EscrowAccountRepositoryInfrastructure) ClaimRelease(
 	ctx context.Context,
 	escrowID string,
@@ -542,7 +527,7 @@ func (r *EscrowAccountRepositoryInfrastructure) ClaimRelease(
 	res, err := r.execContext(ctx, query,
 		escrowID,
 		fromStatus,
-		entity.EscrowAccountFullyReleased, // "released"
+		entity.EscrowAccountFullyReleased,
 		releasedAmountCents,
 	)
 	if err != nil {
@@ -555,61 +540,47 @@ func (r *EscrowAccountRepositoryInfrastructure) ClaimRelease(
 	return n == 1, nil
 }
 
-// Exists vérifie si un compte séquestre existe
 func (r *EscrowAccountRepositoryInfrastructure) Exists(ctx context.Context, id string) (bool, error) {
 	query := `SELECT COUNT(*) FROM escrow_accounts WHERE id = $1`
-
 	var count int
 	err := r.queryRowContext(ctx, query, id).Scan(&count)
 	if err != nil {
 		return false, fmt.Errorf("failed to check escrow existence: %w", err)
 	}
-
 	return count > 0, nil
 }
 
-// HasEscrowForOrder vérifie si une commande a un compte séquestre
 func (r *EscrowAccountRepositoryInfrastructure) HasEscrowForOrder(ctx context.Context, orderID string) (bool, error) {
 	query := `SELECT COUNT(*) FROM escrow_accounts WHERE order_id = $1`
-
 	var count int
 	err := r.queryRowContext(ctx, query, orderID).Scan(&count)
 	if err != nil {
 		return false, fmt.Errorf("failed to check escrow for order: %w", err)
 	}
-
 	return count > 0, nil
 }
 
-// CountByStatus compte les comptes séquestres par statut
 func (r *EscrowAccountRepositoryInfrastructure) CountByStatus(ctx context.Context, status entity.EscrowAccountStatus) (int, error) {
 	query := `SELECT COUNT(*) FROM escrow_accounts WHERE status = $1`
-
 	var count int
 	err := r.queryRowContext(ctx, query, status).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("failed to count escrow accounts: %w", err)
 	}
-
 	return count, nil
 }
 
-// CountBySourceTypeByStatus compte par type source et statut
 func (r *EscrowAccountRepositoryInfrastructure) CountBySourceTypeByStatus(ctx context.Context, sourceType entity.EscrowSourceType, status entity.EscrowAccountStatus) (int, error) {
 	query := `SELECT COUNT(*) FROM escrow_accounts WHERE source_type = $1 AND status = $2`
-
 	var count int
 	err := r.queryRowContext(ctx, query, sourceType, status).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("failed to count escrow accounts: %w", err)
 	}
-
 	return count, nil
 }
 
-// SumCommissionByStatusByShopID somme des commissions par statut pour une boutique
 func (r *EscrowAccountRepositoryInfrastructure) SumCommissionByStatusByShopID(ctx context.Context, shopID string, status entity.EscrowAccountStatus) (int64, error) {
-	// Vérifier le multi-tenant
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return 0, err
@@ -641,7 +612,6 @@ func (r *EscrowAccountRepositoryInfrastructure) SumCommissionByStatusByShopID(ct
 	return total, nil
 }
 
-// FindOldHeldAccounts retourne les comptes séquestres bloqués depuis plus de X jours
 func (r *EscrowAccountRepositoryInfrastructure) FindOldHeldAccounts(ctx context.Context, days int) ([]*entity.EscrowAccount, error) {
 	query := `
 		SELECT id, order_id, credit_contract_id, tontine_group_id,
@@ -654,6 +624,5 @@ func (r *EscrowAccountRepositoryInfrastructure) FindOldHeldAccounts(ctx context.
 		  AND funds_held_at < NOW() - INTERVAL '1 day' * $1
 		ORDER BY funds_held_at ASC
 	`
-
 	return r.scanAccounts(ctx, query, days)
 }

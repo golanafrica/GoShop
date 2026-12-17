@@ -86,6 +86,21 @@ func (mr *MockPaymentRepositoryMockRecorder) CreatePaymentRefund(ctx, refund any
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreatePaymentRefund", reflect.TypeOf((*MockPaymentRepository)(nil).CreatePaymentRefund), ctx, refund)
 }
 
+// FindBestPaymentForOrder mocks base method.
+func (m *MockPaymentRepository) FindBestPaymentForOrder(ctx context.Context, orderID uuid.UUID) (*entity.Payment, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FindBestPaymentForOrder", ctx, orderID)
+	ret0, _ := ret[0].(*entity.Payment)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FindBestPaymentForOrder indicates an expected call of FindBestPaymentForOrder.
+func (mr *MockPaymentRepositoryMockRecorder) FindBestPaymentForOrder(ctx, orderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindBestPaymentForOrder", reflect.TypeOf((*MockPaymentRepository)(nil).FindBestPaymentForOrder), ctx, orderID)
+}
+
 // FindByID mocks base method.
 func (m *MockPaymentRepository) FindByID(ctx context.Context, id uuid.UUID) (*entity.Payment, error) {
 	m.ctrl.T.Helper()
@@ -236,6 +251,93 @@ func (mr *MockPaymentRepositoryMockRecorder) FindStuckPaymentsMissingProviderRef
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindStuckPaymentsMissingProviderRef", reflect.TypeOf((*MockPaymentRepository)(nil).FindStuckPaymentsMissingProviderRef), ctx, minAgeMinutes, limit)
 }
 
+// FindStuckPendingRefunds mocks base method.
+func (m *MockPaymentRepository) FindStuckPendingRefunds(ctx context.Context, minAgeMinutes, limit int) ([]*entity.PaymentRefund, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FindStuckPendingRefunds", ctx, minAgeMinutes, limit)
+	ret0, _ := ret[0].([]*entity.PaymentRefund)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FindStuckPendingRefunds indicates an expected call of FindStuckPendingRefunds.
+func (mr *MockPaymentRepositoryMockRecorder) FindStuckPendingRefunds(ctx, minAgeMinutes, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindStuckPendingRefunds", reflect.TypeOf((*MockPaymentRepository)(nil).FindStuckPendingRefunds), ctx, minAgeMinutes, limit)
+}
+
+// FindStuckWebhooks mocks base method.
+func (m *MockPaymentRepository) FindStuckWebhooks(ctx context.Context, minAgeMinutes, limit int) ([]*repository.StuckWebhook, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FindStuckWebhooks", ctx, minAgeMinutes, limit)
+	ret0, _ := ret[0].([]*repository.StuckWebhook)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FindStuckWebhooks indicates an expected call of FindStuckWebhooks.
+func (mr *MockPaymentRepositoryMockRecorder) FindStuckWebhooks(ctx, minAgeMinutes, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindStuckWebhooks", reflect.TypeOf((*MockPaymentRepository)(nil).FindStuckWebhooks), ctx, minAgeMinutes, limit)
+}
+
+// GetWebhookRetryCount mocks base method.
+func (m *MockPaymentRepository) GetWebhookRetryCount(ctx context.Context, provider entity.PaymentProvider, externalID string) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetWebhookRetryCount", ctx, provider, externalID)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetWebhookRetryCount indicates an expected call of GetWebhookRetryCount.
+func (mr *MockPaymentRepositoryMockRecorder) GetWebhookRetryCount(ctx, provider, externalID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWebhookRetryCount", reflect.TypeOf((*MockPaymentRepository)(nil).GetWebhookRetryCount), ctx, provider, externalID)
+}
+
+// IncrementWebhookRetryCount mocks base method.
+func (m *MockPaymentRepository) IncrementWebhookRetryCount(ctx context.Context, provider entity.PaymentProvider, externalID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "IncrementWebhookRetryCount", ctx, provider, externalID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// IncrementWebhookRetryCount indicates an expected call of IncrementWebhookRetryCount.
+func (mr *MockPaymentRepositoryMockRecorder) IncrementWebhookRetryCount(ctx, provider, externalID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IncrementWebhookRetryCount", reflect.TypeOf((*MockPaymentRepository)(nil).IncrementWebhookRetryCount), ctx, provider, externalID)
+}
+
+// MarkWebhookDeadLetter mocks base method.
+func (m *MockPaymentRepository) MarkWebhookDeadLetter(ctx context.Context, provider entity.PaymentProvider, externalID, lastError string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkWebhookDeadLetter", ctx, provider, externalID, lastError)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkWebhookDeadLetter indicates an expected call of MarkWebhookDeadLetter.
+func (mr *MockPaymentRepositoryMockRecorder) MarkWebhookDeadLetter(ctx, provider, externalID, lastError any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkWebhookDeadLetter", reflect.TypeOf((*MockPaymentRepository)(nil).MarkWebhookDeadLetter), ctx, provider, externalID, lastError)
+}
+
+// RequeueDeadLetterWebhook mocks base method.
+func (m *MockPaymentRepository) RequeueDeadLetterWebhook(ctx context.Context, provider entity.PaymentProvider, externalID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RequeueDeadLetterWebhook", ctx, provider, externalID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RequeueDeadLetterWebhook indicates an expected call of RequeueDeadLetterWebhook.
+func (mr *MockPaymentRepositoryMockRecorder) RequeueDeadLetterWebhook(ctx, provider, externalID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequeueDeadLetterWebhook", reflect.TypeOf((*MockPaymentRepository)(nil).RequeueDeadLetterWebhook), ctx, provider, externalID)
+}
+
 // ReverseRefundAmount mocks base method.
 func (m *MockPaymentRepository) ReverseRefundAmount(ctx context.Context, paymentID uuid.UUID, refundAmountCents int64, newStatus entity.PaymentStatus) (bool, error) {
 	m.ctrl.T.Helper()
@@ -292,6 +394,20 @@ func (m *MockPaymentRepository) UpdateCommissionStatus(ctx context.Context, paym
 func (mr *MockPaymentRepositoryMockRecorder) UpdateCommissionStatus(ctx, paymentID, status, commissionCents any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateCommissionStatus", reflect.TypeOf((*MockPaymentRepository)(nil).UpdateCommissionStatus), ctx, paymentID, status, commissionCents)
+}
+
+// UpdatePaymentMetadata mocks base method.
+func (m *MockPaymentRepository) UpdatePaymentMetadata(ctx context.Context, paymentID uuid.UUID, metadata map[string]any) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdatePaymentMetadata", ctx, paymentID, metadata)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdatePaymentMetadata indicates an expected call of UpdatePaymentMetadata.
+func (mr *MockPaymentRepositoryMockRecorder) UpdatePaymentMetadata(ctx, paymentID, metadata any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdatePaymentMetadata", reflect.TypeOf((*MockPaymentRepository)(nil).UpdatePaymentMetadata), ctx, paymentID, metadata)
 }
 
 // UpdatePaymentRefundStatus mocks base method.

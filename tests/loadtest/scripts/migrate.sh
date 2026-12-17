@@ -1,12 +1,18 @@
 #!/bin/sh
-set -e
+set -euo pipefail
 
 HOST="${DB_HOST:-db}"
 PORT="${DB_PORT:-5432}"
 USER="${DB_USER:-postgres}"
-PASS="${DB_PASSWORD:-root}"
+PASS="${DB_PASSWORD}"
 NAME="${DB_NAME:-goshop_db}"
 DIR="${MIGRATIONS_DIR:-/migrations}"
+LOCK_ID="${MIGRATION_LOCK_ID:-987654321}"
+
+if [ -z "${PASS:-}" ]; then
+  echo "ERROR: DB_PASSWORD is required (no default)"
+  exit 1
+fi
 
 export PGPASSWORD="$PASS"
 
@@ -22,31 +28,30 @@ until psql -h "$HOST" -p "$PORT" -U "$USER" -d "$NAME" -c "SELECT 1" >/dev/null 
 done
 echo "==> Postgres is ready"
 
-psql -h "$HOST" -p "$PORT" -U "$USER" -d "$NAME" -v ON_ERROR_STOP=1 <<'SQL'
-CREATE TABLE IF NOT EXISTS schema_migrations (
-  version    text PRIMARY KEY,
-  applied_at timestamptz NOT NULL DEFAULT now()
-);
-SQL
+echo "==> Acquiring advisory lock and applying migrations (single connection)..."
 
-count=0
-for f in $(ls -1 "$DIR"/*.sql 2>/dev/null | sort); do
-  base=$(basename "$f")
-  version=${base%.sql}
+{
+  echo "SELECT pg_advisory_lock(${LOCK_ID});"
+  echo "CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());"
 
-  exists=$(psql -h "$HOST" -p "$PORT" -U "$USER" -d "$NAME" -tAc \
-    "SELECT 1 FROM schema_migrations WHERE version = '${version}'")
+  for f in $(ls -1 "$DIR"/*.sql 2>/dev/null | sort); do
+    base=$(basename "$f")
+    version=${base%.sql}
+    cat <<EOF
+DO \$\$
+BEGIN
+  IF EXISTS(SELECT 1 FROM schema_migrations WHERE version = '${version}') THEN
+    RAISE NOTICE 'SKIP  ${version}';
+  ELSE
+    RAISE NOTICE 'APPLY ${version}';
+  END IF;
+END \$\$;
+\\i ${f}
+INSERT INTO schema_migrations (version) VALUES ('${version}') ON CONFLICT DO NOTHING;
+EOF
+  done
 
-  if [ "$exists" = "1" ]; then
-    echo "SKIP  ${version}"
-    continue
-  fi
+  echo "SELECT pg_advisory_unlock(${LOCK_ID});"
+} | psql -h "$HOST" -p "$PORT" -U "$USER" -d "$NAME" -v ON_ERROR_STOP=1
 
-  echo "APPLY ${version}"
-  psql -h "$HOST" -p "$PORT" -U "$USER" -d "$NAME" -v ON_ERROR_STOP=1 -f "$f"
-  psql -h "$HOST" -p "$PORT" -U "$USER" -d "$NAME" -v ON_ERROR_STOP=1 \
-    -c "INSERT INTO schema_migrations (version) VALUES ('${version}')"
-  count=$((count + 1))
-done
-
-echo "==> Migrations done (${count} applied)"
+echo "==> Migrations completed under advisory lock"

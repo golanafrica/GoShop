@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"Goshop/domain/entity"
@@ -289,9 +290,31 @@ func (r *PaymentRepositoryPostgres) Update(ctx context.Context, payment *entity.
 
 	rows, _ := result.RowsAffected()
 	if rows == 0 {
-		return fmt.Errorf("payment not found or access denied")
+		return fmt.Errorf("%w or access denied", repository.ErrPaymentNotFound)
 	}
 
+	return nil
+}
+
+// 🆕 P0-05 FIX : UpdatePaymentMetadata met à jour uniquement les métadonnées.
+// Cela évite d'écraser refunded_amount_cents ou status avec des valeurs obsolètes
+// lues lors d'un FindByID précédent en cas de concurrence.
+func (r *PaymentRepositoryPostgres) UpdatePaymentMetadata(ctx context.Context, paymentID uuid.UUID, metadata map[string]interface{}) error {
+	metadataJSON, err := json.Marshal(metadata)
+	if err != nil {
+		return fmt.Errorf("marshal metadata: %w", err)
+	}
+
+	query := `
+		UPDATE payments
+		SET metadata = $1,
+		    updated_at = NOW()
+		WHERE id = $2
+	`
+	_, err = r.execContext(ctx, query, metadataJSON, paymentID)
+	if err != nil {
+		return fmt.Errorf("update payment metadata: %w", err)
+	}
 	return nil
 }
 
@@ -333,8 +356,8 @@ func (r *PaymentRepositoryPostgres) scanPayment(row *sql.Row) (*entity.Payment, 
 		&p.UpdatedAt,
 	)
 
-	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("payment not found")
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, repository.ErrPaymentNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scan payment: %w", err)
@@ -610,28 +633,28 @@ func (r *PaymentRepositoryPostgres) AddRefundAmount(
 	ctx context.Context,
 	paymentID uuid.UUID,
 	refundAmountCents int64,
-	newStatus entity.PaymentStatus,
+	_ entity.PaymentStatus,
 ) (bool, error) {
 	query := `
 		UPDATE payments
 		SET 
 			refunded_amount_cents = refunded_amount_cents + $1,
-			status = $2,
+			status = CASE
+				WHEN refunded_amount_cents + $1 >= amount_cents THEN 'refunded'
+				ELSE 'partially_refunded'
+			END,
 			updated_at = NOW()
-		WHERE id = $3
+		WHERE id = $2
 		  AND (amount_cents - refunded_amount_cents) >= $1
 	`
-
-	res, err := r.execContext(ctx, query, refundAmountCents, string(newStatus), paymentID)
+	res, err := r.execContext(ctx, query, refundAmountCents, paymentID)
 	if err != nil {
 		return false, fmt.Errorf("add refund amount: %w", err)
 	}
-
 	rows, err := res.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("check rows affected: %w", err)
 	}
-
 	return rows > 0, nil
 }
 
@@ -774,14 +797,18 @@ func (r *PaymentRepositoryPostgres) UpdatePaymentRefundStatus(
 		UPDATE payment_refunds
 		SET status = $1, provider_error = $2, updated_at = NOW()
 		WHERE id = $3
+		  AND status NOT IN ('completed', 'failed')
 	`
 	res, err := r.execContext(ctx, query, string(status), pe, id)
 	if err != nil {
 		return fmt.Errorf("update payment refund status: %w", err)
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return fmt.Errorf("payment refund not found: %s", id)
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update payment refund status rows affected: %w", err)
+	}
+	if n != 1 {
+		return fmt.Errorf("payment refund not found or already terminal: %s (affected=%d)", id, n)
 	}
 	return nil
 }
@@ -805,7 +832,7 @@ func (r *PaymentRepositoryPostgres) FindPaymentRefundByIdempotency(
 		&rf.ID, &rf.PaymentID, &rf.ShopID, &rf.AmountCents, &rf.Status, &reason,
 		&rf.IdempotencyKey, &providerRef, &providerError, &rf.CreatedAt, &rf.UpdatedAt,
 	)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -823,7 +850,6 @@ func (r *PaymentRepositoryPostgres) FindPaymentRefundByIdempotency(
 	return &rf, nil
 }
 
-// 🆕 C3 AUDIT : FindStuckPaymentsMissingProviderRef trouve les paiements bloqués sans référence fournisseur.
 func (r *PaymentRepositoryPostgres) FindStuckPaymentsMissingProviderRef(
 	ctx context.Context,
 	minAgeMinutes int,
@@ -833,7 +859,7 @@ func (r *PaymentRepositoryPostgres) FindStuckPaymentsMissingProviderRef(
 		limit = 50
 	}
 	if minAgeMinutes <= 0 {
-		minAgeMinutes = 15 // 15 min par défaut pour éviter les faux positifs sur les initiations lentes
+		minAgeMinutes = 15
 	}
 
 	query := `
@@ -861,4 +887,233 @@ func (r *PaymentRepositoryPostgres) FindStuckPaymentsMissingProviderRef(
 	defer rows.Close()
 
 	return r.scanPayments(rows)
+}
+
+func (r *PaymentRepositoryPostgres) FindBestPaymentForOrder(ctx context.Context, orderID uuid.UUID) (*entity.Payment, error) {
+	shopID, err := r.getShopID(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	query := `
+		SELECT id, shop_id, order_id, provider, provider_ref,
+		       amount_cents, currency, customer_phone, customer_email,
+		       description, status, metadata, initiated_at, completed_at,
+		       expires_at, reference_type, reference_id, webhook_external_id, provider_fees_cents,
+		       refunded_amount_cents, commission_cents, commission_rate_bps, commission_status, commission_collected_at,
+		       created_at, updated_at
+		FROM payments
+		WHERE order_id = $1 AND shop_id = $2
+		ORDER BY
+			CASE
+				WHEN status = 'success' THEN 1
+				WHEN status IN ('pending', 'processing') THEN 2
+				ELSE 3
+			END ASC,
+			created_at DESC
+		LIMIT 1
+	`
+
+	return r.scanPayment(r.queryRowContext(ctx, query, orderID, shopID))
+}
+
+func (r *PaymentRepositoryPostgres) FindStuckPendingRefunds(
+	ctx context.Context,
+	minAgeMinutes int,
+	limit int,
+) ([]*entity.PaymentRefund, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if minAgeMinutes <= 0 {
+		minAgeMinutes = 30
+	}
+
+	query := `
+		SELECT id, payment_id, shop_id, amount_cents, status, reason,
+		       idempotency_key, provider_ref, provider_error, created_at, updated_at
+		FROM payment_refunds
+		WHERE status = 'pending'
+		  AND updated_at < NOW() - ($1 || ' minutes')::interval
+		ORDER BY updated_at ASC
+		LIMIT $2
+	`
+	rows, err := r.queryContext(ctx, query, minAgeMinutes, limit)
+	if err != nil {
+		return nil, fmt.Errorf("find stuck pending refunds: %w", err)
+	}
+	defer rows.Close()
+
+	var refunds []*entity.PaymentRefund
+	for rows.Next() {
+		var rf entity.PaymentRefund
+		var reason, providerRef, providerError sql.NullString
+
+		err := rows.Scan(
+			&rf.ID, &rf.PaymentID, &rf.ShopID, &rf.AmountCents, &rf.Status, &reason,
+			&rf.IdempotencyKey, &providerRef, &providerError, &rf.CreatedAt, &rf.UpdatedAt,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("scan payment refund: %w", err)
+		}
+
+		if reason.Valid {
+			rf.Reason = reason.String
+		}
+		if providerRef.Valid {
+			rf.ProviderRef = &providerRef.String
+		}
+		if providerError.Valid {
+			rf.ProviderError = &providerError.String
+		}
+		refunds = append(refunds, &rf)
+	}
+
+	return refunds, rows.Err()
+}
+
+func (r *PaymentRepositoryPostgres) FindStuckWebhooks(
+	ctx context.Context,
+	minAgeMinutes int,
+	limit int,
+) ([]*repository.StuckWebhook, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if minAgeMinutes <= 0 {
+		minAgeMinutes = 15
+	}
+
+	const maxRetries = 5
+
+	query := `
+		SELECT provider, external_id, event_type, payload::text,
+		       COALESCE(signature, ''),
+		       COALESCE(processing_error, ''), claimed_at
+		FROM payment_webhooks
+		WHERE processed = false
+		  AND dead_lettered = false
+		  AND retry_count < $3
+		  AND (
+		        claimed_at IS NULL
+		     OR claimed_at < NOW() - ($1 || ' minutes')::interval
+		  )
+		ORDER BY COALESCE(claimed_at, created_at) ASC
+		LIMIT $2
+	`
+
+	rows, err := r.queryContext(ctx, query, minAgeMinutes, limit, maxRetries)
+	if err != nil {
+		return nil, fmt.Errorf("find stuck webhooks: %w", err)
+	}
+	defer rows.Close()
+
+	var result []*repository.StuckWebhook
+	for rows.Next() {
+		var wh repository.StuckWebhook
+		var claimedAt sql.NullTime
+
+		if err := rows.Scan(
+			&wh.Provider, &wh.ExternalID, &wh.EventType,
+			&wh.Payload, &wh.Signature, &wh.ProcessingError, &claimedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan stuck webhook: %w", err)
+		}
+
+		if claimedAt.Valid {
+			wh.ClaimedAt = &claimedAt.Time
+		}
+		result = append(result, &wh)
+	}
+
+	return result, rows.Err()
+}
+
+func (r *PaymentRepositoryPostgres) IncrementWebhookRetryCount(
+	ctx context.Context,
+	provider entity.PaymentProvider,
+	externalID string,
+) error {
+	query := `
+		UPDATE payment_webhooks
+		SET retry_count = retry_count + 1,
+		    updated_at = NOW()
+		WHERE provider = $1 AND external_id = $2
+	`
+	_, err := r.execContext(ctx, query, provider, externalID)
+	if err != nil {
+		return fmt.Errorf("increment webhook retry count: %w", err)
+	}
+	return nil
+}
+
+func (r *PaymentRepositoryPostgres) MarkWebhookDeadLetter(
+	ctx context.Context,
+	provider entity.PaymentProvider,
+	externalID string,
+	lastError string,
+) error {
+	query := `
+		UPDATE payment_webhooks
+		SET dead_lettered = true,
+		    dead_lettered_at = NOW(),
+		    last_error = $3,
+		    updated_at = NOW()
+		WHERE provider = $1 AND external_id = $2
+		  AND processed = false
+		  AND dead_lettered = false
+	`
+	_, err := r.execContext(ctx, query, provider, externalID, lastError)
+	if err != nil {
+		return fmt.Errorf("mark webhook dead letter: %w", err)
+	}
+	return nil
+}
+
+func (r *PaymentRepositoryPostgres) RequeueDeadLetterWebhook(
+	ctx context.Context,
+	provider entity.PaymentProvider,
+	externalID string,
+) error {
+	query := `
+		UPDATE payment_webhooks
+		SET dead_lettered = false,
+		    dead_lettered_at = NULL,
+		    retry_count = 0,
+		    claimed_at = NULL,
+		    last_error = NULL,
+		    updated_at = NOW()
+		WHERE provider = $1 AND external_id = $2
+		  AND dead_lettered = true
+	`
+	res, err := r.execContext(ctx, query, provider, externalID)
+	if err != nil {
+		return fmt.Errorf("requeue dead letter webhook: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("webhook not found or not in dead letter")
+	}
+	return nil
+}
+
+func (r *PaymentRepositoryPostgres) GetWebhookRetryCount(
+	ctx context.Context,
+	provider entity.PaymentProvider,
+	externalID string,
+) (int, error) {
+	query := `
+		SELECT retry_count
+		FROM payment_webhooks
+		WHERE provider = $1 AND external_id = $2
+	`
+	var count int
+	err := r.queryRowContext(ctx, query, provider, externalID).Scan(&count)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, fmt.Errorf("webhook not found")
+		}
+		return 0, fmt.Errorf("get webhook retry count: %w", err)
+	}
+	return count, nil
 }

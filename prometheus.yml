@@ -8,7 +8,7 @@ global:
     cluster: 'goshop-local'
     environment: 'development'
 
-# 🆕 AJOUT : Fichiers de règles d'alerte (chemin mis à jour pour le dossier prometheus/)
+# Chargement des règles d'alerte
 rule_files:
   - "/etc/prometheus/alerts.yml"
 
@@ -22,7 +22,7 @@ scrape_configs:
     scheme: 'http'
     
     static_configs:
-      - targets: ['goshop:8080']  # ✅ Nom du service Docker
+      - targets: ['goshop:8080']
         labels:
           service: 'goshop-api'
           environment: 'development'
@@ -43,3 +43,11 @@ scrape_configs:
     scrape_interval: 15s
     static_configs:
       - targets: ['grafana:3000']
+
+# ========================================
+# Alertmanager (🆕 PR-120)
+# ========================================
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']

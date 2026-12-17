@@ -8,7 +8,9 @@ import (
 
 	paymentusecase "Goshop/application/usecase/payment_usecase"
 	"Goshop/domain/entity"
+	"Goshop/infrastructure/payment"
 	mockrepo "Goshop/mocks/repository"
+	mockusecase "Goshop/mocks/usecase"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -161,16 +163,17 @@ func TestProcessTontineWebhookUsecase_PaymentAlreadyDone(t *testing.T) {
 	paymentRepo.EXPECT().WithTX(mockTx).Return(paymentRepo)
 	paymentRepo.EXPECT().FindByReferenceUnscopedForUpdate(gomock.Any(), reference).Return(donePayment, nil)
 
+	// ensureCycleSettled (recovery : voucher déjà là)
 	groupRepo.EXPECT().FindByIDUnscoped(gomock.Any(), "group-1").Return(testGroup, nil)
 	shopRepo.EXPECT().FindByID(gomock.Any(), gomock.Any()).Return(testShop, nil)
 	groupRepo.EXPECT().FindByID(gomock.Any(), testGroup.ID).Return(testGroup, nil)
 	paymentRepo.EXPECT().CountDoneByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return(5, nil)
 	voucherRepo.EXPECT().FindByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return([]*entity.TontineVoucher{{}}, nil)
 
+	// markCycleCommissionsCollected (walletCreditor == nil → pas de crédit)
 	paymentRepo.EXPECT().FindByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return([]*entity.TontinePayment{}, nil)
 
-	// 🆕 PR 1 : Utilisation de AdvanceCycleIfCurrent
-	groupRepo.EXPECT().AdvanceCycleIfCurrent(gomock.Any(), testGroup.ID, gomock.Any()).Return(true, nil)
+	groupRepo.EXPECT().AdvanceCycleIfCurrent(gomock.Any(), testGroup.ID, 1).Return(true, nil)
 
 	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
 	assert.NoError(t, err)
@@ -237,7 +240,7 @@ func TestProcessTontineWebhookUsecase_StatusSuccess_MarkDone(t *testing.T) {
 	groupRepo.EXPECT().FindByIDUnscoped(gomock.Any(), "group-1").Return(testGroup, nil)
 	shopRepo.EXPECT().FindByID(gomock.Any(), gomock.Any()).Return(testShop, nil)
 	paymentRepo.EXPECT().MarkDone(gomock.Any(), pendingPayment.ID, "txn-123").Return(nil)
-
+	// ensureCycleSettled (returns early because doneCount < totalCycles)
 	groupRepo.EXPECT().FindByID(gomock.Any(), testGroup.ID).Return(testGroup, nil)
 	paymentRepo.EXPECT().CountDoneByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return(2, nil)
 	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
@@ -305,7 +308,7 @@ func TestProcessTontineWebhookUsecase_CycleNotComplete_Waiting(t *testing.T) {
 	groupRepo.EXPECT().FindByIDUnscoped(gomock.Any(), "group-1").Return(testGroup, nil)
 	shopRepo.EXPECT().FindByID(gomock.Any(), gomock.Any()).Return(testShop, nil)
 	paymentRepo.EXPECT().MarkDone(gomock.Any(), pendingPayment.ID, "txn-123").Return(nil)
-
+	// ensureCycleSettled (returns early)
 	groupRepo.EXPECT().FindByID(gomock.Any(), testGroup.ID).Return(testGroup, nil)
 	paymentRepo.EXPECT().CountDoneByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return(3, nil)
 	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
@@ -336,6 +339,7 @@ func TestProcessTontineWebhookUsecase_CycleComplete_GenerateVoucher(t *testing.T
 	shopRepo.EXPECT().FindByID(gomock.Any(), gomock.Any()).Return(testShop, nil)
 	paymentRepo.EXPECT().MarkDone(gomock.Any(), pendingPayment.ID, "txn-123").Return(nil)
 
+	// ensureCycleSettled expectations
 	groupRepo.EXPECT().FindByID(gomock.Any(), testGroup.ID).Return(testGroup, nil)
 	paymentRepo.EXPECT().CountDoneByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return(5, nil)
 	voucherRepo.EXPECT().FindByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return([]*entity.TontineVoucher{}, nil)
@@ -345,8 +349,7 @@ func TestProcessTontineWebhookUsecase_CycleComplete_GenerateVoucher(t *testing.T
 	paymentRepo.EXPECT().FindByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return([]*entity.TontinePayment{donePay}, nil)
 	paymentRepo.EXPECT().UpdateTontineCommissionStatus(gomock.Any(), donePay.ID, entity.CommissionStatusCollected, nil).Return(nil)
 
-	// 🆕 PR 1 : Utilisation de AdvanceCycleIfCurrent
-	groupRepo.EXPECT().AdvanceCycleIfCurrent(gomock.Any(), testGroup.ID, gomock.Any()).Return(true, nil)
+	groupRepo.EXPECT().AdvanceCycleIfCurrent(gomock.Any(), testGroup.ID, 1).Return(true, nil)
 
 	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
 	assert.NoError(t, err)
@@ -377,6 +380,7 @@ func TestProcessTontineWebhookUsecase_LastCycle_CompleteGroup(t *testing.T) {
 	shopRepo.EXPECT().FindByID(gomock.Any(), gomock.Any()).Return(testShop, nil)
 	paymentRepo.EXPECT().MarkDone(gomock.Any(), pendingPayment.ID, "txn-123").Return(nil)
 
+	// ensureCycleSettled expectations
 	groupRepo.EXPECT().FindByID(gomock.Any(), testGroup.ID).Return(testGroup, nil)
 	paymentRepo.EXPECT().CountDoneByGroupAndCycle(gomock.Any(), testGroup.ID, 5).Return(5, nil)
 	voucherRepo.EXPECT().FindByGroupAndCycle(gomock.Any(), testGroup.ID, 5).Return([]*entity.TontineVoucher{}, nil)
@@ -386,8 +390,7 @@ func TestProcessTontineWebhookUsecase_LastCycle_CompleteGroup(t *testing.T) {
 	paymentRepo.EXPECT().FindByGroupAndCycle(gomock.Any(), testGroup.ID, 5).Return([]*entity.TontinePayment{donePay}, nil)
 	paymentRepo.EXPECT().UpdateTontineCommissionStatus(gomock.Any(), donePay.ID, entity.CommissionStatusCollected, nil).Return(nil)
 
-	// 🆕 PR 1 : Utilisation de CompleteIfCurrentCycle
-	groupRepo.EXPECT().CompleteIfCurrentCycle(gomock.Any(), testGroup.ID, gomock.Any()).Return(true, nil)
+	groupRepo.EXPECT().CompleteIfCurrentCycle(gomock.Any(), testGroup.ID, 5).Return(true, nil)
 
 	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
 	assert.NoError(t, err)
@@ -411,7 +414,7 @@ func TestProcessTontineWebhookUsecase_GroupNotActive_SkipCompletion(t *testing.T
 	groupRepo.EXPECT().FindByIDUnscoped(gomock.Any(), "group-1").Return(testGroup, nil)
 	shopRepo.EXPECT().FindByID(gomock.Any(), gomock.Any()).Return(testShop, nil)
 	paymentRepo.EXPECT().MarkDone(gomock.Any(), pendingPayment.ID, "txn-123").Return(nil)
-
+	// ensureCycleSettled (returns early because !group.IsActive())
 	groupRepo.EXPECT().FindByID(gomock.Any(), testGroup.ID).Return(testGroup, nil)
 	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
 	assert.NoError(t, err)
@@ -429,6 +432,11 @@ func TestProcessTontineWebhookUsecase_VoucherCollision(t *testing.T) {
 	testGroup := createTontineGroup(uuid.New().String(), 5)
 	testShop := createTestShop()
 	beneficiary := createTontineParticipant(testGroup.ID, 1)
+	existingVoucher := &entity.TontineVoucher{
+		ID:          uuid.New().String(),
+		GroupID:     testGroup.ID,
+		CycleNumber: 1,
+	}
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	mockTx.EXPECT().Rollback().Return(nil).AnyTimes()
@@ -441,11 +449,70 @@ func TestProcessTontineWebhookUsecase_VoucherCollision(t *testing.T) {
 
 	groupRepo.EXPECT().FindByID(gomock.Any(), testGroup.ID).Return(testGroup, nil)
 	paymentRepo.EXPECT().CountDoneByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return(5, nil)
-	voucherRepo.EXPECT().FindByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return([]*entity.TontineVoucher{}, nil)
+
+	// 1er check : aucun bon
+	voucherRepo.EXPECT().
+		FindByGroupAndCycle(gomock.Any(), testGroup.ID, 1).
+		Return([]*entity.TontineVoucher{}, nil)
+
 	participantRepo.EXPECT().FindByPosition(gomock.Any(), testGroup.ID, 1).Return(beneficiary, nil)
-	voucherRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(errors.New("duplicate voucher code"))
+
+	// Create échoue (unique / course)
+	voucherRepo.EXPECT().
+		Create(gomock.Any(), gomock.Any()).
+		Return(errors.New(`duplicate key value violates unique constraint "uq_tontine_vouchers_group_cycle"`))
+
+	// 2e check : bon déjà créé par un concurrent
+	voucherRepo.EXPECT().
+		FindByGroupAndCycle(gomock.Any(), testGroup.ID, 1).
+		Return([]*entity.TontineVoucher{existingVoucher}, nil)
+
+	// recovery : mark commissions (pas de walletCreditor) + advance conditionnel
+	paymentRepo.EXPECT().FindByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return([]*entity.TontinePayment{}, nil)
+	groupRepo.EXPECT().AdvanceCycleIfCurrent(gomock.Any(), testGroup.ID, 1).Return(true, nil)
 
 	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
+	assert.NoError(t, err)
+}
+
+// ============================================================
+// TESTS : PR-8 WEBHOOK RECOVERY & IDEMPOTENCE
+// ============================================================
+
+func TestProcessWebhookUsecase_IdempotentAlreadyProcessed(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	paymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
+	registry := mockusecase.NewMockPaymentRegistry(ctrl)
+	db := mockrepo.NewMockDBExecutor(ctrl)
+	shopRepo := mockrepo.NewMockShopRepository(ctrl)
+	provider := mockusecase.NewMockProvider(ctrl)
+	txManager := mockrepo.NewMockTxManager(ctrl)
+
+	uc := paymentusecase.NewProcessWebhookUsecase(
+		paymentRepo, registry, txManager, db, shopRepo, nil, nil, nil, nil, nil,
+	)
+	ctx := context.Background()
+
+	event := &payment.WebhookEvent{
+		EventType:   "payment.success",
+		ExternalID:  "ext-duplicate-123",
+		ProviderRef: "prov-123",
+		Status:      entity.PaymentStatusSuccess,
+	}
+
+	registry.EXPECT().Get(entity.ProviderOrangeMoney).Return(provider, nil)
+	provider.EXPECT().ValidateWebhook(ctx, []byte("{}"), "sig").Return(event, nil)
+
+	// Simule le cas où le webhook a déjà été traité par une autre instance
+	// (rowsAffected = 0 déclenche ErrWebhookAlreadyProcessed dans recordWebhook)
+	db.EXPECT().ExecContext(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&mockResult{rowsAffected: 0}, nil)
+
+	err := uc.Execute(ctx, entity.ProviderOrangeMoney, []byte("{}"), "sig")
+
+	// Le usecase doit retourner l'erreur spécifique d'idempotence
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "save voucher")
+	assert.True(t, errors.Is(err, paymentusecase.ErrWebhookAlreadyProcessed), "expected ErrWebhookAlreadyProcessed, got: %v", err)
 }
