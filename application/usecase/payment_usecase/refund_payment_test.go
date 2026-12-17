@@ -209,7 +209,6 @@ func TestRefundPaymentUsecase_ProviderNotFound(t *testing.T) {
 		ReverseRefundAmountAndRecompute(gomock.Any(), successPayment.ID, int64(50000)).
 		Return(true, nil)
 
-	// ✅ FIX : le code appelle maintenant PaymentRefundFailed (échec définitif)
 	mockPaymentRepo.EXPECT().
 		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), entity.PaymentRefundFailed, gomock.Any()).
 		Return(nil)
@@ -249,7 +248,6 @@ func TestRefundPaymentUsecase_ProviderRefundFailed(t *testing.T) {
 		ReverseRefundAmountAndRecompute(gomock.Any(), successPayment.ID, int64(50000)).
 		Return(true, nil)
 
-	// ✅ FIX : le code appelle maintenant PaymentRefundFailed (échec définitif)
 	mockPaymentRepo.EXPECT().
 		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), entity.PaymentRefundFailed, gomock.Any()).
 		Return(nil)
@@ -325,7 +323,8 @@ func TestRefundPaymentUsecase_Success_FullRefund(t *testing.T) {
 		Return(nil)
 
 	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(after, nil)
-	mockPaymentRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+	// 🆕 P0-05 FIX : On attend désormais UpdatePaymentMetadata au lieu de Update
+	mockPaymentRepo.EXPECT().UpdatePaymentMetadata(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 	mockPaymentRepo.EXPECT().
 		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
 		Return(nil)
@@ -365,11 +364,11 @@ func TestRefundPaymentUsecase_Success_PartialRefund(t *testing.T) {
 		Return(nil)
 
 	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(after, nil)
-	mockPaymentRepo.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, p *entity.Payment) error {
-		assert.Equal(t, entity.PaymentStatusPartiallyRefunded, p.Status)
-		assert.Equal(t, int64(30000), p.RefundedAmountCents)
-		assert.Equal(t, int64(30000), p.Metadata["total_refunded_amount"])
-		assert.Equal(t, int64(30000), p.Metadata["last_refund_amount"])
+	// 🆕 P0-05 FIX : On attend désormais UpdatePaymentMetadata au lieu de Update
+	mockPaymentRepo.EXPECT().UpdatePaymentMetadata(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, paymentID uuid.UUID, metadata map[string]interface{}) error {
+		assert.Equal(t, "Partial refund", metadata["last_refund_reason"])
+		assert.Equal(t, int64(30000), metadata["last_refund_amount"])
+		assert.Equal(t, int64(30000), metadata["total_refunded_amount"])
 		return nil
 	})
 	mockPaymentRepo.EXPECT().
@@ -416,10 +415,11 @@ func TestRefundPaymentUsecase_Success_MultiplePartialRefunds(t *testing.T) {
 		Return(nil)
 
 	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), partialPayment.ID).Return(after, nil)
-	mockPaymentRepo.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, p *entity.Payment) error {
-		assert.Equal(t, entity.PaymentStatusPartiallyRefunded, p.Status)
-		assert.Equal(t, int64(35000), p.RefundedAmountCents)
-		assert.Equal(t, int64(35000), p.Metadata["total_refunded_amount"])
+	// 🆕 P0-05 FIX : On attend désormais UpdatePaymentMetadata au lieu de Update
+	mockPaymentRepo.EXPECT().UpdatePaymentMetadata(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, paymentID uuid.UUID, metadata map[string]interface{}) error {
+		assert.Equal(t, "Second partial refund", metadata["last_refund_reason"])
+		assert.Equal(t, int64(15000), metadata["last_refund_amount"])
+		assert.Equal(t, int64(35000), metadata["total_refunded_amount"])
 		return nil
 	})
 	mockPaymentRepo.EXPECT().
@@ -466,9 +466,11 @@ func TestRefundPaymentUsecase_Success_FinalPartialRefundBecomesFull(t *testing.T
 		Return(nil)
 
 	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), partialPayment.ID).Return(after, nil)
-	mockPaymentRepo.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, p *entity.Payment) error {
-		assert.Equal(t, entity.PaymentStatusRefunded, p.Status)
-		assert.Equal(t, int64(50000), p.RefundedAmountCents)
+	// 🆕 P0-05 FIX : On attend désormais UpdatePaymentMetadata au lieu de Update
+	mockPaymentRepo.EXPECT().UpdatePaymentMetadata(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, paymentID uuid.UUID, metadata map[string]interface{}) error {
+		assert.Equal(t, "Final partial refund", metadata["last_refund_reason"])
+		assert.Equal(t, int64(30000), metadata["last_refund_amount"])
+		assert.Equal(t, int64(50000), metadata["total_refunded_amount"])
 		return nil
 	})
 	mockPaymentRepo.EXPECT().
@@ -514,11 +516,12 @@ func TestRefundPaymentUsecase_Success_WithMetadata(t *testing.T) {
 		Return(nil)
 
 	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(after, nil)
-	mockPaymentRepo.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, payment *entity.Payment) error {
-		assert.NotNil(t, payment.Metadata)
-		assert.Equal(t, "Customer request", payment.Metadata["last_refund_reason"])
-		assert.Equal(t, int64(50000), payment.Metadata["last_refund_amount"])
-		assert.Equal(t, int64(50000), payment.Metadata["total_refunded_amount"])
+	// 🆕 P0-05 FIX : On attend désormais UpdatePaymentMetadata au lieu de Update
+	mockPaymentRepo.EXPECT().UpdatePaymentMetadata(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, paymentID uuid.UUID, metadata map[string]interface{}) error {
+		assert.NotNil(t, metadata)
+		assert.Equal(t, "Customer request", metadata["last_refund_reason"])
+		assert.Equal(t, int64(50000), metadata["last_refund_amount"])
+		assert.Equal(t, int64(50000), metadata["total_refunded_amount"])
 		return nil
 	})
 	mockPaymentRepo.EXPECT().

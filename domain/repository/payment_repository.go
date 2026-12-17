@@ -76,6 +76,9 @@ type PaymentRepository interface {
 	RequeueDeadLetterWebhook(ctx context.Context, provider entity.PaymentProvider, externalID string) error
 
 	GetWebhookRetryCount(ctx context.Context, provider entity.PaymentProvider, externalID string) (int, error)
+
+	// 🆕 P0-05 FIX : Met à jour uniquement les métadonnées sans écraser les montants financiers
+	UpdatePaymentMetadata(ctx context.Context, paymentID uuid.UUID, metadata map[string]interface{}) error
 }
 
 // PaymentFilters représente les filtres pour la recherche de paiements

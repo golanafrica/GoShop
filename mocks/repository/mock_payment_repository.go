@@ -396,6 +396,20 @@ func (mr *MockPaymentRepositoryMockRecorder) UpdateCommissionStatus(ctx, payment
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateCommissionStatus", reflect.TypeOf((*MockPaymentRepository)(nil).UpdateCommissionStatus), ctx, paymentID, status, commissionCents)
 }
 
+// UpdatePaymentMetadata mocks base method.
+func (m *MockPaymentRepository) UpdatePaymentMetadata(ctx context.Context, paymentID uuid.UUID, metadata map[string]any) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdatePaymentMetadata", ctx, paymentID, metadata)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdatePaymentMetadata indicates an expected call of UpdatePaymentMetadata.
+func (mr *MockPaymentRepositoryMockRecorder) UpdatePaymentMetadata(ctx, paymentID, metadata any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdatePaymentMetadata", reflect.TypeOf((*MockPaymentRepository)(nil).UpdatePaymentMetadata), ctx, paymentID, metadata)
+}
+
 // UpdatePaymentRefundStatus mocks base method.
 func (m *MockPaymentRepository) UpdatePaymentRefundStatus(ctx context.Context, id uuid.UUID, status entity.PaymentRefundStatus, providerErr string) error {
 	m.ctrl.T.Helper()

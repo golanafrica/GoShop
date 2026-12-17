@@ -290,11 +290,31 @@ func (r *PaymentRepositoryPostgres) Update(ctx context.Context, payment *entity.
 
 	rows, _ := result.RowsAffected()
 	if rows == 0 {
-		// ✅ PR-B FIX : erreur typée et enveloppée. Un refus d'accès reste
-		// distinguishable d'une absence pure via le suffixe du message.
 		return fmt.Errorf("%w or access denied", repository.ErrPaymentNotFound)
 	}
 
+	return nil
+}
+
+// 🆕 P0-05 FIX : UpdatePaymentMetadata met à jour uniquement les métadonnées.
+// Cela évite d'écraser refunded_amount_cents ou status avec des valeurs obsolètes
+// lues lors d'un FindByID précédent en cas de concurrence.
+func (r *PaymentRepositoryPostgres) UpdatePaymentMetadata(ctx context.Context, paymentID uuid.UUID, metadata map[string]interface{}) error {
+	metadataJSON, err := json.Marshal(metadata)
+	if err != nil {
+		return fmt.Errorf("marshal metadata: %w", err)
+	}
+
+	query := `
+		UPDATE payments
+		SET metadata = $1,
+		    updated_at = NOW()
+		WHERE id = $2
+	`
+	_, err = r.execContext(ctx, query, metadataJSON, paymentID)
+	if err != nil {
+		return fmt.Errorf("update payment metadata: %w", err)
+	}
 	return nil
 }
 
@@ -336,8 +356,6 @@ func (r *PaymentRepositoryPostgres) scanPayment(row *sql.Row) (*entity.Payment, 
 		&p.UpdatedAt,
 	)
 
-	// ✅ PR-B FIX : sentinelle typée. L'ancien fmt.Errorf("payment not found")
-	// perdait sql.ErrNoRows et n'était matchable que par comparaison de texte.
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, repository.ErrPaymentNotFound
 	}
@@ -615,7 +633,7 @@ func (r *PaymentRepositoryPostgres) AddRefundAmount(
 	ctx context.Context,
 	paymentID uuid.UUID,
 	refundAmountCents int64,
-	_ entity.PaymentStatus, // ignoré — le statut est calculé en SQL
+	_ entity.PaymentStatus,
 ) (bool, error) {
 	query := `
 		UPDATE payments
@@ -775,7 +793,6 @@ func (r *PaymentRepositoryPostgres) UpdatePaymentRefundStatus(
 	if providerErr != "" {
 		pe = providerErr
 	}
-	// 🆕 PR-114 : Mise à jour conditionnelle — ne jamais écraser un statut terminal
 	query := `
 		UPDATE payment_refunds
 		SET status = $1, provider_error = $2, updated_at = NOW()
@@ -788,7 +805,6 @@ func (r *PaymentRepositoryPostgres) UpdatePaymentRefundStatus(
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		// Soit le refund n'existe pas, soit il est déjà terminal
 		return fmt.Errorf("payment refund not found or already terminal: %s", id)
 	}
 	return nil
@@ -813,7 +829,6 @@ func (r *PaymentRepositoryPostgres) FindPaymentRefundByIdempotency(
 		&rf.ID, &rf.PaymentID, &rf.ShopID, &rf.AmountCents, &rf.Status, &reason,
 		&rf.IdempotencyKey, &providerRef, &providerError, &rf.CreatedAt, &rf.UpdatedAt,
 	)
-	// ✅ PR-B FIX : errors.Is au lieu de == pour rester compatible avec un wrapping futur
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -832,7 +847,6 @@ func (r *PaymentRepositoryPostgres) FindPaymentRefundByIdempotency(
 	return &rf, nil
 }
 
-// 🆕 C3 AUDIT : FindStuckPaymentsMissingProviderRef trouve les paiements bloqués sans référence fournisseur.
 func (r *PaymentRepositoryPostgres) FindStuckPaymentsMissingProviderRef(
 	ctx context.Context,
 	minAgeMinutes int,
@@ -842,7 +856,7 @@ func (r *PaymentRepositoryPostgres) FindStuckPaymentsMissingProviderRef(
 		limit = 50
 	}
 	if minAgeMinutes <= 0 {
-		minAgeMinutes = 15 // 15 min par défaut pour éviter les faux positifs sur les initiations lentes
+		minAgeMinutes = 15
 	}
 
 	query := `
@@ -872,10 +886,6 @@ func (r *PaymentRepositoryPostgres) FindStuckPaymentsMissingProviderRef(
 	return r.scanPayments(rows)
 }
 
-// FindLatestByOrderID retourne le paiement le plus récent pour une commande donnée.
-// 🆕 PR-2 FIX : Remplace la sélection arbitraire payments[0] par une requête déterministe.
-// FindBestPaymentForOrder retourne le paiement le plus pertinent pour une commande.
-// Priorité : 1. success, 2. pending/processing (le plus récent), 3. failed/cancelled (le plus récent).
 func (r *PaymentRepositoryPostgres) FindBestPaymentForOrder(ctx context.Context, orderID uuid.UUID) (*entity.Payment, error) {
 	shopID, err := r.getShopID(ctx)
 	if err != nil {
@@ -904,10 +914,6 @@ func (r *PaymentRepositoryPostgres) FindBestPaymentForOrder(ctx context.Context,
 	return r.scanPayment(r.queryRowContext(ctx, query, orderID, shopID))
 }
 
-// FindStuckPendingRefunds retourne les demandes de remboursement coincées en
-// statut 'pending' depuis plus de X minutes.
-// 🆕 PR-128 FIX : Ne sélectionne plus que les 'pending'. Les 'reconciliation_required'
-// sont exclus de ce batch pour éviter de les retraiter en boucle.
 func (r *PaymentRepositoryPostgres) FindStuckPendingRefunds(
 	ctx context.Context,
 	minAgeMinutes int,
@@ -917,7 +923,7 @@ func (r *PaymentRepositoryPostgres) FindStuckPendingRefunds(
 		limit = 50
 	}
 	if minAgeMinutes <= 0 {
-		minAgeMinutes = 30 // 30 min par défaut pour éviter les faux positifs
+		minAgeMinutes = 30
 	}
 
 	query := `
@@ -1020,7 +1026,6 @@ func (r *PaymentRepositoryPostgres) FindStuckWebhooks(
 	return result, rows.Err()
 }
 
-// 🆕 PR-4 FIX : Incrémenter le compteur de tentative
 func (r *PaymentRepositoryPostgres) IncrementWebhookRetryCount(
 	ctx context.Context,
 	provider entity.PaymentProvider,
@@ -1039,7 +1044,6 @@ func (r *PaymentRepositoryPostgres) IncrementWebhookRetryCount(
 	return nil
 }
 
-// 🆕 PR-129 : Marque un webhook comme Dead Letter après échecs répétés
 func (r *PaymentRepositoryPostgres) MarkWebhookDeadLetter(
 	ctx context.Context,
 	provider entity.PaymentProvider,
@@ -1063,7 +1067,6 @@ func (r *PaymentRepositoryPostgres) MarkWebhookDeadLetter(
 	return nil
 }
 
-// 🆕 PR-129 : Permet de réinjecter manuellement un webhook depuis la DLQ
 func (r *PaymentRepositoryPostgres) RequeueDeadLetterWebhook(
 	ctx context.Context,
 	provider entity.PaymentProvider,
@@ -1091,8 +1094,6 @@ func (r *PaymentRepositoryPostgres) RequeueDeadLetterWebhook(
 	return nil
 }
 
-// GetWebhookRetryCount lit le retry_count actuel d'un webhook
-// 🆕 PR-134 : Nécessaire pour vérifier si le max de tentatives est atteint avant DLQ
 func (r *PaymentRepositoryPostgres) GetWebhookRetryCount(
 	ctx context.Context,
 	provider entity.PaymentProvider,
