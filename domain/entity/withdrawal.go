@@ -3,6 +3,7 @@ package entity
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -163,4 +164,30 @@ func (w *Withdrawal) MarkReconciliationRequired(reason string) error {
 	w.FailureReason = &reason
 	w.UpdatedAt = time.Now().UTC()
 	return nil
+}
+
+
+// MarkPayoutOutcomeConflict records contradictory provider evidence without
+// authorizing a wallet reversal or overwriting the previous settlement details.
+// The status is intentionally excluded from automatic compensation.
+func (w *Withdrawal) MarkPayoutOutcomeConflict(reported WithdrawalStatus) error {
+	previous := w.Status
+	conflict := (previous == WithdrawalStatusSuccess && reported == WithdrawalStatusFailed) ||
+		((previous == WithdrawalStatusFailed || previous == WithdrawalStatusCancelled ||
+			previous == WithdrawalStatusCompensationPending) && reported == WithdrawalStatusSuccess)
+	if !conflict {
+		return fmt.Errorf("no payout outcome conflict: previous=%s reported=%s", previous, reported)
+	}
+	reason := fmt.Sprintf("payout_outcome_conflict: previous=%s reported=%s", previous, reported)
+	w.Status = WithdrawalStatusReconciliationRequired
+	w.FailureReason = &reason
+	w.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+// HasPayoutOutcomeConflict identifies quarantined contradictory outcomes; a
+// replay must not clear this marker or attempt another financial mutation.
+func (w *Withdrawal) HasPayoutOutcomeConflict() bool {
+	return w.Status == WithdrawalStatusReconciliationRequired && w.FailureReason != nil &&
+		strings.HasPrefix(*w.FailureReason, "payout_outcome_conflict: ")
 }
