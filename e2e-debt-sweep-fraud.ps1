@@ -4,7 +4,7 @@
 # 1) Order A + auto-release -> seed wallet
 # 2) SQL inject debt_cents = 50000
 # 3) Order B + auto-release -> MUST CreditWithDebtSweep
-# 4) Assert debt down, balance = net, debt_sweep row
+# 4) Assert debt down, balance = net, single net ledger marker
 # 5) Withdrawal blocked if debt > 0
 #
 # Env:
@@ -465,20 +465,27 @@ WHERE shop_id = '$shopId'::uuid;
         Write-Ok ("Net credit consistent with sweep deltaBal={0}" -f $deltaBal)
     }
 
-    $sqlSweep = @"
-SELECT transaction_type || '|' || amount_cents || '|' || COALESCE(reference_type,'')
-FROM wallet_transactions
-WHERE shop_id = '$shopId'::uuid AND transaction_type = 'debt_sweep'
-ORDER BY created_at DESC LIMIT 3;
+    # L'auto-release comptabilise le net dans une seule écriture.
+    # Identifier la preuve de la commande B, sans accepter une ancienne transaction.
+    $orderBId = ([guid]$flowB.OrderId).ToString()
+    $sqlLedger = @"
+SELECT COUNT(*) || '|' ||
+       COUNT(*) FILTER (WHERE wt.transaction_type = 'sale_credit'
+                        AND wt.reference_type = 'escrow_auto_release'
+                        AND wt.amount_cents = $deltaBal
+                        AND wt.gross_amount_cents = ($deltaBal + $deltaDebt))
+FROM wallet_transactions wt
+JOIN delivery_proofs dp ON wt.reference_id::text = dp.id::text
+WHERE wt.shop_id = '$shopId'::uuid
+  AND dp.order_id = '$orderBId'::uuid
+  AND wt.status = 'completed'
+  AND wt.reference_type IN ('escrow_auto_release', 'debt_sweep');
 "@
-    $sweepRows = Invoke-Sql -Sql $sqlSweep
-    Write-Host ("  debt_sweep txns: {0}" -f $sweepRows) -ForegroundColor DarkGray
-    if ($sweepRows -match "debt_sweep") {
-        Write-Ok "Ledger debt_sweep present"
+    $ledgerResult = Invoke-Sql -Sql $sqlLedger
+    if ("$ledgerResult".Trim() -ne "1|1") {
+        Write-Fail ("Expected exactly one net escrow credit with matching gross and no duplicate sweep. Got: {0}" -f $ledgerResult)
     }
-    else {
-        Write-Warn "No debt_sweep ledger row yet"
-    }
+    Write-Ok "Ledger net credit matches wallet and debt variation"
 
     # 07 Withdrawal
     Write-Step -N "07/08" -Msg "Withdrawal while debt?"
