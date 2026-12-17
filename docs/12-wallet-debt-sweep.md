@@ -89,13 +89,10 @@ Legacy : `ApplyClawback` (solde négatif + `MaxNegativeBalanceCents`) — préf�
 
 ## 4. Debt sweep (recovery)
 
-Dès qu’un flux **rend des fonds disponibles** (ou crédite le wallet), on applique :
+Deux situations doivent être distinguées :
 
-```text
-swept = min(debt_cents, available_after_operation)
-debt_cents -= swept
-balance_cents -= swept   // paie la dette avec le cash libéré / crédité
-```
+- **Nouveau crédit** (`CreditWithDebtSweep`) : `swept = min(debt_cents, gross)`, `debt_cents -= swept`, `balance_cents += gross - swept`.
+- **Fonds déjà inclus dans le solde et libérés** : le remboursement de dette prélevé sur `balance_cents` constitue un débit réel du ledger.
 
 | Chemin                        | Mécanisme                          | Fichier principal                             |
 | ----------------------------- | ---------------------------------- | --------------------------------------------- |
@@ -105,7 +102,13 @@ balance_cents -= swept   // paie la dette avec le cash libéré / crédité
 | Tontine redeem / release held | `ReleaseHeld` → sweep              | `wallet_usecase/release_held_wallet.go`       |
 | Dépôt manuel                  | crédit + sweep                     | `wallet_handler` / credit deposit             |
 
-**Ledger :** type `debt_sweep` (`WalletTxDebtSweep`), `amount_cents` négatif (ex. `-50000`), `reference_type` souvent `debt_sweep`.
+**Ledger :** `amount_cents` représente exclusivement la variation effective de `balance_cents`.
+
+- Pour un nouveau crédit, l'écriture unique contient le montant brut (`gross_amount_cents`) et le montant net (`amount_cents`). Le sweep est calculé par `gross_amount_cents - amount_cents`. Exemple : brut 10 000, sweep 3 000, net 7 000 ; une seule écriture +7 000. Un sweep intégral conserve le marqueur d'idempotence avec un net de zéro.
+- Pour un prélèvement effectif sur un solde préexistant, conserver une écriture négative `debt_sweep` correspondant exactement à la diminution de `balance_cents`.
+- Les agrégations de réconciliation utilisent `amount_cents` sur les écritures complétées. Ne pas substituer le brut au net.
+
+Les anciennes libérations escrow ayant à la fois un marqueur net et un débit sweep doivent être contrôlées séparément avant toute correction des données. Le rapport `scripts/audit_escrow_legacy_debt_sweep.sql` est en lecture seule.
 
 Wiring installment : `NewReleaseEscrowFundsUsecase(...).WithTxnRepo(walletTxnRepo)` dans `internal/app/app.go`.
 
@@ -176,7 +179,7 @@ Prérequis : API up, env `YENGA_PAY_WEBHOOK_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSW
 | Script                              | Scénario                                                    | Attendu                                                 |
 | ----------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------- |
 | `e2e-dispute-merchant-wins.ps1`     | Litige pré-release, `merchant_wins` (± `INJECT_DEBT_CENTS`) | Escrow `released`, crédit net, sweep si dette           |
-| `e2e-debt-sweep-fraud.ps1`          | Inject SQL `debt_cents` puis 2e auto-release                | Debt ↓, ledger `debt_sweep`, retrait bloqué si debt > 0 |
+| `e2e-debt-sweep-fraud.ps1`          | Inject SQL `debt_cents` puis 2e auto-release                | Debt ↓, marqueur net unique, retrait bloqué si debt > 0 |
 | `e2e-clawback-debt-sweep-chain.ps1` | 2 pay-in **réels**, clawback puis sweep                     | debt créée par métier, puis swept                       |
 | `e2e-clawback-real-payin.ps1`       | Clawback seul (canal pay-in réel)                           | Wallet ↓, escrow refunded                               |
 
