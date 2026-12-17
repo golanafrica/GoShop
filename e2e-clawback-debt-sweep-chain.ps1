@@ -5,7 +5,7 @@
 # 2) Withdraw partial 50000           -> wallet ~45000
 # 3) Dispute A + customer_wins        -> clawback + debt_cents > 0
 # 4) Order B + REAL pay-in + release  -> CreditWithDebtSweep
-# 5) Assert debt down + debt_sweep ledger
+# 5) Assert debt down + single net credit ledger
 # 6) Withdrawal blocked if debt remains
 #
 # NO SQL force on customer_phone / debt_cents
@@ -533,15 +533,29 @@ try {
     }
     Write-Ok ("Net credit consistent with sweep deltaBal={0}" -f $deltaBal)
 
-    # 09 debt_sweep ledger
-    Write-Step -N "09/11" -Msg "Assert debt_sweep ledger"
-    $sqlSweep = "SELECT transaction_type || '|' || amount_cents || '|' || COALESCE(reference_type,'') FROM wallet_transactions WHERE shop_id = '$shopId'::uuid AND transaction_type = 'debt_sweep' ORDER BY created_at DESC LIMIT 3;"
-    $sweepRows = Invoke-Sql -Sql $sqlSweep
-    Write-Host ("  debt_sweep: {0}" -f $sweepRows) -ForegroundColor DarkGray
-    if ($sweepRows -notmatch "debt_sweep") {
-        Write-Fail "No debt_sweep ledger row"
+    # 09 Net credit ledger
+    Write-Step -N "09/11" -Msg "Assert net credit ledger"
+    # L'auto-release comptabilise le net dans une seule écriture.
+    # Identifier la preuve de la commande B, sans accepter une ancienne transaction.
+    $orderBId = ([guid]$flowB.OrderId).ToString()
+    $sqlLedger = @"
+SELECT COUNT(*) || '|' ||
+       COUNT(*) FILTER (WHERE wt.transaction_type = 'sale_credit'
+                        AND wt.reference_type = 'escrow_auto_release'
+                        AND wt.amount_cents = $deltaBal
+                        AND wt.gross_amount_cents = ($deltaBal + $deltaDebt))
+FROM wallet_transactions wt
+JOIN delivery_proofs dp ON wt.reference_id::text = dp.id::text
+WHERE wt.shop_id = '$shopId'::uuid
+  AND dp.order_id = '$orderBId'::uuid
+  AND wt.status = 'completed'
+  AND wt.reference_type IN ('escrow_auto_release', 'debt_sweep');
+"@
+    $ledgerResult = Invoke-Sql -Sql $sqlLedger
+    if ("$ledgerResult".Trim() -ne "1|1") {
+        Write-Fail ("Expected exactly one net escrow credit with matching gross and no duplicate sweep. Got: {0}" -f $ledgerResult)
     }
-    Write-Ok "Ledger debt_sweep present"
+    Write-Ok "Ledger net credit matches wallet and debt variation"
 
     # 10 Final withdrawal gate
     Write-Step -N "10/11" -Msg "Final withdrawal gate"
