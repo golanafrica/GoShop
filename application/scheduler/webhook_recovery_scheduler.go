@@ -77,7 +77,20 @@ func (s *WebhookRecoveryScheduler) Run(ctx context.Context) error {
 	recovered, failed, deadLettered := 0, 0, 0
 	var jobErrs []error
 
+	const maxRetries = 5
 	for _, wh := range stuckWebhooks {
+		// Recover the crash window between exhausting the retry budget and
+		// writing the DLQ marker. Do not dispatch another attempt in that case.
+		if wh.RetryCount >= maxRetries {
+			if err := s.paymentRepo.MarkWebhookDeadLetter(ctx, wh.Provider, wh.ExternalID, "retry budget exhausted; previous outcome unresolved"); err != nil {
+				log.Error().Err(err).Str("external_id", wh.ExternalID).Msg("Failed to dead-letter exhausted webhook")
+				failed++
+				jobErrs = append(jobErrs, fmt.Errorf("webhook %s: dead letter: %w", wh.ExternalID, err))
+			} else {
+				deadLettered++
+			}
+			continue
+		}
 		// 🆕 PR-115/129/134 : Fail-closed — ne pas traiter si l'incrément échoue
 		if incErr := s.paymentRepo.IncrementWebhookRetryCount(ctx, wh.Provider, wh.ExternalID); incErr != nil {
 			log.Error().Err(incErr).Str("external_id", wh.ExternalID).Msg("Failed to increment retry count — skipping webhook")
@@ -90,7 +103,6 @@ func (s *WebhookRecoveryScheduler) Run(ctx context.Context) error {
 			log.Error().Err(err).Str("external_id", wh.ExternalID).Msg("Webhook recovery failed")
 
 			// 🆕 PR-134 : Ne marquer DLQ que si on a atteint le max de tentatives
-			const maxRetries = 5
 			currentRetry, countErr := s.paymentRepo.GetWebhookRetryCount(ctx, wh.Provider, wh.ExternalID)
 			if countErr != nil {
 				log.Error().Err(countErr).Str("external_id", wh.ExternalID).Msg("Failed to read retry count after failure")

@@ -3,7 +3,9 @@ package paymenthandler
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
@@ -15,15 +17,13 @@ import (
 )
 
 type AdminWebhookHandler struct {
-	paymentRepo repository.PaymentRepository
-	db          *sql.DB
+	db *sql.DB
 }
 
-func NewAdminWebhookHandler(paymentRepo repository.PaymentRepository, db *sql.DB) *AdminWebhookHandler {
-	return &AdminWebhookHandler{
-		paymentRepo: paymentRepo,
-		db:          db,
-	}
+// The repository argument is retained for existing route wiring. The audited
+// operation must always use the database transaction, never a repo-only fallback.
+func NewAdminWebhookHandler(_ repository.PaymentRepository, db *sql.DB) *AdminWebhookHandler {
+	return &AdminWebhookHandler{db: db}
 }
 
 type requeueWebhookRequest struct {
@@ -62,20 +62,16 @@ func (h *AdminWebhookHandler) RequeueDeadLetterWebhook(w http.ResponseWriter, r 
 		return utils.ErrUnauthorized
 	}
 
+	req.Reason = strings.TrimSpace(req.Reason)
+	if req.Reason == "" {
+		return utils.ErrInvalidPayload
+	}
 	provider := entity.PaymentProvider(req.Provider)
 
-	// 🆕 PR-C : Si db est nil (mode test), on utilise le repo directement sans audit transactionnel
+	// Never requeue without the ability to write the corresponding audit.
 	if h.db == nil {
-		if err := h.paymentRepo.RequeueDeadLetterWebhook(ctx, provider, req.ExternalID); err != nil {
-			logger.Error().Err(err).Msg("Failed to requeue dead-letter webhook (test mode)")
-			return utils.ErrInternalServer
-		}
-		utils.WriteJSON(w, http.StatusOK, map[string]string{
-			"status":      "requeued",
-			"provider":    req.Provider,
-			"external_id": req.ExternalID,
-		})
-		return nil
+		logger.Error().Msg("Requeue requires an audit database")
+		return utils.ErrInternalServer
 	}
 
 	// Mode production : Requeue + audit dans une seule transaction atomique
@@ -85,10 +81,9 @@ func (h *AdminWebhookHandler) RequeueDeadLetterWebhook(w http.ResponseWriter, r 
 		return utils.ErrInternalServer
 	}
 
-	var txErr error
 	defer func() {
-		if txErr != nil {
-			_ = tx.Rollback()
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			logger.Error().Err(err).Msg("Failed to rollback requeue transaction")
 		}
 	}()
 
@@ -99,21 +94,29 @@ func (h *AdminWebhookHandler) RequeueDeadLetterWebhook(w http.ResponseWriter, r 
 		    dead_lettered_at = NULL,
 		    retry_count = 0,
 		    claimed_at = NULL,
-		    last_error = NULL,
-		    updated_at = NOW()
+		    claim_id = NULL,
+		    processing_error = NULL,
+		    last_error = NULL
 		WHERE provider = $1 AND external_id = $2
-		  AND dead_lettered = true
+		  AND dead_lettered = true AND processed = false
+		  AND signature_validated = true
 	`, provider, req.ExternalID)
 	if err != nil {
-		txErr = err
 		logger.Error().Err(err).Msg("Failed to requeue webhook")
 		return utils.ErrInternalServer
 	}
 
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		logger.Error().Err(err).Msg("Failed to read requeue rows affected")
+		return utils.ErrInternalServer
+	}
 	if n == 0 {
-		txErr = utils.ErrNotFound
 		return utils.ErrNotFound
+	}
+	if n != 1 {
+		logger.Error().Int64("rows", n).Msg("Unexpected requeue row count")
+		return utils.ErrInternalServer
 	}
 
 	// 2. Audit dans la même transaction
@@ -122,18 +125,14 @@ func (h *AdminWebhookHandler) RequeueDeadLetterWebhook(w http.ResponseWriter, r 
 		VALUES ($1, $2, $3, $4)
 	`, req.Provider, req.ExternalID, adminID, req.Reason)
 	if err != nil {
-		txErr = err
 		logger.Error().Err(err).Msg("Failed to write requeue audit")
 		return utils.ErrInternalServer
 	}
 
 	if err = tx.Commit(); err != nil {
-		txErr = err
 		logger.Error().Err(err).Msg("Failed to commit requeue transaction")
 		return utils.ErrInternalServer
 	}
-	// Commit réussi, on annule le flag de rollback
-	txErr = nil
 
 	logger.Info().
 		Str("provider", req.Provider).
