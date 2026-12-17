@@ -306,7 +306,9 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 	paymentEntity.Metadata["last_refund_amount"] = refundAmount
 	paymentEntity.Metadata["total_refunded_amount"] = paymentEntity.RefundedAmountCents
 
-	if err := uc.paymentRepo.Update(ctx, paymentEntity); err != nil {
+	// 🆕 P0-05 FIX : On utilise UpdatePaymentMetadata pour éviter d'écraser refunded_amount_cents
+	// avec une valeur obsolète lue lors du FindByID ci-dessus en cas de concurrence.
+	if err := uc.paymentRepo.UpdatePaymentMetadata(ctx, paymentID, paymentEntity.Metadata); err != nil {
 		logger.Error().Err(err).Msg("CRITICAL: refund OK at provider but metadata update failed")
 		if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, entity.PaymentRefundReconciliationRequired, err.Error()); stErr != nil {
 			logger.Error().Err(stErr).Msg("CRITICAL: failed to mark payment_refund reconciliation_required after metadata update fail")
