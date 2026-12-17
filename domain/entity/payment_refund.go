@@ -39,4 +39,6 @@ type PaymentRefund struct {
 	ProviderError  *string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	CancelledAt    *time.Time
+	CancelledBy    *uuid.UUID
 }

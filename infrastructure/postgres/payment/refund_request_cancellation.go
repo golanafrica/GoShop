@@ -14,13 +14,30 @@ import (
 
 // CancelUnsubmittedRefundRequest releases only an unsent intent. Never use
 // this operation for pending or reconciliation-required provider outcomes.
-func (r *PaymentRepositoryPostgres) CancelUnsubmittedRefundRequest(ctx context.Context, paymentID, refundID uuid.UUID) error {
+func (r *PaymentRepositoryPostgres) CancelUnsubmittedRefundRequest(ctx context.Context, paymentID, refundID uuid.UUID, ownerID *uuid.UUID) error {
 	if r.tx == nil {
 		return fmt.Errorf("refund cancellation requires a transaction")
 	}
 	shopID, err := r.getShopID(ctx)
 	if err != nil {
 		return err
+	}
+	// Public cancellation requires the current, active database owner.
+	// Lock the ownership evidence until the same transaction commits.
+	if ownerID != nil {
+		var currentOwner uuid.UUID
+		err := r.queryRowContext(ctx, `
+			SELECT owner_id FROM shops WHERE id = $1 AND is_active = TRUE FOR SHARE
+		`, shopID).Scan(&currentOwner)
+		if errors.Is(err, sql.ErrNoRows) {
+			return repository.ErrRefundOwnerRequired
+		}
+		if err != nil {
+			return fmt.Errorf("verify refund cancellation owner: %w", err)
+		}
+		if currentOwner != *ownerID {
+			return repository.ErrRefundOwnerRequired
+		}
 	}
 	var orderID, referenceType, referenceID sql.NullString
 	err = r.queryRowContext(ctx, `
@@ -62,9 +79,9 @@ func (r *PaymentRepositoryPostgres) CancelUnsubmittedRefundRequest(ctx context.C
 		return repository.ErrRefundRequestConflict
 	}
 	res, err := r.execContext(ctx, `
-		UPDATE payment_refunds SET status = 'cancelled', updated_at = NOW()
+		UPDATE payment_refunds SET status = 'cancelled', cancelled_at = NOW(), cancelled_by = $4, updated_at = NOW()
 		WHERE id = $1 AND payment_id = $2 AND shop_id = $3 AND status = 'requested'
-	`, refundID, paymentID, shopID)
+	`, refundID, paymentID, shopID, ownerID)
 	if err != nil {
 		return fmt.Errorf("cancel unsubmitted refund: %w", err)
 	}

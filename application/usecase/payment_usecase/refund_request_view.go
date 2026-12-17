@@ -1,0 +1,77 @@
+package paymentusecase
+
+import (
+	"context"
+	"fmt"
+
+	paymentdto "Goshop/application/dto/payment_dto"
+	"Goshop/domain/entity"
+	"Goshop/domain/repository"
+	"Goshop/domain/tenant"
+
+	"github.com/google/uuid"
+)
+
+func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID, refundID, ownerID uuid.UUID) (*paymentdto.RefundRequestResponse, error) {
+	if _, err := tenant.FromContext(ctx); err != nil {
+		return nil, fmt.Errorf("multi-tenant: %w", err)
+	}
+	if ownerID == uuid.Nil {
+		return nil, repository.ErrRefundOwnerRequired
+	}
+	view, ok := uc.paymentRepo.(repository.RefundRequestViewRepository)
+	if !ok {
+		return nil, fmt.Errorf("refund request view unavailable")
+	}
+	s, err := view.FindRefundRequestSnapshot(ctx, paymentID, refundID, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil {
+		return nil, repository.ErrRefundRequestNotFound
+	}
+	r := s.Refund
+	resp := &paymentdto.RefundRequestResponse{
+		ID: r.ID, PaymentID: r.PaymentID, Status: r.Status, AmountCents: r.AmountCents,
+		FundingStatus: r.FundingStatus, ProtectedEscrowCents: r.ProtectedEscrowCents,
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		CancelledAt: r.CancelledAt, CancelledBy: r.CancelledBy,
+	}
+	if r.Status != entity.PaymentRefundRequested {
+		return resp, nil
+	}
+	resp.FundingBlocker = "reconciliation_required"
+	// Fail closed for historic partial refunds, missing/duplicate escrow,
+	// incorrect commission snapshot, unsupported reference or missing hold.
+	if !s.MatchedOrder || !s.OwnHold || s.PaidPaymentCount != 1 || s.EscrowCount != 1 ||
+		!s.StoredFeeAndCommission || s.PaymentStatus != entity.PaymentStatusSuccess ||
+		s.PreviouslyRefunded != 0 || s.Gross <= 0 || s.ProviderFees < 0 || s.ProviderFees > s.Gross ||
+		s.EscrowTotal != s.Gross-s.ProviderFees || s.EscrowCommission != s.PaymentCommission ||
+		s.EscrowCommission < 0 || s.EscrowCommission > s.EscrowTotal {
+		return resp, nil
+	}
+	released := s.EscrowStatus == entity.EscrowAccountFullyReleased
+	if released {
+		if s.EscrowReleased != s.EscrowTotal-s.EscrowCommission {
+			return resp, nil
+		}
+	} else {
+		if (s.EscrowStatus != entity.EscrowAccountFundsHeld && s.EscrowStatus != entity.EscrowAccountDisputed) ||
+			s.EscrowReleased != 0 || r.FundingStatus != entity.RefundFundingEscrowProtected ||
+			r.ProtectedEscrowCents != s.EscrowTotal {
+			return resp, nil
+		}
+	}
+	available := entity.RefundMerchantAvailable(s.MerchantBalance, s.MerchantHeld, s.MerchantDebt, s.MerchantFrozen)
+	q, err := entity.QuoteFirstOrderRefund(s.Gross, s.ProviderFees, s.EscrowCommission, r.AmountCents, available, released)
+	if err != nil {
+		return resp, nil
+	}
+	resp.FundingQuote = q
+	// Even a locally covered quote is never permission to send money.
+	resp.FundingBlocker = "provider_and_funding_verification_required"
+	if q.MerchantShortfallCents > 0 {
+		resp.FundingBlocker = "merchant_funds_required"
+	}
+	return resp, nil
+}

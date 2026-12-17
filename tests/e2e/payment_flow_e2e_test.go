@@ -288,6 +288,30 @@ func testPaymentFlow(t *testing.T, client *testutils.HTTPClient, orderID string,
 	testutils.AssertStatus(t, resp, http.StatusConflict)
 	resp.Body.Close()
 
+	refundPath := "/api/payments/" + paymentInit.PaymentID + "/refunds/" + refundID
+	resp = client.MustDoRequest(t, "GET", refundPath, nil)
+	testutils.AssertStatus(t, resp, http.StatusOK)
+	var intent map[string]interface{}
+	testutils.ParseJSONBody(t, resp, &intent)
+	resp.Body.Close()
+	if intent["id"] != refundID || intent["status"] != "requested" {
+		t.Fatalf("unexpected refund intent: %v", intent)
+	}
+	resp = client.MustDoRequest(t, "POST", refundPath+"/cancel", nil)
+	testutils.AssertStatus(t, resp, http.StatusNoContent)
+	resp.Body.Close()
+	resp = client.MustDoRequest(t, "POST", refundPath+"/cancel", nil)
+	testutils.AssertStatus(t, resp, http.StatusNoContent)
+	resp.Body.Close()
+	resp = client.MustDoRequest(t, "GET", refundPath, nil)
+	testutils.AssertStatus(t, resp, http.StatusOK)
+	var cancelled map[string]interface{}
+	testutils.ParseJSONBody(t, resp, &cancelled)
+	resp.Body.Close()
+	if cancelled["status"] != "cancelled" || cancelled["cancelled_by"] == nil || cancelled["cancelled_at"] == nil {
+		t.Fatalf("refund cancellation audit missing: %v", cancelled)
+	}
+
 	t.Logf("  🎉 Flux %s complet validé", provider)
 }
 

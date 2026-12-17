@@ -10,5 +10,5 @@ import (
 // updates must not transition new requests. The implementation requires a
 // transaction and tenant context.
 type RefundRequestCancellationRepository interface {
-	CancelUnsubmittedRefundRequest(ctx context.Context, paymentID, refundID uuid.UUID) error
+	CancelUnsubmittedRefundRequest(ctx context.Context, paymentID, refundID uuid.UUID, ownerID *uuid.UUID) error
 }

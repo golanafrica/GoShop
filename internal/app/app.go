@@ -1411,7 +1411,9 @@ func (a *App) setupRouter() {
 			r.Route("/payments", func(r chi.Router) {
 				r.Get("/", middl.ErrorHandler(paymentHandler.ListPayments))
 				r.Get("/{id}", middl.ErrorHandler(paymentHandler.GetPayment))
-				r.Post("/{id}/refund", middl.ErrorHandler(paymentHandler.RefundPayment))
+				r.With(middl.RequireShopOwner()).Post("/{id}/refund", middl.ErrorHandler(paymentHandler.RefundPayment))
+				r.With(middl.RequireShopOwner()).Get("/{id}/refunds/{refund_id}", middl.ErrorHandler(paymentHandler.GetRefundRequest))
+				r.With(middl.RequireShopOwner()).Post("/{id}/refunds/{refund_id}/cancel", middl.ErrorHandler(paymentHandler.CancelRefundRequest))
 				r.Post("/{id}/complete", middl.ErrorHandler(paymentHandler.CompletePayment))
 			})
 

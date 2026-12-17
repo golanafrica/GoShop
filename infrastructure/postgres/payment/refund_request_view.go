@@ -1,0 +1,81 @@
+package payment
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"Goshop/domain/repository"
+
+	"github.com/google/uuid"
+)
+
+// FindRefundRequestSnapshot reads only an active owner's matching payment and
+// refund. It joins the real order, aggregates duplicate/ambiguous evidence,
+// and exposes no provider credentials, raw PSP errors, or phone numbers.
+func (r *PaymentRepositoryPostgres) FindRefundRequestSnapshot(ctx context.Context, paymentID, refundID, ownerID uuid.UUID) (*repository.RefundRequestSnapshot, error) {
+	shopID, err := r.getShopID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if ownerID == uuid.Nil {
+		return nil, repository.ErrRefundOwnerRequired
+	}
+	var s repository.RefundRequestSnapshot
+	var cancelledAt sql.NullTime
+	var cancelledBy uuid.NullUUID
+	err = r.queryRowContext(ctx, `
+		SELECT rf.id, rf.payment_id, rf.shop_id, rf.amount_cents, rf.status,
+		       rf.funding_status, rf.protected_escrow_cents, rf.created_at, rf.updated_at,
+		       rf.cancelled_at, rf.cancelled_by,
+		       p.status, p.amount_cents, p.refunded_amount_cents, COALESCE(p.provider_fees_cents, 0),
+		       COALESCE(p.commission_cents, 0),
+		       (p.provider_fees_cents IS NOT NULL AND p.commission_cents IS NOT NULL),
+		       (o.id IS NOT NULL), COALESCE(o.refund_hold_id = rf.id, FALSE),
+		       COALESCE(pc.n, 0), COALESCE(es.n, 0), COALESCE(es.status, ''),
+		       COALESCE(es.total, 0), COALESCE(es.released, 0), COALESCE(es.commission, 0),
+		       COALESCE(w.balance_cents, 0), COALESCE(w.held_cents, 0),
+		       COALESCE(w.debt_cents, 0), COALESCE(w.is_frozen, TRUE)
+		FROM payment_refunds rf
+		JOIN payments p ON p.id = rf.payment_id AND p.shop_id = rf.shop_id
+		JOIN shops sh ON sh.id = p.shop_id AND sh.owner_id = $4 AND sh.is_active = TRUE
+		LEFT JOIN orders o ON o.id = p.order_id AND o.shop_id = p.shop_id
+		  AND (p.reference_type IS NULL OR p.reference_type = 'order')
+		  AND (p.reference_id IS NULL OR p.reference_id = o.id)
+		LEFT JOIN LATERAL (
+		  SELECT COUNT(*) AS n FROM payments pp
+		  WHERE pp.order_id = o.id AND pp.shop_id = o.shop_id
+		    AND (pp.reference_type IS NULL OR pp.reference_type = 'order')
+		    AND pp.status IN ('success', 'partially_refunded', 'refunded')
+		) pc ON TRUE
+		LEFT JOIN LATERAL (
+		  SELECT COUNT(*) AS n, MAX(e.status) AS status, MAX(e.total_amount_cents) AS total,
+		         MAX(e.released_amount_cents) AS released, MAX(e.commission_cents) AS commission
+		  FROM escrow_accounts e WHERE e.source_type = 'order' AND e.order_id = o.id
+		) es ON TRUE
+		LEFT JOIN merchant_wallets w ON w.shop_id = p.shop_id
+		WHERE rf.id = $1 AND rf.payment_id = $2 AND rf.shop_id = $3
+	`, refundID, paymentID, shopID, ownerID).Scan(
+		&s.Refund.ID, &s.Refund.PaymentID, &s.Refund.ShopID, &s.Refund.AmountCents,
+		&s.Refund.Status, &s.Refund.FundingStatus, &s.Refund.ProtectedEscrowCents,
+		&s.Refund.CreatedAt, &s.Refund.UpdatedAt, &cancelledAt, &cancelledBy,
+		&s.PaymentStatus, &s.Gross, &s.PreviouslyRefunded, &s.ProviderFees, &s.PaymentCommission,
+		&s.StoredFeeAndCommission, &s.MatchedOrder, &s.OwnHold,
+		&s.PaidPaymentCount, &s.EscrowCount, &s.EscrowStatus, &s.EscrowTotal, &s.EscrowReleased,
+		&s.EscrowCommission, &s.MerchantBalance, &s.MerchantHeld, &s.MerchantDebt, &s.MerchantFrozen,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, repository.ErrRefundRequestNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get refund request snapshot: %w", err)
+	}
+	if cancelledAt.Valid {
+		s.Refund.CancelledAt = &cancelledAt.Time
+	}
+	if cancelledBy.Valid {
+		s.Refund.CancelledBy = &cancelledBy.UUID
+	}
+	return &s, nil
+}

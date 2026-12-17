@@ -12,10 +12,22 @@ import (
 	"github.com/google/uuid"
 )
 
-// CancelRefundRequest is an internal operation for a future authorized
-// management endpoint. It never calls a provider or changes payment amounts.
+// CancelRefundRequest is an internal operation, not an HTTP entry point. It never calls a provider or changes payment amounts.
 // Only an unsubmitted intent can be cancelled.
-func (uc *RefundPaymentUsecase) CancelRefundRequest(ctx context.Context, paymentID, refundID uuid.UUID) (err error) {
+func (uc *RefundPaymentUsecase) CancelRefundRequest(ctx context.Context, paymentID, refundID uuid.UUID) error {
+	return uc.cancelRefundRequest(ctx, paymentID, refundID, nil)
+}
+
+// CancelRefundRequestByOwner is the management operation. The repository also
+// verifies persisted ownership in the transaction before changing the row.
+func (uc *RefundPaymentUsecase) CancelRefundRequestByOwner(ctx context.Context, paymentID, refundID, ownerID uuid.UUID) error {
+	if ownerID == uuid.Nil {
+		return repository.ErrRefundOwnerRequired
+	}
+	return uc.cancelRefundRequest(ctx, paymentID, refundID, &ownerID)
+}
+
+func (uc *RefundPaymentUsecase) cancelRefundRequest(ctx context.Context, paymentID, refundID uuid.UUID, ownerID *uuid.UUID) (err error) {
 	if _, err := tenant.FromContext(ctx); err != nil {
 		return fmt.Errorf("multi-tenant: %w", err)
 	}
@@ -35,7 +47,7 @@ func (uc *RefundPaymentUsecase) CancelRefundRequest(ctx context.Context, payment
 	if !ok {
 		return fmt.Errorf("refund cancellation repository unavailable")
 	}
-	if err := cancellation.CancelUnsubmittedRefundRequest(ctx, paymentID, refundID); err != nil {
+	if err := cancellation.CancelUnsubmittedRefundRequest(ctx, paymentID, refundID, ownerID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
