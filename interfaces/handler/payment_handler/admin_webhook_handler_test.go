@@ -1,137 +1,126 @@
 package paymenthandler
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
-	"Goshop/domain/entity"
 	"Goshop/interfaces/utils"
-	mockrepo "Goshop/mocks/repository"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
-func TestAdminWebhookHandler_RequeueDeadLetterWebhook_Success(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+const requeueUpdateSQLForTest = `
+	UPDATE payment_webhooks
+	SET dead_lettered = false, dead_lettered_at = NULL, retry_count = 0,
+	    claimed_at = NULL, claim_id = NULL, processing_error = NULL, last_error = NULL
+	WHERE provider = $1 AND external_id = $2
+	  AND dead_lettered = true AND processed = false AND signature_validated = true
+`
 
-	mockRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	handler := NewAdminWebhookHandler(mockRepo, nil) // nil db = skip audit (test mode)
+const requeueAuditSQLForTest = `
+	INSERT INTO webhook_requeue_audit (provider, external_id, admin_user_id, reason)
+	VALUES ($1, $2, $3, $4)
+`
 
-	ctx := utils.WithUserID(context.Background(), "admin-123")
+const validRequeueBody = `{"provider":"yenga_pay","external_id":"ext-123","reason":"manual retry"}`
 
-	body := map[string]string{
-		"provider":    "yengapay",
-		"external_id": "ext-123",
-		"reason":      "manual retry after provider outage",
+func newRequeueRequest(body string, authorized bool) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/webhooks/requeue", strings.NewReader(body))
+	if authorized {
+		req = req.WithContext(utils.WithUserID(context.Background(), "admin-123"))
 	}
-	raw, _ := json.Marshal(body)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/admin/webhooks/requeue", bytes.NewReader(raw))
-	req = req.WithContext(ctx)
-	w := httptest.NewRecorder()
-
-	mockRepo.EXPECT().
-		RequeueDeadLetterWebhook(gomock.Any(), entity.PaymentProvider("yengapay"), "ext-123").
-		Return(nil)
-
-	err := handler.RequeueDeadLetterWebhook(w, req)
-	require.NoError(t, err)
-	assert.Equal(t, http.StatusOK, w.Code)
-
-	var resp map[string]string
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
-	assert.Equal(t, "requeued", resp["status"])
-	assert.Equal(t, "yengapay", resp["provider"])
-	assert.Equal(t, "ext-123", resp["external_id"])
+	return req
 }
 
-func TestAdminWebhookHandler_RequeueDeadLetterWebhook_InvalidPayload(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+func TestAdminWebhookHandler_RequeueDeadLetterWebhook_AtomicAudit(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		updateRows int64
+		updateErr  error
+		rowsErr    error
+		auditErr   error
+		wantErr    error
+	}{
+		{name: "success", updateRows: 1},
+		{name: "audit insert fails", updateRows: 1, auditErr: errors.New("audit unavailable"), wantErr: utils.ErrInternalServer},
+		{name: "update fails", updateErr: errors.New("database unavailable"), wantErr: utils.ErrInternalServer},
+		{name: "rows affected fails", rowsErr: errors.New("rows unavailable"), wantErr: utils.ErrInternalServer},
+		{name: "not dead-lettered or already processed", updateRows: 0, wantErr: utils.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer db.Close()
+			handler := NewAdminWebhookHandler(nil, db)
+			mock.ExpectBegin()
+			update := mock.ExpectExec(requeueUpdateSQLForTest).WithArgs("yenga_pay", "ext-123")
+			switch {
+			case tc.updateErr != nil:
+				update.WillReturnError(tc.updateErr)
+			case tc.rowsErr != nil:
+				update.WillReturnResult(sqlmock.NewErrorResult(tc.rowsErr))
+			default:
+				update.WillReturnResult(sqlmock.NewResult(0, tc.updateRows))
+			}
+			if tc.updateErr == nil && tc.rowsErr == nil && tc.updateRows == 1 {
+				audit := mock.ExpectExec(requeueAuditSQLForTest).
+					WithArgs("yenga_pay", "ext-123", "admin-123", "manual retry")
+				if tc.auditErr != nil {
+					audit.WillReturnError(tc.auditErr)
+				} else {
+					audit.WillReturnResult(sqlmock.NewResult(0, 1))
+				}
+			}
+			if tc.wantErr != nil {
+				mock.ExpectRollback()
+			} else {
+				mock.ExpectCommit()
+			}
 
-	mockRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	handler := NewAdminWebhookHandler(mockRepo, nil)
-
-	// ✅ FIX : Correction de la syntaxe []byte("invalid")
-	req := httptest.NewRequest(http.MethodPost, "/api/admin/webhooks/requeue", bytes.NewReader([]byte("invalid")))
-	req = req.WithContext(context.Background())
-	w := httptest.NewRecorder()
-
-	err := handler.RequeueDeadLetterWebhook(w, req)
-	require.Error(t, err)
-}
-
-func TestAdminWebhookHandler_RequeueDeadLetterWebhook_MissingFields(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	handler := NewAdminWebhookHandler(mockRepo, nil)
-
-	body := map[string]string{"provider": "yengapay"}
-	raw, _ := json.Marshal(body)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/admin/webhooks/requeue", bytes.NewReader(raw))
-	req = req.WithContext(context.Background())
-	w := httptest.NewRecorder()
-
-	err := handler.RequeueDeadLetterWebhook(w, req)
-	require.Error(t, err)
-}
-
-func TestAdminWebhookHandler_RequeueDeadLetterWebhook_Unauthorized(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	handler := NewAdminWebhookHandler(mockRepo, nil)
-
-	body := map[string]string{
-		"provider":    "yengapay",
-		"external_id": "ext-123",
+			w := httptest.NewRecorder()
+			err = handler.RequeueDeadLetterWebhook(w, newRequeueRequest(validRequeueBody, true))
+			if tc.wantErr != nil {
+				require.Equal(t, tc.wantErr, err)
+				require.Empty(t, w.Body.String(), "no success response before a committed audit")
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, http.StatusOK, w.Code)
+				var resp map[string]string
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+				assert.Equal(t, "requeued", resp["status"])
+				assert.Equal(t, "yenga_pay", resp["provider"])
+				assert.Equal(t, "ext-123", resp["external_id"])
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
 	}
-	raw, _ := json.Marshal(body)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/admin/webhooks/requeue", bytes.NewReader(raw))
-	req = req.WithContext(context.Background())
-	w := httptest.NewRecorder()
-
-	err := handler.RequeueDeadLetterWebhook(w, req)
-	require.Error(t, err)
-	assert.Equal(t, utils.ErrUnauthorized, err)
 }
 
-func TestAdminWebhookHandler_RequeueDeadLetterWebhook_RepoError(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	handler := NewAdminWebhookHandler(mockRepo, nil)
-
-	ctx := utils.WithUserID(context.Background(), "admin-123")
-
-	body := map[string]string{
-		"provider":    "yengapay",
-		"external_id": "ext-123",
+func TestAdminWebhookHandler_RequeueDeadLetterWebhook_RejectsInvalidRequests(t *testing.T) {
+	handler := NewAdminWebhookHandler(nil, nil)
+	for _, tc := range []struct {
+		name       string
+		body       string
+		authorized bool
+		wantErr    error
+	}{
+		{name: "invalid payload", body: "invalid", authorized: true, wantErr: utils.ErrInvalidPayload},
+		{name: "missing fields", body: `{"provider":"yenga_pay"}`, authorized: true, wantErr: utils.ErrInvalidPayload},
+		{name: "unauthorized", body: validRequeueBody, wantErr: utils.ErrUnauthorized},
+		{name: "missing audit reason", body: `{"provider":"yenga_pay","external_id":"ext-123","reason":"   "}`, authorized: true, wantErr: utils.ErrInvalidPayload},
+		{name: "missing audit database", body: validRequeueBody, authorized: true, wantErr: utils.ErrInternalServer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			require.Equal(t, tc.wantErr, handler.RequeueDeadLetterWebhook(w, newRequeueRequest(tc.body, tc.authorized)))
+			require.Empty(t, w.Body.String())
+		})
 	}
-	raw, _ := json.Marshal(body)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/admin/webhooks/requeue", bytes.NewReader(raw))
-	req = req.WithContext(ctx)
-	w := httptest.NewRecorder()
-
-	mockRepo.EXPECT().
-		RequeueDeadLetterWebhook(gomock.Any(), entity.PaymentProvider("yengapay"), "ext-123").
-		Return(errors.New("not found"))
-
-	err := handler.RequeueDeadLetterWebhook(w, req)
-	require.Error(t, err)
 }

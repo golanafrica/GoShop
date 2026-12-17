@@ -123,6 +123,10 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		return fmt.Errorf("%w: %v", ErrWebhookValidation, validateErr)
 	}
 
+	if event == nil || strings.TrimSpace(event.ExternalID) == "" {
+		return fmt.Errorf("%w: missing webhook external ID", ErrWebhookValidation)
+	}
+
 	claimID, claimErr := uc.recordWebhook(ctx, providerCode, event, payload, signature, true, "")
 	if claimErr != nil {
 		if errors.Is(claimErr, ErrWebhookAlreadyProcessed) {
@@ -619,8 +623,8 @@ func (uc *ProcessWebhookUsecase) recordWebhook(
 	query := `
 		INSERT INTO payment_webhooks (
 			provider, event_type, external_id, payload, signature,
-			signature_validated, processing_error, processed, claim_id
-		) VALUES ($1, $2, $3, $4, $5, $6, 'PROCESSING', false, $7)
+			signature_validated, processing_error, processed, claim_id, claimed_at
+		) VALUES ($1, $2, $3, $4, $5, $6, 'PROCESSING', false, $7, NOW())
 		ON CONFLICT (provider, external_id) DO UPDATE SET
 			processing_error = 'PROCESSING',
 			processed = false,
@@ -630,11 +634,12 @@ func (uc *ProcessWebhookUsecase) recordWebhook(
 			signature = EXCLUDED.signature,
 			signature_validated = EXCLUDED.signature_validated
 		WHERE payment_webhooks.processed = false
+		  AND payment_webhooks.dead_lettered = false
 		  AND (
 		        payment_webhooks.processing_error IS NULL
 		     OR payment_webhooks.processing_error <> 'PROCESSING'
 		     OR payment_webhooks.claim_id IS NULL
-		     OR payment_webhooks.claimed_at < NOW() - ($8::text || ' seconds')::interval
+		     OR COALESCE(payment_webhooks.claimed_at, payment_webhooks.received_at) < NOW() - ($8::text || ' seconds')::interval
 		  )
 	`
 
@@ -645,7 +650,10 @@ func (uc *ProcessWebhookUsecase) recordWebhook(
 		return "", err
 	}
 
-	rowsAffected, _ := res.RowsAffected()
+	rowsAffected, err := res.RowsAffected()
+	if err != nil {
+		return "", fmt.Errorf("webhook claim rows affected: %w", err)
+	}
 	if rowsAffected == 0 {
 		return "", ErrWebhookAlreadyProcessed
 	}
@@ -663,6 +671,7 @@ func (uc *ProcessWebhookUsecase) markWebhookProcessed(ctx context.Context, provi
 		    processing_error = NULL,
 		    claim_id = NULL
 		WHERE provider = $1 AND external_id = $2 AND claim_id = $3
+		  AND processed = false AND dead_lettered = false
 	`, provider, event.ExternalID, claimID)
 	if err != nil {
 		zerolog.Ctx(ctx).Error().Err(err).
@@ -671,8 +680,11 @@ func (uc *ProcessWebhookUsecase) markWebhookProcessed(ctx context.Context, provi
 		return err
 	}
 
-	rows, _ := res.RowsAffected()
-	if rows == 0 {
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("webhook finalization rows affected: %w", err)
+	}
+	if rows != 1 {
 		return ErrWebhookClaimLost
 	}
 	return nil
@@ -688,6 +700,7 @@ func (uc *ProcessWebhookUsecase) markWebhookFailed(ctx context.Context, provider
 		    processing_error = $3,
 		    claim_id = NULL
 		WHERE provider = $1 AND external_id = $2 AND claim_id = $4
+		  AND processed = false AND dead_lettered = false
 	`, provider, event.ExternalID, truncateErr(errMsg, 500), claimID)
 	if err != nil {
 		zerolog.Ctx(ctx).Error().Err(err).
@@ -696,8 +709,11 @@ func (uc *ProcessWebhookUsecase) markWebhookFailed(ctx context.Context, provider
 		return err
 	}
 
-	rows, _ := res.RowsAffected()
-	if rows == 0 {
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("webhook finalization rows affected: %w", err)
+	}
+	if rows != 1 {
 		return ErrWebhookClaimLost
 	}
 	return nil

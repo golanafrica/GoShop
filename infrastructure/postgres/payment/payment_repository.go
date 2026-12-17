@@ -981,25 +981,21 @@ func (r *PaymentRepositoryPostgres) FindStuckWebhooks(
 		minAgeMinutes = 15
 	}
 
-	const maxRetries = 5
-
 	query := `
 		SELECT provider, external_id, event_type, payload::text,
 		       COALESCE(signature, ''),
-		       COALESCE(processing_error, ''), claimed_at
+		       COALESCE(processing_error, ''), claimed_at, retry_count
 		FROM payment_webhooks
 		WHERE processed = false
 		  AND dead_lettered = false
-		  AND retry_count < $3
-		  AND (
-		        claimed_at IS NULL
-		     OR claimed_at < NOW() - ($1 || ' minutes')::interval
-		  )
-		ORDER BY COALESCE(claimed_at, created_at) ASC
+		  AND signature_validated = true
+		  AND external_id IS NOT NULL AND external_id <> ''
+		  AND COALESCE(claimed_at, received_at) < NOW() - ($1 || ' minutes')::interval
+		ORDER BY COALESCE(claimed_at, received_at) ASC
 		LIMIT $2
 	`
 
-	rows, err := r.queryContext(ctx, query, minAgeMinutes, limit, maxRetries)
+	rows, err := r.queryContext(ctx, query, minAgeMinutes, limit)
 	if err != nil {
 		return nil, fmt.Errorf("find stuck webhooks: %w", err)
 	}
@@ -1012,7 +1008,7 @@ func (r *PaymentRepositoryPostgres) FindStuckWebhooks(
 
 		if err := rows.Scan(
 			&wh.Provider, &wh.ExternalID, &wh.EventType,
-			&wh.Payload, &wh.Signature, &wh.ProcessingError, &claimedAt,
+			&wh.Payload, &wh.Signature, &wh.ProcessingError, &claimedAt, &wh.RetryCount,
 		); err != nil {
 			return nil, fmt.Errorf("scan stuck webhook: %w", err)
 		}
@@ -1033,13 +1029,21 @@ func (r *PaymentRepositoryPostgres) IncrementWebhookRetryCount(
 ) error {
 	query := `
 		UPDATE payment_webhooks
-		SET retry_count = retry_count + 1,
-		    updated_at = NOW()
+		SET retry_count = retry_count + 1
 		WHERE provider = $1 AND external_id = $2
+		  AND processed = false AND dead_lettered = false
+		  AND signature_validated = true AND retry_count < 5
 	`
-	_, err := r.execContext(ctx, query, provider, externalID)
+	res, err := r.execContext(ctx, query, provider, externalID)
 	if err != nil {
 		return fmt.Errorf("increment webhook retry count: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("increment webhook retry count rows affected: %w", err)
+	}
+	if n != 1 {
+		return fmt.Errorf("webhook not eligible for retry: %s", externalID)
 	}
 	return nil
 }
@@ -1055,14 +1059,24 @@ func (r *PaymentRepositoryPostgres) MarkWebhookDeadLetter(
 		SET dead_lettered = true,
 		    dead_lettered_at = NOW(),
 		    last_error = $3,
-		    updated_at = NOW()
+		    claim_id = NULL,
+		    claimed_at = NULL
 		WHERE provider = $1 AND external_id = $2
 		  AND processed = false
 		  AND dead_lettered = false
+		  AND retry_count >= 5
+		  AND (claim_id IS NULL OR COALESCE(claimed_at, received_at) < NOW() - INTERVAL '5 minutes')
 	`
-	_, err := r.execContext(ctx, query, provider, externalID, lastError)
+	res, err := r.execContext(ctx, query, provider, externalID, lastError)
 	if err != nil {
 		return fmt.Errorf("mark webhook dead letter: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("mark webhook dead letter rows affected: %w", err)
+	}
+	if n != 1 {
+		return fmt.Errorf("webhook not eligible for dead letter: %s", externalID)
 	}
 	return nil
 }
@@ -1078,17 +1092,22 @@ func (r *PaymentRepositoryPostgres) RequeueDeadLetterWebhook(
 		    dead_lettered_at = NULL,
 		    retry_count = 0,
 		    claimed_at = NULL,
-		    last_error = NULL,
-		    updated_at = NOW()
+		    claim_id = NULL,
+		    processing_error = NULL,
+		    last_error = NULL
 		WHERE provider = $1 AND external_id = $2
-		  AND dead_lettered = true
+		  AND dead_lettered = true AND processed = false
+		  AND signature_validated = true
 	`
 	res, err := r.execContext(ctx, query, provider, externalID)
 	if err != nil {
 		return fmt.Errorf("requeue dead letter webhook: %w", err)
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("requeue dead letter rows affected: %w", err)
+	}
+	if n != 1 {
 		return fmt.Errorf("webhook not found or not in dead letter")
 	}
 	return nil

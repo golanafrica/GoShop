@@ -28,6 +28,7 @@ type StuckWebhook struct {
 	Signature       string //  PR-3 FIX : Ajouté pour permettre la re-validation du webhook
 	ProcessingError string
 	ClaimedAt       *time.Time
+	RetryCount      int
 }
 
 // PaymentRepository définit les opérations sur les paiements
