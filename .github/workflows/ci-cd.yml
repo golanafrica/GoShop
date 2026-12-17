@@ -138,7 +138,9 @@ jobs:
           set -euo pipefail
           if [ -d tests/integration ]; then
             # 🆕 FIX P1-06 : Ajout de -tags=integration et -race pour exécuter réellement les tests de concurrence
-            go test -tags=integration -race -v -count=1 ./tests/integration/...
+            # Both integration packages use goshop_test; TestServer cleanup truncates
+            # shared tables. Serialize packages, not goroutines within concurrency tests.
+            go test -p 1 -tags=integration -race -v -count=1 ./tests/integration/...
           else
             echo "No tests/integration — skip"
           fi
