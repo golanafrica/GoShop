@@ -148,8 +148,11 @@ Si `requires_2fa: true` au login → vérifier TOTP avant tokens complets.
 |---------|----------|-------------|
 | `GET` | `/api/wallet` | Solde, held, available, **debt_cents**, **withdrawal_blocked** |
 | `GET` | `/api/wallet/freeze-status` | Gel + montant dû (priorité dette) |
-| `POST` | `/api/wallet/deposit` | Dépôt manuel (applique **debt sweep** si dette) |
-| `POST` | `/api/wallet/withdraw` | Débit wallet (souvent via flux withdrawals MM) |
+| `POST` | `/api/wallet/deposit` | Désactivé — `403 WALLET_DEPOSIT_REQUIRES_VERIFICATION` |
+| `POST` | `/api/wallet/withdraw` | Désactivé — `403 WALLET_WITHDRAWAL_LEGACY_DISABLED` ; utiliser `POST /api/withdrawals` |
+| `POST` | `/api/wallet/unfreeze` | Désactivé — `403 WALLET_UNFREEZE_REQUIRES_REVIEW` |
+
+Les dépôts et dégels directs ne sont plus acceptés : aucun montant ni statut fourni par le marchand ne peut servir de preuve de paiement. La recharge vérifiée et la régularisation autorisée nécessitent un flux dédié. Les routes de consultation restent inchangées.
 
 **Champs clés `GET /api/wallet` :**
 

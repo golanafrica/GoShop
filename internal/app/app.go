@@ -461,7 +461,6 @@ func (a *App) setupRouter() {
 	creditWalletUC := walletusecase.NewCreditWalletUsecase(walletRepo, walletTxnRepo, escrowRepo, txmanagerRepo)
 	debitWalletUC := walletusecase.NewDebitWalletUsecase(walletRepo, walletTxnRepo, txmanagerRepo)
 	freezeAccountUC := walletusecase.NewFreezeAccountUsecase(walletRepo, freezeRepo, txmanagerRepo)
-	unfreezeAccountUC := walletusecase.NewUnfreezeAccountUsecase(walletRepo, freezeRepo, walletTxnRepo, txmanagerRepo)
 	releaseHeldWalletUC := walletusecase.NewReleaseHeldWalletUsecase(walletRepo, walletTxnRepo, txmanagerRepo)
 
 	completePaymentUC := paymentusecase.NewCompletePaymentUsecase(
@@ -1140,12 +1139,7 @@ func (a *App) setupRouter() {
 	notificationHandler := notificationhandler.NewNotificationHandler(notifRepo)
 	a.Logger.Info().Msg("✅ v5.4.0 Notification handler initialized")
 
-	walletHandler := wallethandler.NewWalletHandler(
-		creditWalletUC,
-		debitWalletUC,
-		freezeAccountUC,
-		unfreezeAccountUC,
-	)
+	walletHandler := wallethandler.NewWalletHandler(debitWalletUC)
 
 	adminCODDashboardUC := codusecase.NewGetAdminCODDashboardUsecase(codProofRepo)
 
