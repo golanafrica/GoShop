@@ -19,7 +19,6 @@ const refundRecoveryAdvisoryLockID = 99996
 type RefundRecoveryScheduler struct {
 	db            *sql.DB
 	paymentRepo   repository.PaymentRepository
-	registry      paymentusecase.PaymentRegistry
 	logger        zerolog.Logger
 	maxPerRun     int
 	minAgeMinutes int
@@ -28,13 +27,12 @@ type RefundRecoveryScheduler struct {
 func NewRefundRecoveryScheduler(
 	db *sql.DB,
 	paymentRepo repository.PaymentRepository,
-	registry paymentusecase.PaymentRegistry,
+	_ paymentusecase.PaymentRegistry, // retained for existing scheduler wiring
 	logger zerolog.Logger,
 ) *RefundRecoveryScheduler {
 	return &RefundRecoveryScheduler{
 		db:            db,
 		paymentRepo:   paymentRepo,
-		registry:      registry,
 		logger:        logger.With().Str("scheduler", "refund_recovery").Logger(),
 		maxPerRun:     50,
 		minAgeMinutes: 30,
@@ -74,6 +72,11 @@ func (s *RefundRecoveryScheduler) Run(ctx context.Context) error {
 	var jobErrs []error
 
 	for _, refund := range stuck {
+		if refund == nil {
+			failed++
+			jobErrs = append(jobErrs, fmt.Errorf("nil refund returned by recovery query"))
+			continue
+		}
 		if err := s.processOne(ctx, refund); err != nil {
 			log.Error().Err(err).Str("refund_id", refund.ID.String()).Msg("Refund recovery failed")
 			failed++
@@ -92,60 +95,25 @@ func (s *RefundRecoveryScheduler) Run(ctx context.Context) error {
 }
 
 func (s *RefundRecoveryScheduler) processOne(ctx context.Context, refund *entity.PaymentRefund) error {
-	log := s.logger.With().
+	if refund == nil {
+		return fmt.Errorf("refund recovery received nil refund")
+	}
+	if refund.Status != entity.PaymentRefundPending {
+		return fmt.Errorf("refund recovery expected pending refund, got %s", refund.Status)
+	}
+
+	// The provider reference belongs to the original pay-in, not to a unique
+	// refund/cash-out operation. CheckStatus on that reference cannot establish
+	// whether this particular refund succeeded, failed, or was never submitted.
+	// The Provider contract currently exposes no refund-specific status lookup.
+	// Never resend the refund, reverse its reservation, or infer terminal status.
+	reason := "refund-specific provider outcome unavailable; reconcile refund/cash-out reference and amount manually"
+	s.logger.Warn().
 		Str("refund_id", refund.ID.String()).
 		Str("payment_id", refund.PaymentID.String()).
-		Logger()
-
-	// 1. Charger le paiement pour obtenir le provider et le provider_ref
-	payment, err := s.paymentRepo.FindByID(ctx, refund.PaymentID)
-	if err != nil {
-		return s.markReconciliation(ctx, refund, fmt.Sprintf("load payment failed: %v", err))
-	}
-
-	if payment.ProviderRef == nil || *payment.ProviderRef == "" {
-		return s.markReconciliation(ctx, refund, "missing provider_ref — manual check required")
-	}
-
-	// 2. Obtenir le provider
-	provider, err := s.registry.Get(payment.Provider)
-	if err != nil {
-		return s.markReconciliation(ctx, refund, fmt.Sprintf("provider not found: %v", err))
-	}
-
-	// 3. Vérification du statut côté provider (Fail-closed en cas d'erreur)
-	status, err := provider.CheckStatus(ctx, *payment.ProviderRef)
-	if err != nil {
-		log.Warn().Err(err).Msg("Provider CheckStatus failed during refund recovery")
-		return s.markReconciliation(ctx, refund, fmt.Sprintf("provider check failed: %v", err))
-	}
-
-	// 4. Interprétation du statut retourné par le provider
-	switch status.Status {
-	case entity.PaymentStatusRefunded:
-		// Le provider confirme que le remboursement a réussi → finaliser localement
-		if err := s.paymentRepo.UpdatePaymentRefundStatus(ctx, refund.ID, entity.PaymentRefundCompleted, ""); err != nil {
-			return fmt.Errorf("mark refund completed after provider confirm: %w", err)
-		}
-		log.Info().Msg("Refund confirmed by provider and marked completed")
-		return nil
-
-	case entity.PaymentStatusFailed, entity.PaymentStatusCancelled:
-		// Le provider indique que le remboursement a échoué ou a été annulé
-		reason := status.FailureReason
-		if reason == "" {
-			reason = "provider indicated refund failed or cancelled"
-		}
-		if err := s.paymentRepo.UpdatePaymentRefundStatus(ctx, refund.ID, entity.PaymentRefundFailed, reason); err != nil {
-			return fmt.Errorf("mark refund failed based on provider status: %w", err)
-		}
-		log.Info().Msg("Refund marked failed based on provider status")
-		return nil
-
-	default:
-		// Statut toujours en cours ou inconnu → on passe en réconciliation manuelle
-		return s.markReconciliation(ctx, refund, fmt.Sprintf("provider status still %s — manual check required", status.Status))
-	}
+		Str("shop_id", refund.ShopID.String()).
+		Msg("Refund outcome unknown; preserving reservation for reconciliation")
+	return s.markReconciliation(ctx, refund, reason)
 }
 
 func (s *RefundRecoveryScheduler) markReconciliation(ctx context.Context, refund *entity.PaymentRefund, reason string) error {
