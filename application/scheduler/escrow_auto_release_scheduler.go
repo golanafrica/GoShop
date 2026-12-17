@@ -500,12 +500,17 @@ func validateEscrowReleaseTxn(
 		return fmt.Errorf("shop_id mismatch (existing=%s, expected=%s)", txn.ShopID, expectedShopID)
 	}
 
-	actualAmount := txn.AmountCents
-	if txn.GrossAmountCents != nil {
-		actualAmount = *txn.GrossAmountCents
+	// Legacy net may equal expected gross purely because debt was swept from
+	// a larger historical credit. Only an explicit gross is financial evidence.
+	if txn.GrossAmountCents == nil {
+		return fmt.Errorf("missing gross amount on legacy transaction — manual reconciliation required")
 	}
+	actualAmount := *txn.GrossAmountCents
 	if actualAmount != expectedAmountCents {
 		return fmt.Errorf("amount mismatch (existing=%d, expected=%d)", actualAmount, expectedAmountCents)
+	}
+	if txn.AmountCents < 0 || txn.AmountCents > actualAmount {
+		return fmt.Errorf("invalid net amount (net=%d, gross=%d) — manual reconciliation required", txn.AmountCents, actualAmount)
 	}
 
 	if txn.ReferenceType == nil || *txn.ReferenceType != expectedRefType {

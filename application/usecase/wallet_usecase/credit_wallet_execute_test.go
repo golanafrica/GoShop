@@ -641,6 +641,62 @@ func TestCreditWalletUsecase_IdempotencyMismatch_Legacy_ReturnsError(t *testing.
 
 	assert.Error(t, err)
 	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "idempotency conflict: amount mismatch on legacy transaction")
+	assert.Contains(t, err.Error(), "idempotency conflict: missing gross amount on legacy transaction")
+	assert.Contains(t, err.Error(), "manual reconciliation required")
+}
+
+func TestCreditWalletUsecase_IdempotencyEqualNet_Legacy_ReturnsError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	uc, walletRepo, txnRepo, escrowRepo, txManager := newCreditWalletUsecase(ctrl)
+
+	ctx, shopID := walletTestContext()
+	refType := "order"
+	refID := "order-legacy-equal-net"
+
+	// Equal net does not prove gross: a larger historical credit may have swept debt.
+	req := &walletusecase.CreditWalletRequest{
+		ShopID:          shopID.String(),
+		AmountCents:     10000,
+		TransactionType: entity.WalletTxSaleCredit,
+		ReferenceType:   &refType,
+		ReferenceID:     &refID,
+	}
+
+	mockTx := mockrepo.NewMockTx(ctrl)
+	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet.BalanceCents = 25000
+
+	// Legacy transaction : GrossAmountCents est nil
+	existing := &entity.WalletTransaction{
+		ID:                "txn-legacy",
+		ShopID:            req.ShopID,
+		TransactionType:   entity.WalletTxSaleCredit,
+		AmountCents:       10000,
+		GrossAmountCents:  nil, // 🆕 PR-119 : Transaction legacy
+		BalanceAfterCents: 25000,
+		Status:            entity.WalletTxCompleted,
+	}
+
+	expectWalletRepoWithTXSelf(walletRepo, mockTx)
+	expectTxnRepoWithTXSelf(txnRepo, mockTx)
+
+	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+
+	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
+	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), refID).Return(nil, sql.ErrNoRows).AnyTimes()
+
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+
+	txnRepo.EXPECT().FindByReferenceID(gomock.Any(), refType, refID).Return(existing, nil)
+
+	mockTx.EXPECT().Rollback().Return(nil)
+
+	resp, err := uc.Execute(ctx, req)
+
+	assert.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Contains(t, err.Error(), "idempotency conflict: missing gross amount on legacy transaction")
 	assert.Contains(t, err.Error(), "manual reconciliation required")
 }

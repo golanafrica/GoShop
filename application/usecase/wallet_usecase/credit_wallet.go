@@ -499,21 +499,16 @@ func assertIdempotentCreditMatch(existing *entity.WalletTransaction, req *Credit
 		return fmt.Errorf("idempotency conflict: transaction_type mismatch (existing=%s, requested=%s)", existing.TransactionType, req.TransactionType)
 	}
 
-	// 1. Vérification du montant brut (GrossAmountCents)
-	if existing.GrossAmountCents != nil {
-		if *existing.GrossAmountCents != req.AmountCents {
-			return fmt.Errorf("idempotency conflict: gross amount mismatch (existing=%d, requested=%d)", *existing.GrossAmountCents, req.AmountCents)
-		}
-	} else {
-		// 🆕 PR-119 : Transaction legacy (avant gross_amount_cents)
-		// On compare AmountCents. Un mismatch peut être légitime (ancien debt sweep)
-		// mais on refuse par sécurité pour éviter un double crédit.
-		if existing.AmountCents != req.AmountCents {
-			return fmt.Errorf(
-				"idempotency conflict: amount mismatch on legacy transaction (existing=%d, requested=%d) — manual reconciliation required",
-				existing.AmountCents, req.AmountCents,
-			)
-		}
+	// A legacy net amount cannot prove the original requested gross amount:
+	// a larger credit may have swept debt down to exactly this requested net.
+	if existing.GrossAmountCents == nil {
+		return fmt.Errorf("idempotency conflict: missing gross amount on legacy transaction — manual reconciliation required")
+	}
+	if *existing.GrossAmountCents != req.AmountCents {
+		return fmt.Errorf("idempotency conflict: gross amount mismatch (existing=%d, requested=%d)", *existing.GrossAmountCents, req.AmountCents)
+	}
+	if existing.AmountCents < 0 || existing.AmountCents > *existing.GrossAmountCents {
+		return fmt.Errorf("idempotency conflict: invalid net amount (net=%d, gross=%d) — manual reconciliation required", existing.AmountCents, *existing.GrossAmountCents)
 	}
 
 	// 2. Vérification du flag HoldAfterCredit via le marqueur en description
