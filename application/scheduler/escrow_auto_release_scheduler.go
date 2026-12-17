@@ -20,19 +20,6 @@ import (
 // ============================================================
 // ESCROW AUTO-RELEASE SCHEDULER
 // ============================================================
-//
-// Anti race multi-instance & Atomicité (PR 2 Audit & PR-A & PR-5 & PR-6) :
-//  1. Pour les Tontines : ClaimRelease immédiat + mise à jour proof self-healing.
-//  2. Pour les Orders : ClaimRelease + Commission + Ledger + Wallet.Update dans UNE SEULE transaction SQL.
-//     → Plus de divergence comptable en cas de panne. Si le crédit échoue, le claim est rollbacké.
-//  3. FindByReferenceIDAdmin avant crédit pour l'idempotence (Fail-closed sur erreur SQL).
-//  4. Si claim déjà fait ailleurs mais ledger absent → reprise du crédit uniquement (orphan recovery).
-//  5. Échec de Update(delivery_proof) après claim/crédit → erreur visible (pas de faux succès).
-//  6. 🆕 PR-A : Validation stricte de toute transaction existante (statut, shop, montant brut, référence).
-//  7. 🆕 PR-5 : Verrouillage FOR UPDATE du wallet pour éviter les "lost updates" concurrents.
-//  8. 🆕 PR-6 : Échec explicite si platformRevenueRepo est nil alors qu'une commission est due.
-//  9. 🆕 PR-6 : Suppression de ReleaseFunds() et forçage explicite du statut EscrowReleased avant Update.
-// ============================================================
 
 type EscrowAutoReleaseScheduler struct {
 	deliveryProofRepo   repository.DeliveryProofRepository
@@ -224,7 +211,6 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 
 		itemLogger.Info().Msg("Tontine proof: escrow claimed (or already claimed), ensuring proof is updated")
 
-		// 🆕 PR-6 FIX : Forcer le statut avant Update pour garantir la cohérence
 		proof.EscrowStatus = entity.EscrowReleased
 		if err := s.deliveryProofRepo.Update(ctx, proof); err != nil {
 			itemLogger.Error().Err(err).
@@ -267,14 +253,12 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 		itemLogger.Info().Msg("Verifying winning transaction after unique constraint conflict")
 		winner, wErr := s.walletTxnRepo.FindByReferenceIDAdmin(ctx, "escrow_auto_release", proof.ID)
 		if wErr != nil {
-			// Fail-closed sur la relecture du gagnant
 			if !errors.Is(wErr, repository.ErrWalletTransactionNotFound) {
 				return 0, fmt.Errorf("failed to verify winning transaction after conflict (DB error): %w", wErr)
 			}
 			return 0, fmt.Errorf("unique conflict but winning transaction not found: %w", wErr)
 		}
 
-		// ✅ PR-A FIX : Validation stricte du gagnant (statut, shop, montant brut, référence)
 		if err := validateEscrowReleaseTxn(winner, shopID, merchantAmount, "escrow_auto_release", proof.ID); err != nil {
 			return 0, fmt.Errorf("unique conflict but winning transaction validation failed: %w", err)
 		}
@@ -287,7 +271,6 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 		return 0, fmt.Errorf("failed to credit merchant wallet after %d attempts: %w", s.maxRetries, lastErr)
 	}
 
-	// 🆕 PR-6 FIX : Forcer le statut avant Update pour garantir la cohérence
 	proof.EscrowStatus = entity.EscrowReleased
 	if err := s.deliveryProofRepo.Update(ctx, proof); err != nil {
 		itemLogger.Error().Err(err).
@@ -320,14 +303,12 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 		return fmt.Errorf("txManager is required for atomic escrow wallet credit (proof=%s)", proofID)
 	}
 
-	// ✅ A1 FIX : Fail-closed sur la relecture initiale.
 	existing, err := s.walletTxnRepo.FindByReferenceIDAdmin(ctx, refType, proofID)
 	if err != nil {
 		if !errors.Is(err, repository.ErrWalletTransactionNotFound) {
 			return fmt.Errorf("failed to check existing wallet transaction (DB error): %w", err)
 		}
 	} else if existing != nil {
-		// ✅ PR-A FIX : Validation stricte avant skip idempotent
 		if err := validateEscrowReleaseTxn(existing, shopID, merchantAmountCents, refType, proofID); err != nil {
 			return fmt.Errorf("existing wallet transaction validation failed: %w", err)
 		}
@@ -364,32 +345,34 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 		return fmt.Errorf("claim release failed in tx: %w", err)
 	}
 
+	// 🆕 P0-04 FIX : Le claim a échoué. NE PAS FORCER LE CRÉDIT.
+	// Relire l'escrow avec un verrou exclusif pour comprendre pourquoi le claim a échoué.
 	if !claimed {
-		// ✅ A2 FIX : Fail-closed sur la relecture après échec de claim.
-		existingRetry, errRetry := s.walletTxnRepo.FindByReferenceIDAdmin(ctx, refType, proofID)
-		if errRetry != nil {
-			if !errors.Is(errRetry, repository.ErrWalletTransactionNotFound) {
-				return fmt.Errorf("failed to re-check wallet transaction after claim failure (DB error): %w", errRetry)
-			}
-		} else if existingRetry != nil {
-			// ✅ PR-A FIX : Validation stricte avant skip idempotent
-			if err := validateEscrowReleaseTxn(existingRetry, shopID, merchantAmountCents, refType, proofID); err != nil {
-				return fmt.Errorf("existing wallet transaction validation failed after claim failure: %w", err)
-			}
+		lockedEscrow, err := escrowRepoTx.FindByIDForUpdate(ctx, escrowID)
+		if err != nil {
+			return fmt.Errorf("failed to re-read escrow with lock after failed claim: %w", err)
+		}
+
+		// Cas 1 : L'escrow a déjà été libéré par un autre processus (idempotence)
+		if lockedEscrow.Status == entity.EscrowAccountFullyReleased {
 			s.logger.Info().
 				Str("proof_id", proofID).
-				Msg("Escrow already claimed and wallet already credited — verified idempotent skip")
+				Str("escrow_id", escrowID).
+				Msg("Escrow already released by another process, skipping safely (idempotent)")
 			return nil
 		}
-		s.logger.Warn().
+
+		// Cas 2 : L'escrow est dans un état incompatible (disputed, refunded, etc.)
+		s.logger.Error().
 			Str("proof_id", proofID).
 			Str("escrow_id", escrowID).
-			Msg("Escrow already claimed but wallet NOT credited — recovering credit only (orphan recovery)")
+			Str("current_status", string(lockedEscrow.Status)).
+			Str("expected_status", string(currentEscrowStatus)).
+			Msg("SECURITY BLOCK: Escrow release claim failed and state is not 'released'. Aborting to prevent double/unauthorized credit.")
+
+		return fmt.Errorf("escrow release aborted: invalid state for release (current status: %s)", lockedEscrow.Status)
 	}
 
-	// 🆕 PR-6 FIX : Atomicité stricte de la commission.
-	// Si une commission est due, le dépôt de revenus DOIT être configuré.
-	// Sinon, on aborte pour éviter une divergence comptable (libération sans prise de commission).
 	if commissionCents > 0 {
 		if s.platformRevenueRepo == nil {
 			return fmt.Errorf("platform revenue repository is not configured, aborting escrow release to prevent commission loss (proof=%s)", proofID)
@@ -414,7 +397,6 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 			Msg("Platform revenue credited atomically")
 	}
 
-	// 🛡️ PR-5 FIX : Utilisation de FindByShopIDForUpdate pour verrouiller la ligne du wallet
 	wallet, err := s.walletRepo.WithTX(tx).FindByShopIDForUpdate(shopCtx, shopID)
 	if err != nil {
 		if errors.Is(err, repository.ErrWalletNotFound) {
@@ -441,7 +423,7 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 		ShopID:            shopID,
 		TransactionType:   entity.WalletTxSaleCredit,
 		AmountCents:       netToBalance,
-		GrossAmountCents:  &merchantAmountCents, // 🆕 PR-A FIX : Tracer le montant brut
+		GrossAmountCents:  &merchantAmountCents,
 		BalanceAfterCents: wallet.BalanceCents,
 		ReferenceType:     &refTypeCopy,
 		ReferenceID:       &proofID,
@@ -500,10 +482,6 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 
 	return nil
 }
-
-// ============================================================
-// 🆕 PR-A FIX : VALIDATION STRICTE DE L'IDEMPOTENCE
-// ============================================================
 
 func validateEscrowReleaseTxn(
 	txn *entity.WalletTransaction,

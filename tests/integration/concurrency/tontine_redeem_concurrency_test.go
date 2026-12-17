@@ -4,9 +4,12 @@ package concurrency
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	tontineusecase "Goshop/application/usecase/tontine_usecase"
 	walletusecase "Goshop/application/usecase/wallet_usecase"
@@ -20,6 +23,23 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+// execWithDeadlockRetry exécute une requête SQL et réessaie en cas de deadlock détecté par PostgreSQL.
+func execWithDeadlockRetry(t *testing.T, ctx context.Context, db *sql.DB, query string, args ...interface{}) {
+	t.Helper()
+	for attempt := 1; attempt <= 3; attempt++ {
+		_, err := db.ExecContext(ctx, query, args...)
+		if err == nil {
+			return
+		}
+		if strings.Contains(err.Error(), "deadlock detected") {
+			t.Logf("Deadlock detected during setup, retrying (attempt %d/3)...", attempt)
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		require.NoError(t, err, "DB execution failed")
+	}
+}
 
 func TestTontineRedeem_ConcurrentRedemption_OnlyOneSucceeds(t *testing.T) {
 	if testing.Short() {
@@ -57,61 +77,72 @@ func TestTontineRedeem_ConcurrentRedemption_OnlyOneSucceeds(t *testing.T) {
 	})
 
 	// A. Créer l'utilisateur
-	_, err := testDB.ExecContext(ctx, `
+	execWithDeadlockRetry(t, ctx, testDB, `
 		INSERT INTO users (id, email, password, created_at, updated_at) 
 		VALUES ($1, $2, 'hashed_password', NOW(), NOW())
 		ON CONFLICT (id) DO NOTHING`, userID, fmt.Sprintf("user-%s@test.com", userID[:8]))
-	require.NoError(t, err, "Failed to create test user")
 
-	// B. Créer le shop
-	_, err = testDB.ExecContext(ctx, `
+	// B. Créer le shop (avec vérification explicite pour éviter les erreurs de FK silencieuses)
+	_, err := testDB.ExecContext(ctx, `
 		INSERT INTO shops (id, name, slug, owner_id, is_active, created_at, updated_at) 
 		VALUES ($1, 'Test Shop', $2, $3, true, NOW(), NOW())
-		ON CONFLICT (id) DO NOTHING`, shopID, fmt.Sprintf("shop-%s", shopID.String()[:8]), userID)
+	`, shopID, fmt.Sprintf("shop-%s", shopID.String()[:8]), userID)
 	require.NoError(t, err, "Failed to create test shop")
 
+	// Vérifie que le shop existe bien
+	var shopExists bool
+	err = testDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM shops WHERE id = $1)`, shopID).Scan(&shopExists)
+	require.NoError(t, err)
+	require.True(t, shopExists, "Shop must exist before creating customer")
+
 	// C. Créer le wallet avec des fonds held
-	_, err = testDB.ExecContext(ctx, `
+	execWithDeadlockRetry(t, ctx, testDB, `
 		INSERT INTO merchant_wallets (shop_id, balance_cents, held_cents, debt_cents) 
 		VALUES ($1, 10000, 5000, 0) 
 		ON CONFLICT (shop_id) DO UPDATE SET held_cents = 5000, balance_cents = 10000`, shopID.String())
-	require.NoError(t, err, "Failed to create test wallet")
 
 	// D. Créer le customer
 	_, err = testDB.ExecContext(ctx, `
 		INSERT INTO customers (id, first_name, last_name, email, shop_id, created_at, updated_at) 
 		VALUES ($1, 'Test', 'Customer', $2, $3, NOW(), NOW())
-		ON CONFLICT (id) DO NOTHING`, customerID, fmt.Sprintf("cust-%s@test.com", customerID.String()[:8]), shopID.String())
+	`, customerID, fmt.Sprintf("cust-%s@test.com", customerID.String()[:8]), shopID)
 	require.NoError(t, err, "Failed to create test customer")
 
 	// E. Créer le product
-	_, err = testDB.ExecContext(ctx, `
+	execWithDeadlockRetry(t, ctx, testDB, `
 		INSERT INTO products (id, name, price_cents, stock, shop_id, created_at, updated_at) 
 		VALUES ($1, 'Test Product', 10000, 10, $2, NOW(), NOW())
 		ON CONFLICT (id) DO NOTHING`, productID, shopID.String())
-	require.NoError(t, err, "Failed to create test product")
 
 	// F. Créer le tontine_group
-	_, err = testDB.ExecContext(ctx, `
+	execWithDeadlockRetry(t, ctx, testDB, `
 		INSERT INTO tontine_groups (id, product_id, shop_id, creator_type, circle_type, amount_per_cycle_cents, total_cycles, invite_code, status, created_at, updated_at) 
 		VALUES ($1, $2, $3, 'merchant', 'COMMERCIAL', 5000, 2, $4, 'PENDING_MEMBERS', NOW(), NOW())
 		ON CONFLICT (id) DO NOTHING`, groupID, productID, shopID.String(), fmt.Sprintf("INV%s", uuid.New().String()[:6]))
-	require.NoError(t, err, "Failed to create test tontine group")
 
 	// G. Créer le tontine_participant
-	_, err = testDB.ExecContext(ctx, `
+	execWithDeadlockRetry(t, ctx, testDB, `
 		INSERT INTO tontine_participants (id, group_id, customer_id, payout_position, status, joined_at) 
 		VALUES ($1, $2, $3, 1, 'active', NOW())
 		ON CONFLICT (id) DO NOTHING`, participantID, groupID, customerID)
-	require.NoError(t, err, "Failed to create test participant")
 
 	// H. Créer le tontine_voucher avec held_amount_cents > 0
-	_, err = testDB.ExecContext(ctx, `
+	execWithDeadlockRetry(t, ctx, testDB, `
 		INSERT INTO tontine_vouchers (id, group_id, participant_id, customer_id, product_id, shop_id, voucher_code, cycle_number, status, held_amount_cents, expires_at, created_at) 
 		VALUES ($1, $2, $3, $4, $5, $6, $7, 1, 'generated', 5000, NOW() + INTERVAL '1 day', NOW())
 		ON CONFLICT (id) DO NOTHING`,
 		voucherID, groupID, participantID, customerID, productID, shopID.String(), voucherCode)
-	require.NoError(t, err, "Failed to create test voucher")
+
+	// 🔍 DEBUG CRITIQUE : Vérifier que les données sont bien cohérentes en base AVANT d'appeler le usecase
+	var voucherShopID, walletShopID string
+
+	err = testDB.QueryRowContext(ctx, `SELECT shop_id FROM tontine_vouchers WHERE id = $1`, voucherID).Scan(&voucherShopID)
+	require.NoError(t, err, "🔍 DEBUG: Voucher must exist in DB")
+	require.Equal(t, shopID.String(), voucherShopID, "🔍 DEBUG: Voucher shop_id MUST match test shopID")
+
+	err = testDB.QueryRowContext(ctx, `SELECT shop_id FROM merchant_wallets WHERE shop_id = $1`, shopID.String()).Scan(&walletShopID)
+	require.NoError(t, err, "🔍 DEBUG: Wallet MUST exist in DB before usecase call. Expected shopID: %s", shopID.String())
+	require.Equal(t, shopID.String(), walletShopID, "🔍 DEBUG: Wallet shop_id MUST match test shopID")
 
 	// 2. Initialisation des vrais composants
 	txMgr := txmanager.NewTxManagerPostgresInfra(testDB)
@@ -192,14 +223,14 @@ func TestTontineRedeem_ConcurrentRedemption_OnlyOneSucceeds(t *testing.T) {
 	require.Equal(t, "redeemed", status, "voucher must be marked as redeemed in DB")
 	require.Equal(t, int64(0), heldAmount, "held amount must be 0 after successful redeem")
 
-	var walletBalance, walletHeld int64
+	var finalWalletBalance, finalWalletHeld int64
 	err = testDB.QueryRowContext(ctx, `
 		SELECT balance_cents, held_cents FROM merchant_wallets WHERE shop_id = $1`, shopID.String()).
-		Scan(&walletBalance, &walletHeld)
+		Scan(&finalWalletBalance, &finalWalletHeld)
 
 	require.NoError(t, err)
-	require.Equal(t, int64(0), walletHeld, "wallet held_cents must be 0")
-	require.Equal(t, int64(10000), walletBalance, "wallet balance must remain 10000 (held funds were already part of balance)")
+	require.Equal(t, int64(0), finalWalletHeld, "wallet held_cents must be 0")
+	require.Equal(t, int64(10000), finalWalletBalance, "wallet balance must remain 10000 (held funds were already part of balance)")
 }
 
 func containsAny(s string, substrs ...string) bool {
