@@ -1248,17 +1248,17 @@ func isUniqueViolation(err error) bool {
 		strings.Contains(msg, "23505")
 }
 
-// ✅ PR-4 FIX : GetReconciliationSnapshot récupère le wallet et le ledger en une seule opération cohérente
-// et gère proprement le cas où le wallet n'existe pas encore.
+// ✅ P0-03 FIX : GetReconciliationSnapshot récupère le wallet et le ledger en une seule opération cohérente.
+// On utilise UNIQUEMENT t.amount_cents pour les crédits, car c'est la variation réelle appliquée au solde.
+// L'ancien usage de gross_amount_cents créait un écart artificiel lors des debt_sweeps.
 func (r *MerchantWalletRepositoryInfrastructure) GetReconciliationSnapshot(ctx context.Context, shopID string) (*repository.ReconciliationSnapshot, error) {
-	// On utilise COALESCE(gross_amount_cents, amount_cents) pour les crédits afin d'éviter
-	// que le debt_sweep ne soit compté deux fois (une fois dans le net, une fois en débit).
 	query := `
 		SELECT
 			COALESCE(w.balance_cents, 0) as wallet_balance,
 			COALESCE(w.held_cents, 0) as wallet_held,
 			COALESCE(w.debt_cents, 0) as wallet_debt,
-			COALESCE(SUM(CASE WHEN t.amount_cents > 0 THEN COALESCE(t.gross_amount_cents, t.amount_cents) ELSE 0 END), 0) as ledger_credits,
+			-- ✅ FIX : Utiliser t.amount_cents (variation réelle du solde) au lieu de gross_amount_cents
+			COALESCE(SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents ELSE 0 END), 0) as ledger_credits,
 			COALESCE(SUM(CASE WHEN t.amount_cents < 0 THEN t.amount_cents ELSE 0 END), 0) as ledger_debits,
 			CASE WHEN w.shop_id IS NOT NULL THEN true ELSE false END as wallet_exists
 		FROM merchant_wallets w
@@ -1280,7 +1280,7 @@ func (r *MerchantWalletRepositoryInfrastructure) GetReconciliationSnapshot(ctx c
 	)
 
 	if err != nil {
-		// ✅ PR-4 FIX : Si le wallet n'existe pas, on retourne un snapshot à zéro au lieu d'une erreur.
+		// ✅ Si le wallet n'existe pas, on retourne un snapshot à zéro au lieu d'une erreur.
 		if errors.Is(err, sql.ErrNoRows) {
 			return &repository.ReconciliationSnapshot{
 				WalletExists:  false,
