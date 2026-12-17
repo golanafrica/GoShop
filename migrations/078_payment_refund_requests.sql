@@ -2,14 +2,14 @@
 BEGIN;
 
 ALTER TABLE payment_refunds
-  DROP CONSTRAINT payment_refunds_status_check,
+  DROP CONSTRAINT IF EXISTS payment_refunds_status_check,
   ADD CONSTRAINT payment_refunds_status_check CHECK (
     status IN ('requested', 'pending', 'completed', 'failed', 'reconciliation_required')
   ),
-  ADD COLUMN requested_full BOOLEAN NOT NULL DEFAULT FALSE;
+  ADD COLUMN IF NOT EXISTS requested_full BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- Only new intent rows are constrained; historical ambiguous rows remain untouched.
-CREATE UNIQUE INDEX uq_payment_refunds_open_request
+CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_refunds_open_request
   ON payment_refunds (payment_id)
   WHERE status = 'requested';
 
