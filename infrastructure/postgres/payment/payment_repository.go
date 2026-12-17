@@ -300,6 +300,11 @@ func (r *PaymentRepositoryPostgres) Update(ctx context.Context, payment *entity.
 // Cela évite d'écraser refunded_amount_cents ou status avec des valeurs obsolètes
 // lues lors d'un FindByID précédent en cas de concurrence.
 func (r *PaymentRepositoryPostgres) UpdatePaymentMetadata(ctx context.Context, paymentID uuid.UUID, metadata map[string]interface{}) error {
+	shopID, err := r.getShopID(ctx)
+	if err != nil {
+		return err
+	}
+
 	metadataJSON, err := json.Marshal(metadata)
 	if err != nil {
 		return fmt.Errorf("marshal metadata: %w", err)
@@ -309,11 +314,21 @@ func (r *PaymentRepositoryPostgres) UpdatePaymentMetadata(ctx context.Context, p
 		UPDATE payments
 		SET metadata = $1,
 		    updated_at = NOW()
-		WHERE id = $2
+		WHERE id = $2 AND shop_id = $3
 	`
-	_, err = r.execContext(ctx, query, metadataJSON, paymentID)
+	result, err := r.execContext(ctx, query, metadataJSON, paymentID, shopID)
 	if err != nil {
 		return fmt.Errorf("update payment metadata: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update payment metadata rows affected: %w", err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("%w or access denied", repository.ErrPaymentNotFound)
+	}
+	if rows != 1 {
+		return fmt.Errorf("unexpected payment metadata rows affected: %d", rows)
 	}
 	return nil
 }
@@ -702,13 +717,14 @@ func (r *PaymentRepositoryPostgres) FindStuckNonTerminalPayments(
 	query := `
 		SELECT id, shop_id, order_id, provider, provider_ref, amount_cents, currency,
 		       customer_phone, customer_email, description, status, metadata,
-		       initiated_at, completed_at, expires_at, created_at, updated_at,
+		       initiated_at, completed_at, expires_at,
+		       reference_type, reference_id, webhook_external_id,
 		       COALESCE(provider_fees_cents, 0),
 		       COALESCE(refunded_amount_cents, 0),
 		       COALESCE(commission_cents, 0),
 		       COALESCE(commission_rate_bps, 0),
 		       COALESCE(commission_status, 'pending'),
-		       commission_collected_at
+		       commission_collected_at, created_at, updated_at
 		FROM payments
 		WHERE status IN ('pending', 'processing')
 		  AND provider_ref IS NOT NULL
@@ -865,13 +881,14 @@ func (r *PaymentRepositoryPostgres) FindStuckPaymentsMissingProviderRef(
 	query := `
 		SELECT id, shop_id, order_id, provider, provider_ref, amount_cents, currency,
 		       customer_phone, customer_email, description, status, metadata,
-		       initiated_at, completed_at, expires_at, created_at, updated_at,
+		       initiated_at, completed_at, expires_at,
+		       reference_type, reference_id, webhook_external_id,
 		       COALESCE(provider_fees_cents, 0),
 		       COALESCE(refunded_amount_cents, 0),
 		       COALESCE(commission_cents, 0),
 		       COALESCE(commission_rate_bps, 0),
 		       COALESCE(commission_status, 'pending'),
-		       commission_collected_at
+		       commission_collected_at, created_at, updated_at
 		FROM payments
 		WHERE status IN ('pending', 'processing')
 		  AND (provider_ref IS NULL OR provider_ref = '')
