@@ -88,3 +88,29 @@ func TestIdempotencySkipsReadsAndRejectsInvalidKey(t *testing.T) {
 		}
 	}
 }
+
+func TestIdempotencyRequiresResolvedTenant(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/withdrawals", nil)
+	req.Header.Set(IdempotencyKeyHeader, "tenant-required")
+	req = req.WithContext(utils.WithUserID(req.Context(), uuid.NewString()))
+	handler := IdempotencyMiddleware(IdempotencyConfig{})(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		t.Fatal("request without tenant reached handler")
+	}))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestIdempotencyOptionalHeaderCompatibility(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/withdrawals", nil)
+	handler := IdempotencyMiddleware(IdempotencyConfig{})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("got %d: %s", rec.Code, rec.Body.String())
+	}
+}
