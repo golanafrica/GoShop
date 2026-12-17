@@ -217,13 +217,13 @@ func TestValidateEscrowReleaseTxn_NilReferenceID_Rejected(t *testing.T) {
 // TRANSACTIONS LEGACY (GrossAmountCents NULL, avant PR-C)
 // ------------------------------------------------------------
 
-func TestValidateEscrowReleaseTxn_LegacyWithoutSweep_Accepted(t *testing.T) {
-	// Écriture legacy sans dette : amount_cents correspond au brut réel.
+func TestValidateEscrowReleaseTxn_LegacyEqualNet_FailsClosed(t *testing.T) {
+	// Equal net alone cannot establish the historical gross.
 	txn := newIdemTestTxn(10000, nil)
 
 	err := validateEscrowReleaseTxn(txn, idemTestShopID, 10000, idemTestRefType, idemTestProofID)
 
-	assert.NoError(t, err, "une legacy sans debt sweep reste vérifiable via amount_cents")
+	assert.ErrorContains(t, err, "missing gross amount")
 }
 
 func TestValidateEscrowReleaseTxn_LegacyWithSweep_FailsClosed(t *testing.T) {
@@ -234,7 +234,7 @@ func TestValidateEscrowReleaseTxn_LegacyWithSweep_FailsClosed(t *testing.T) {
 	err := validateEscrowReleaseTxn(txn, idemTestShopID, 10000, idemTestRefType, idemTestProofID)
 
 	assert.Error(t, err, "une legacy ambiguë doit être bloquée, pas devinée")
-	assert.Contains(t, err.Error(), "amount mismatch")
+	assert.Contains(t, err.Error(), "missing gross amount")
 }
 
 func TestValidateEscrowReleaseTxn_LegacyFullSweep_FailsClosed(t *testing.T) {
@@ -244,7 +244,7 @@ func TestValidateEscrowReleaseTxn_LegacyFullSweep_FailsClosed(t *testing.T) {
 	err := validateEscrowReleaseTxn(txn, idemTestShopID, 10000, idemTestRefType, idemTestProofID)
 
 	assert.Error(t, err, "une legacy à net nul doit être bloquée pour réconciliation manuelle")
-	assert.Contains(t, err.Error(), "amount mismatch")
+	assert.Contains(t, err.Error(), "missing gross amount")
 }
 
 // ------------------------------------------------------------
@@ -301,12 +301,28 @@ func TestValidateEscrowReleaseTxn_AmountSemanticsMatrix(t *testing.T) {
 			description: "brut inférieur → rejet (régression PR-C)",
 		},
 		{
-			name:        "legacy_no_sweep",
+			name:        "net_exceeds_gross",
+			net:         10001,
+			gross:       int64Ptr(10000),
+			expected:    10000,
+			wantErr:     true,
+			description: "net cannot exceed gross",
+		},
+		{
+			name:        "negative_net",
+			net:         -1,
+			gross:       int64Ptr(10000),
+			expected:    10000,
+			wantErr:     true,
+			description: "a credit cannot have a negative net",
+		},
+		{
+			name:        "legacy_equal_net",
 			net:         10000,
 			gross:       nil,
 			expected:    10000,
-			wantErr:     false,
-			description: "legacy sans dette → OK",
+			wantErr:     true,
+			description: "legacy gross unknown even when net equals request",
 		},
 		{
 			name:        "legacy_partial_sweep",
