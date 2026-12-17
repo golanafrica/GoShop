@@ -150,10 +150,10 @@ func TestEscrowAutoReleaseScheduler_AtomicCreditAndIdempotentRetry(t *testing.T)
 	t.Log("✅ Crédit atomique + retry idempotent (pas de double ledger/solde)")
 }
 
-// TestEscrowAutoReleaseScheduler_RecoverOrphanClaim :
-// Escrow déjà "released" (claim fait) mais aucune wallet_transaction →
-// le scheduler doit compléter le crédit sans double claim / double crédit.
-func TestEscrowAutoReleaseScheduler_RecoverOrphanClaim(t *testing.T) {
+// TestEscrowAutoReleaseScheduler_BlocksOrphanClaim :
+// Un statut released sans écriture wallet vérifiable est une anomalie comptable.
+// Le scheduler doit refuser tout crédit automatique et préserver la preuve pour réconciliation.
+func TestEscrowAutoReleaseScheduler_BlocksOrphanClaim(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
 	}
@@ -259,36 +259,32 @@ func TestEscrowAutoReleaseScheduler_RecoverOrphanClaim(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, txnCount)
 
-	// Run 1 — doit récupérer le crédit
-	err = sched.RunAutoRelease(ctx)
-	require.NoError(t, err)
+	// A released escrow without evidence cannot safely be credited. Repeat the
+	// scheduler run to prove that retries do not mutate the wallet or proof.
+	for run := 1; run <= 2; run++ {
+		err = sched.RunAutoRelease(ctx)
+		require.Error(t, err, "orphan claim must be reported for reconciliation")
 
-	var bal int64
-	err = server.DB.QueryRow(`SELECT balance_cents FROM merchant_wallets WHERE shop_id = $1`, shopID).Scan(&bal)
-	require.NoError(t, err)
-	assert.Equal(t, initialBalance+releaseAmount, bal, "orphan claim must complete wallet credit")
+		var bal int64
+		err = server.DB.QueryRow(`SELECT balance_cents FROM merchant_wallets WHERE shop_id = $1`, shopID).Scan(&bal)
+		require.NoError(t, err)
+		assert.Equal(t, initialBalance, bal, "ambiguous release must not credit the wallet")
 
-	err = server.DB.QueryRow(`
-		SELECT COUNT(*) FROM wallet_transactions
-		WHERE reference_type = 'escrow_auto_release' AND reference_id = $1
-	`, proofID).Scan(&txnCount)
-	require.NoError(t, err)
-	assert.Equal(t, 1, txnCount)
+		err = server.DB.QueryRow(`
+			SELECT COUNT(*) FROM wallet_transactions
+			WHERE reference_type = 'escrow_auto_release' AND reference_id = $1
+		`, proofID).Scan(&txnCount)
+		require.NoError(t, err)
+		assert.Equal(t, 0, txnCount, "no ledger marker may be fabricated")
 
-	// Run 2 — idempotent
-	err = sched.RunAutoRelease(ctx)
-	require.NoError(t, err)
+		var escrowStatus, proofStatus string
+		err = server.DB.QueryRow(`SELECT status FROM escrow_accounts WHERE id = $1`, escrowID).Scan(&escrowStatus)
+		require.NoError(t, err)
+		assert.Equal(t, "released", escrowStatus, "historical escrow must not be rewritten")
+		err = server.DB.QueryRow(`SELECT escrow_status FROM delivery_proofs WHERE id = $1`, proofID).Scan(&proofStatus)
+		require.NoError(t, err)
+		assert.Equal(t, "delivered", proofStatus, "proof must remain unresolved for reconciliation")
+	}
 
-	err = server.DB.QueryRow(`SELECT balance_cents FROM merchant_wallets WHERE shop_id = $1`, shopID).Scan(&bal)
-	require.NoError(t, err)
-	assert.Equal(t, initialBalance+releaseAmount, bal)
-
-	err = server.DB.QueryRow(`
-		SELECT COUNT(*) FROM wallet_transactions
-		WHERE reference_type = 'escrow_auto_release' AND reference_id = $1
-	`, proofID).Scan(&txnCount)
-	require.NoError(t, err)
-	assert.Equal(t, 1, txnCount)
-
-	t.Log("✅ Orphan claim recovered: credit completed once, no double ledger")
+	t.Log("✅ Orphan claim blocked: no wallet credit, no fake ledger marker, proof remains unresolved")
 }

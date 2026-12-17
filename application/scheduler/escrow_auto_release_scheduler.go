@@ -263,6 +263,13 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 			return 0, fmt.Errorf("unique conflict but winning transaction validation failed: %w", err)
 		}
 
+		winnerEscrow, err := s.escrowRepo.FindByID(ctx, escrow.ID)
+		if err != nil {
+			return 0, fmt.Errorf("failed to verify escrow after unique conflict: %w", err)
+		}
+		if err := validateReleasedEscrow(winnerEscrow, merchantAmount); err != nil {
+			return 0, fmt.Errorf("unique conflict but escrow validation failed: %w", err)
+		}
 		itemLogger.Info().Str("winner_txn_id", winner.ID).Msg("Idempotent success verified")
 		lastErr = nil
 	}
@@ -312,6 +319,13 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 		if err := validateEscrowReleaseTxn(existing, shopID, merchantAmountCents, refType, proofID); err != nil {
 			return fmt.Errorf("existing wallet transaction validation failed: %w", err)
 		}
+		releasedEscrow, err := s.escrowRepo.FindByID(ctx, escrowID)
+		if err != nil {
+			return fmt.Errorf("failed to verify escrow for existing wallet marker: %w", err)
+		}
+		if err := validateReleasedEscrow(releasedEscrow, merchantAmountCents); err != nil {
+			return fmt.Errorf("existing wallet marker but escrow validation failed: %w", err)
+		}
 		s.logger.Info().
 			Str("proof_id", proofID).
 			Str("existing_txn_id", existing.ID).
@@ -340,7 +354,8 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 	}()
 
 	escrowRepoTx := s.escrowRepo.WithTX(tx)
-	claimed, err := escrowRepoTx.ClaimRelease(ctx, escrowID, currentEscrowStatus, merchantAmountCents)
+	// Only a held escrow may be auto-released. The observed status is not authorization.
+	claimed, err := escrowRepoTx.ClaimRelease(ctx, escrowID, entity.EscrowAccountFundsHeld, merchantAmountCents)
 	if err != nil {
 		return fmt.Errorf("claim release failed in tx: %w", err)
 	}
@@ -353,21 +368,37 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 			return fmt.Errorf("failed to re-read escrow with lock after failed claim: %w", err)
 		}
 
-		// Cas 1 : L'escrow a déjà été libéré par un autre processus (idempotence)
+		if lockedEscrow == nil {
+			return fmt.Errorf("escrow release aborted: escrow not found after failed claim")
+		}
+
+		// A released status alone proves neither wallet credit nor idempotency.
+		// The claim and the winning marker must agree, while holding the escrow lock.
 		if lockedEscrow.Status == entity.EscrowAccountFullyReleased {
+			if err := validateReleasedEscrow(lockedEscrow, merchantAmountCents); err != nil {
+				return fmt.Errorf("released escrow validation failed: %w", err)
+			}
+			winner, err := s.walletTxnRepo.WithTX(tx).FindByReferenceIDAdmin(ctx, refType, proofID)
+			if err != nil {
+				return fmt.Errorf("released escrow without verified wallet marker: %w", err)
+			}
+			if err := validateEscrowReleaseTxn(winner, shopID, merchantAmountCents, refType, proofID); err != nil {
+				return fmt.Errorf("released escrow marker validation failed: %w", err)
+			}
 			s.logger.Info().
 				Str("proof_id", proofID).
 				Str("escrow_id", escrowID).
-				Msg("Escrow already released by another process, skipping safely (idempotent)")
+				Str("winner_txn_id", winner.ID).
+				Msg("Escrow already released with verified wallet marker")
 			return nil
 		}
 
-		// Cas 2 : L'escrow est dans un état incompatible (disputed, refunded, etc.)
 		s.logger.Error().
 			Str("proof_id", proofID).
 			Str("escrow_id", escrowID).
 			Str("current_status", string(lockedEscrow.Status)).
-			Str("expected_status", string(currentEscrowStatus)).
+			Str("observed_status", string(currentEscrowStatus)).
+			Str("expected_status", string(entity.EscrowAccountFundsHeld)).
 			Msg("SECURITY BLOCK: Escrow release claim failed and state is not 'released'. Aborting to prevent double/unauthorized credit.")
 
 		return fmt.Errorf("escrow release aborted: invalid state for release (current status: %s)", lockedEscrow.Status)
@@ -465,6 +496,20 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 	return nil
 }
 
+// validateReleasedEscrow checks the release status and recorded merchant amount.
+func validateReleasedEscrow(escrow *entity.EscrowAccount, expectedAmountCents int64) error {
+	if escrow == nil {
+		return fmt.Errorf("escrow is nil")
+	}
+	if escrow.Status != entity.EscrowAccountFullyReleased {
+		return fmt.Errorf("escrow status is not released (status=%s)", escrow.Status)
+	}
+	if escrow.ReleasedAmountCents != expectedAmountCents {
+		return fmt.Errorf("released amount mismatch (existing=%d, expected=%d)", escrow.ReleasedAmountCents, expectedAmountCents)
+	}
+	return nil
+}
+
 func validateEscrowReleaseTxn(
 	txn *entity.WalletTransaction,
 	expectedShopID string,
@@ -477,6 +522,9 @@ func validateEscrowReleaseTxn(
 	}
 	if txn.Status != entity.WalletTxCompleted {
 		return fmt.Errorf("transaction status is not completed (status=%s)", txn.Status)
+	}
+	if txn.TransactionType != entity.WalletTxSaleCredit {
+		return fmt.Errorf("transaction type is not sale credit (type=%s)", txn.TransactionType)
 	}
 	if txn.ShopID != expectedShopID {
 		return fmt.Errorf("shop_id mismatch (existing=%s, expected=%s)", txn.ShopID, expectedShopID)
