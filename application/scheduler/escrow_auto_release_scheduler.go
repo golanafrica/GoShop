@@ -439,28 +439,10 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 		return fmt.Errorf("failed to create wallet transaction marker: %w", err)
 	}
 
-	if swept > 0 {
-		sweepRefType := "debt_sweep"
-		sweepDesc := fmt.Sprintf("Debt sweep on auto-release proof=%s escrow=%s", proofID, escrowID)
-		sweepAmt := -swept
-		sweepTxn := &entity.WalletTransaction{
-			ID:                uuid.New().String(),
-			ShopID:            shopID,
-			TransactionType:   entity.WalletTxDebtSweep,
-			AmountCents:       sweepAmt,
-			BalanceAfterCents: wallet.BalanceCents,
-			ReferenceType:     &sweepRefType,
-			ReferenceID:       &proofID,
-			Description:       &sweepDesc,
-			Status:            entity.WalletTxCompleted,
-			CreatedAt:         time.Now().UTC(),
-		}
-		if err := s.walletTxnRepo.WithTX(tx).Create(shopCtx, sweepTxn); err != nil {
-			if !isUniqueViolation(err) {
-				return fmt.Errorf("failed to create debt_sweep transaction: %w", err)
-			}
-		}
-	}
+	// CreditWithDebtSweep a déjà soustrait swept du crédit brut.
+	// Le marqueur net ci-dessus est l'unique variation de balance_cents :
+	// une écriture debt_sweep négative supplémentaire compterait la dette deux fois.
+	// Le sweep reste traçable via gross_amount_cents - amount_cents.
 
 	if err := s.walletRepo.WithTX(tx).Update(shopCtx, wallet); err != nil {
 		return fmt.Errorf("failed to update wallet balance: %w", err)
