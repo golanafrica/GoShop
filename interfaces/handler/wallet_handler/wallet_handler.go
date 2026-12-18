@@ -2,11 +2,13 @@ package wallet_handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
 	walletusecase "Goshop/application/usecase/wallet_usecase"
 	"Goshop/domain/entity"
+	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
 	"Goshop/interfaces/utils"
 
@@ -48,13 +50,15 @@ func NewWalletHandler(
 
 // WalletResponse représente la réponse standard pour le wallet
 type WalletResponse struct {
-	ShopID             string `json:"shop_id"`
-	BalanceCents       int64  `json:"balance_cents"`
-	BalanceFormatted   string `json:"balance_formatted"`
-	HeldCents          int64  `json:"held_cents"`
-	HeldFormatted      string `json:"held_formatted"`
-	AvailableCents     int64  `json:"available_cents"`
-	AvailableFormatted string `json:"available_formatted"`
+	ShopID                  string `json:"shop_id"`
+	BalanceCents            int64  `json:"balance_cents"`
+	BalanceFormatted        string `json:"balance_formatted"`
+	HeldCents               int64  `json:"held_cents"`
+	HeldFormatted           string `json:"held_formatted"`
+	RefundReservedCents     int64 `json:"refund_reserved_cents"`
+	RefundReservedFormatted string `json:"refund_reserved_formatted"`
+	AvailableCents          int64  `json:"available_cents"`
+	AvailableFormatted      string `json:"available_formatted"`
 	// Dette résiduelle post-clawback (modèle debt_cents, pas solde négatif)
 	DebtCents        int64  `json:"debt_cents"`
 	DebtFormatted    string `json:"debt_formatted"`
@@ -126,23 +130,29 @@ func (h *WalletHandler) GetWallet(w http.ResponseWriter, r *http.Request) {
 
 	wallet, err := h.debitUC.GetWallet(r.Context(), shopID)
 	if err != nil {
+		if !errors.Is(err, repository.ErrWalletNotFound) {
+			logger.Error().Err(err).Msg("Failed to read wallet")
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to read wallet")
+			return
+		}
 		logger.Info().
 			Str("shop_id", shopID).
 			Msg("Wallet not found, returning empty wallet")
 
 		utils.WriteJSON(w, http.StatusOK, WalletResponse{
-			ShopID:             shopID,
-			BalanceCents:       0,
-			BalanceFormatted:   "0 FCFA",
-			HeldCents:          0,
-			HeldFormatted:      "0 FCFA",
-			AvailableCents:     0,
-			AvailableFormatted: "0 FCFA",
-			DebtCents:          0,
-			DebtFormatted:      "0 FCFA",
-			IsFrozen:           false,
-			MaxNegativeCents:   entity.DefaultMaxNegativeBalanceCents,
-			WithdrawalBlocked:  true,
+			ShopID:                  shopID,
+			BalanceCents:            0,
+			BalanceFormatted:        "0 FCFA",
+			HeldCents:               0,
+			HeldFormatted:           "0 FCFA",
+			RefundReservedFormatted: "0 FCFA",
+			AvailableCents:          0,
+			AvailableFormatted:      "0 FCFA",
+			DebtCents:               0,
+			DebtFormatted:           "0 FCFA",
+			IsFrozen:                false,
+			MaxNegativeCents:        entity.DefaultMaxNegativeBalanceCents,
+			WithdrawalBlocked:       true,
 		})
 		return
 	}
@@ -154,21 +164,23 @@ func (h *WalletHandler) GetWallet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response := WalletResponse{
-		ShopID:             wallet.ShopID,
-		BalanceCents:       wallet.BalanceCents,
-		BalanceFormatted:   formatMoney(wallet.BalanceCents),
-		HeldCents:          wallet.HeldCents,
-		HeldFormatted:      formatMoney(wallet.HeldCents),
-		AvailableCents:     availableCents,
-		AvailableFormatted: formatMoney(availableCents),
-		DebtCents:          debtCents,
-		DebtFormatted:      formatMoney(debtCents),
-		IsFrozen:           wallet.IsFrozen,
-		MaxNegativeCents:   wallet.MaxNegativeBalanceCents,
-		TotalSalesCents:    wallet.TotalSalesCents,
-		TotalCommissions:   wallet.TotalCommissionsCents,
-		TotalPayouts:       wallet.TotalPayoutsCents,
-		WithdrawalBlocked:  wallet.IsFrozen || debtCents > 0 || availableCents <= 0,
+		ShopID:                  wallet.ShopID,
+		BalanceCents:            wallet.BalanceCents,
+		BalanceFormatted:        formatMoney(wallet.BalanceCents),
+		HeldCents:               wallet.HeldCents,
+		HeldFormatted:           formatMoney(wallet.HeldCents),
+		RefundReservedCents:     wallet.RefundReservedCents,
+		RefundReservedFormatted: formatMoney(wallet.RefundReservedCents),
+		AvailableCents:          availableCents,
+		AvailableFormatted:      formatMoney(availableCents),
+		DebtCents:               debtCents,
+		DebtFormatted:           formatMoney(debtCents),
+		IsFrozen:                wallet.IsFrozen,
+		MaxNegativeCents:        wallet.MaxNegativeBalanceCents,
+		TotalSalesCents:         wallet.TotalSalesCents,
+		TotalCommissions:        wallet.TotalCommissionsCents,
+		TotalPayouts:            wallet.TotalPayoutsCents,
+		WithdrawalBlocked:       wallet.IsFrozen || debtCents > 0 || availableCents <= 0,
 	}
 
 	if wallet.IsFrozen && wallet.FrozenReason != nil {
@@ -182,6 +194,7 @@ func (h *WalletHandler) GetWallet(w http.ResponseWriter, r *http.Request) {
 		Str("shop_id", shopID).
 		Int64("balance_cents", wallet.BalanceCents).
 		Int64("held_cents", wallet.HeldCents).
+		Int64("refund_reserved_cents", wallet.RefundReservedCents).
 		Int64("available_cents", availableCents).
 		Int64("debt_cents", debtCents).
 		Bool("is_frozen", wallet.IsFrozen).

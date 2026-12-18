@@ -65,9 +65,9 @@ func (r *MerchantWalletRepositoryInfrastructure) getShopID(ctx context.Context) 
 	return shop.ID.String(), nil
 }
 
-// Colonnes wallet : held_cents + debt_cents (migration 058)
+// Le compteur de réserve de remboursement est uniquement écrit par la migration 081.
 const merchantWalletSelectCols = `
-	shop_id, balance_cents, held_cents, debt_cents, is_frozen, frozen_at, frozen_reason, frozen_until,
+	shop_id, balance_cents, held_cents, refund_reserved_cents, debt_cents, is_frozen, frozen_at, frozen_reason, frozen_until,
 	max_negative_balance_cents,
 	total_sales_cents, total_commissions_cents, total_payouts_cents,
 	created_at, updated_at
@@ -82,6 +82,7 @@ func (r *MerchantWalletRepositoryInfrastructure) scanWallet(row *sql.Row) (*enti
 		&wallet.ShopID,
 		&wallet.BalanceCents,
 		&wallet.HeldCents,
+		&wallet.RefundReservedCents,
 		&wallet.DebtCents,
 		&wallet.IsFrozen,
 		&frozenAt,
@@ -130,6 +131,7 @@ func (r *MerchantWalletRepositoryInfrastructure) scanWallets(ctx context.Context
 			&wallet.ShopID,
 			&wallet.BalanceCents,
 			&wallet.HeldCents,
+			&wallet.RefundReservedCents,
 			&wallet.DebtCents,
 			&wallet.IsFrozen,
 			&frozenAt,
@@ -176,6 +178,9 @@ func (r *MerchantWalletRepositoryInfrastructure) Create(ctx context.Context, wal
 	}
 	if err := wallet.Validate(); err != nil {
 		return fmt.Errorf("validation error: %w", err)
+	}
+	if wallet.RefundReservedCents != 0 {
+		return errors.New("new wallet cannot contain refund reserves")
 	}
 
 	query := `
@@ -386,7 +391,7 @@ func (r *MerchantWalletRepositoryInfrastructure) Update(ctx context.Context, wal
 		    total_commissions_cents = $11,
 		    total_payouts_cents = $12,
 		    updated_at = NOW()
-		WHERE shop_id = $1
+		WHERE shop_id = $1 AND refund_reserved_cents = $13
 		RETURNING updated_at
 	`
 	err = r.queryRowContext(ctx, query,
@@ -402,6 +407,7 @@ func (r *MerchantWalletRepositoryInfrastructure) Update(ctx context.Context, wal
 		wallet.TotalSalesCents,
 		wallet.TotalCommissionsCents,
 		wallet.TotalPayoutsCents,
+		wallet.RefundReservedCents,
 	).Scan(&wallet.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("failed to update merchant wallet: %w", err)
@@ -1087,7 +1093,7 @@ func (r *MerchantWalletRepositoryInfrastructure) UpdateAdmin(ctx context.Context
 		    total_commissions_cents = $11,
 		    total_payouts_cents = $12,
 		    updated_at = NOW()
-		WHERE shop_id = $1
+		WHERE shop_id = $1 AND refund_reserved_cents = $13
 		RETURNING updated_at
 	`
 	err := r.queryRowContext(ctx, query,
@@ -1103,6 +1109,7 @@ func (r *MerchantWalletRepositoryInfrastructure) UpdateAdmin(ctx context.Context
 		wallet.TotalSalesCents,
 		wallet.TotalCommissionsCents,
 		wallet.TotalPayoutsCents,
+		wallet.RefundReservedCents,
 	).Scan(&wallet.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("failed to update merchant wallet: %w", err)
@@ -1113,6 +1120,9 @@ func (r *MerchantWalletRepositoryInfrastructure) UpdateAdmin(ctx context.Context
 func (r *MerchantWalletRepositoryInfrastructure) CreateAdmin(ctx context.Context, wallet *entity.MerchantWallet) error {
 	if err := wallet.Validate(); err != nil {
 		return fmt.Errorf("validation error: %w", err)
+	}
+	if wallet.RefundReservedCents != 0 {
+		return errors.New("new wallet cannot contain refund reserves")
 	}
 	query := `
 		INSERT INTO merchant_wallets (
@@ -1182,7 +1192,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByReferenceIDAdmin(
 
 func (r *MerchantWalletRepositoryInfrastructure) FindGracePeriodExpiredPaginated(ctx context.Context, limit, offset int) ([]*entity.MerchantWallet, error) {
 	query := `
-		SELECT shop_id, balance_cents, held_cents, debt_cents, is_frozen, frozen_at, frozen_until, frozen_reason, 
+		SELECT shop_id, balance_cents, held_cents, refund_reserved_cents, debt_cents, is_frozen, frozen_at, frozen_until, frozen_reason, 
 		       max_negative_balance_cents, total_sales_cents, total_commissions_cents, total_payouts_cents, created_at, updated_at
 		FROM merchant_wallets
 		WHERE is_frozen = true 
@@ -1203,7 +1213,7 @@ func (r *MerchantWalletRepositoryInfrastructure) FindGracePeriodExpiredPaginated
 		var fr sql.NullString
 
 		err := rows.Scan(
-			&w.ShopID, &w.BalanceCents, &w.HeldCents, &w.DebtCents, &w.IsFrozen,
+			&w.ShopID, &w.BalanceCents, &w.HeldCents, &w.RefundReservedCents, &w.DebtCents, &w.IsFrozen,
 			&fa, &fu, &fr, &w.MaxNegativeBalanceCents, &w.TotalSalesCents,
 			&w.TotalCommissionsCents, &w.TotalPayoutsCents, &w.CreatedAt, &w.UpdatedAt,
 		)
@@ -1256,6 +1266,7 @@ func (r *MerchantWalletRepositoryInfrastructure) GetReconciliationSnapshot(ctx c
 		SELECT
 			COALESCE(w.balance_cents, 0) as wallet_balance,
 			COALESCE(w.held_cents, 0) as wallet_held,
+			COALESCE(w.refund_reserved_cents, 0) as wallet_refund_reserved,
 			COALESCE(w.debt_cents, 0) as wallet_debt,
 			-- ✅ FIX : Utiliser t.amount_cents (variation réelle du solde) au lieu de gross_amount_cents
 			COALESCE(SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents ELSE 0 END), 0) as ledger_credits,
@@ -1264,7 +1275,7 @@ func (r *MerchantWalletRepositoryInfrastructure) GetReconciliationSnapshot(ctx c
 		FROM merchant_wallets w
 		LEFT JOIN wallet_transactions t ON w.shop_id = t.shop_id AND t.status = 'completed'
 		WHERE w.shop_id = $1
-		GROUP BY w.shop_id, w.balance_cents, w.held_cents, w.debt_cents
+		GROUP BY w.shop_id, w.balance_cents, w.held_cents, w.refund_reserved_cents, w.debt_cents
 	`
 
 	var snapshot repository.ReconciliationSnapshot
@@ -1273,6 +1284,7 @@ func (r *MerchantWalletRepositoryInfrastructure) GetReconciliationSnapshot(ctx c
 	err := r.queryRowContext(ctx, query, shopID).Scan(
 		&snapshot.WalletBalance,
 		&snapshot.WalletHeld,
+		&snapshot.WalletRefundReserved,
 		&snapshot.WalletDebt,
 		&snapshot.LedgerCredits,
 		&snapshot.LedgerDebits,

@@ -177,11 +177,12 @@ func (uc *CreateWithdrawalUsecase) Execute(ctx context.Context, req *withdrawald
 				Str("shop_id", shop.ID.String()).
 				Int64("balance_cents", wallet.BalanceCents).
 				Int64("held_cents", wallet.HeldCents).
+				Int64("refund_reserved_cents", wallet.RefundReservedCents).
 				Int64("available_cents", available).
 				Msg("Retrait bloque : solde disponible nul ou negatif")
 			return nil, fmt.Errorf(
-				"Solde insuffisant pour un retrait (disponible : %d XOF, solde : %d XOF, gele : %d XOF)",
-				available/100, wallet.BalanceCents/100, wallet.HeldCents/100,
+				"Solde insuffisant pour un retrait (disponible : %d XOF, solde : %d XOF, gele : %d XOF, remboursements réservés : %d XOF)",
+				available/100, wallet.BalanceCents/100, wallet.HeldCents/100, wallet.RefundReservedCents/100,
 			)
 		}
 
@@ -191,11 +192,12 @@ func (uc *CreateWithdrawalUsecase) Execute(ctx context.Context, req *withdrawald
 				Int64("requested", req.AmountCents).
 				Int64("balance_cents", wallet.BalanceCents).
 				Int64("held_cents", wallet.HeldCents).
+				Int64("refund_reserved_cents", wallet.RefundReservedCents).
 				Int64("available_cents", available).
 				Msg("Retrait bloque : fonds insuffisants (held inclus)")
 			return nil, fmt.Errorf(
-				"Solde disponible insuffisant : demande %d XOF, disponible %d XOF (solde %d XOF, dont %d XOF geles)",
-				req.AmountCents/100, available/100, wallet.BalanceCents/100, wallet.HeldCents/100,
+				"Solde disponible insuffisant : demande %d XOF, disponible %d XOF (solde %d XOF, dont %d XOF geles, %d XOF réservés aux remboursements)",
+				req.AmountCents/100, available/100, wallet.BalanceCents/100, wallet.HeldCents/100, wallet.RefundReservedCents/100,
 			)
 		}
 	} else {

@@ -31,13 +31,14 @@ type LedgerSum struct {
 
 // 🆕 PR-D FIX : Snapshot atomique pour éviter les race conditions entre lecture wallet et ledger
 type ReconciliationSnapshot struct {
-	WalletExists  bool
-	WalletBalance int64
-	WalletHeld    int64
-	WalletDebt    int64
-	LedgerCredits int64
-	LedgerDebits  int64
-	LedgerNet     int64
+	WalletExists         bool
+	WalletBalance        int64
+	WalletHeld           int64
+	WalletRefundReserved int64
+	WalletDebt           int64
+	LedgerCredits        int64
+	LedgerDebits         int64
+	LedgerNet            int64
 }
 
 // ============================================================

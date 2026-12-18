@@ -3,6 +3,7 @@ package walletusecase
 import (
 	"context"
 	"fmt"
+	"math"
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
@@ -149,11 +150,12 @@ func (uc *DebitWalletUsecase) Execute(ctx context.Context, req *DebitWalletReque
 				Int64("requested", req.AmountCents).
 				Int64("balance_cents", wallet.BalanceCents).
 				Int64("held_cents", wallet.HeldCents).
+				Int64("refund_reserved_cents", wallet.RefundReservedCents).
 				Int64("available_cents", available).
 				Msg("❌ Débit payout refusé : dépasserait les fonds disponibles (held exclu)")
 			return nil, fmt.Errorf(
-				"insufficient available balance: requested=%d available=%d (balance=%d held=%d)",
-				req.AmountCents, available, wallet.BalanceCents, wallet.HeldCents,
+				"insufficient available balance: requested=%d available=%d (balance=%d held=%d refund_reserved=%d)",
+				req.AmountCents, available, wallet.BalanceCents, wallet.HeldCents, wallet.RefundReservedCents,
 			)
 		}
 	}
@@ -162,6 +164,9 @@ func (uc *DebitWalletUsecase) Execute(ctx context.Context, req *DebitWalletReque
 	previousBalance := wallet.BalanceCents
 
 	// 7. ✅ CORRECTION : Vérifier si le débit est autorisé
+	if wallet.BalanceCents < math.MinInt64+req.AmountCents {
+		return nil, fmt.Errorf("insufficient balance: debit underflow")
+	}
 	newBalance := wallet.BalanceCents - req.AmountCents
 
 	// Déterminer la limite autorisée selon le contexte

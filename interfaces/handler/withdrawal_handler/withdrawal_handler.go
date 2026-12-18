@@ -102,14 +102,15 @@ func (h *WithdrawalHandler) CreateWithdrawal(w http.ResponseWriter, r *http.Requ
 					Int64("requested", req.AmountCents).
 					Int64("available", availableCents).
 					Int64("held_cents", wallet.HeldCents).
+					Int64("refund_reserved_cents", wallet.RefundReservedCents).
 					Int64("balance_cents", wallet.BalanceCents).
 					Float64("duration_seconds", time.Since(start).Seconds()).
 					Msg("❌ Withdrawal rejected: insufficient available balance (held_cents protection)")
 
 				return utils.NewAppError(
 					"INSUFFICIENT_AVAILABLE_BALANCE",
-					fmt.Sprintf("insufficient available balance. held_cents=%d blocks withdrawal. available=%d, balance=%d",
-						wallet.HeldCents, availableCents, wallet.BalanceCents),
+					fmt.Sprintf("insufficient available balance. held_cents=%d, refund_reserved_cents=%d, available=%d, balance=%d",
+						wallet.HeldCents, wallet.RefundReservedCents, availableCents, wallet.BalanceCents),
 					http.StatusBadRequest,
 				)
 			}

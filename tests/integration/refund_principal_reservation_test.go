@@ -6,8 +6,10 @@ import (
 	"time"
 
 	paymentdto "Goshop/application/dto/payment_dto"
+	walletusecase "Goshop/application/usecase/wallet_usecase"
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	walletinfra "Goshop/infrastructure/postgres/wallet"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -118,6 +120,48 @@ func TestRefundPrincipal_AtomicOwnerReservationAndCancellation(t *testing.T) {
 	require.Nil(t, view.FundingQuote)
 	require.Equal(t, "outgoing_fees_and_provider_verification_required", view.FundingBlocker)
 
+	// Real repository readers and debit usecase must see the reservation,
+	// not merely rely on the database CHECK after attempting a debit.
+	walletRepo := walletinfra.NewMerchantWalletRepositoryInfrastructure(sharedDB)
+	wallet, err := walletRepo.FindByShopID(f.ctx, f.shopID.String())
+	require.NoError(t, err)
+	require.Equal(t, int64(1000), wallet.RefundReservedCents)
+	require.Zero(t, wallet.AvailableCents())
+	snapshot, err := walletRepo.GetReconciliationSnapshot(f.ctx, f.shopID.String())
+	require.NoError(t, err)
+	require.Equal(t, int64(9000), snapshot.WalletHeld)
+	require.Equal(t, int64(1000), snapshot.WalletRefundReserved)
+
+	stale := *wallet
+	stale.RefundReservedCents = 0
+	require.Error(t, walletRepo.Update(f.ctx, &stale))
+	require.Error(t, walletRepo.UpdateAdmin(f.ctx, &stale))
+
+	debitUC := walletusecase.NewDebitWalletUsecase(walletRepo, walletinfra.NewWalletTransactionRepositoryInfrastructure(sharedDB), f.manager)
+	_, err = debitUC.Execute(f.ctx, &walletusecase.DebitWalletRequest{
+		ShopID: f.shopID.String(), AmountCents: 1, TransactionType: entity.WalletTxPayout,
+	})
+	require.ErrorContains(t, err, "insufficient available balance")
+	_, err = debitUC.Execute(f.ctx, &walletusecase.DebitWalletRequest{
+		ShopID: f.shopID.String(), AmountCents: 501, TransactionType: entity.WalletTxCommissionDebit, AllowNegative: true,
+	})
+	require.ErrorContains(t, err, "refund-reserved")
+	assertPrincipalWallet(t, f.shopID, 10500, 9000, 500, 1000)
+
+	// A locked admin read and a legitimate ordinary update preserve the
+	// independent counter; rollback leaves both accounting pools intact.
+	readTx, err := f.manager.BeginTx(f.ctx)
+	require.NoError(t, err)
+	defer readTx.Rollback() //nolint:errcheck
+	lockedRepo := walletRepo.WithTX(readTx)
+	locked, err := lockedRepo.FindByShopIDForUpdateAdmin(f.ctx, f.shopID.String())
+	require.NoError(t, err)
+	require.Equal(t, int64(1000), locked.RefundReservedCents)
+	require.NoError(t, locked.Debit(500))
+	require.NoError(t, lockedRepo.UpdateAdmin(f.ctx, locked))
+	require.NoError(t, readTx.Rollback())
+	assertPrincipalWallet(t, f.shopID, 10500, 9000, 500, 1000)
+
 	// Direct/stale balance and refund state writes cannot consume the hold.
 	_, err = sharedDB.Exec("UPDATE merchant_wallets SET balance_cents = 9999 WHERE shop_id = $1", f.shopID)
 	require.Error(t, err)
@@ -152,6 +196,10 @@ func TestRefundPrincipal_AtomicOwnerReservationAndCancellation(t *testing.T) {
 	require.NoError(t, f.uc.CancelRefundRequestByOwner(f.ctx, f.paymentID, id, owner))
 	require.NoError(t, f.uc.CancelRefundRequestByOwner(f.ctx, f.paymentID, id, owner))
 	assertPrincipalWallet(t, f.shopID, 10500, 8500, 500, 0)
+	wallet, err = walletRepo.FindByShopID(f.ctx, f.shopID.String())
+	require.NoError(t, err)
+	require.Zero(t, wallet.RefundReservedCents)
+	require.Equal(t, int64(1500), wallet.AvailableCents())
 	var status string
 	require.NoError(t, sharedDB.QueryRow("SELECT status FROM refund_principal_reservations WHERE refund_id = $1", id).Scan(&status))
 	require.Equal(t, "released", status)
