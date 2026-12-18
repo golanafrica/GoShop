@@ -25,6 +25,8 @@ type RefundRequestResponse struct {
 	OutgoingFeeReservedCents int64 `json:"outgoing_fee_reserved_cents,omitempty"`
 	FundingQuote *entity.RefundFundingQuote `json:"funding_quote,omitempty"`
 	FundingBlocker string `json:"funding_blocker,omitempty"`
+	PayoutReadiness *entity.RefundPayoutReadiness `json:"payout_readiness,omitempty"`
+	DispatchAllowed bool `json:"dispatch_allowed"`
 	PayoutLocalReference string `json:"payout_local_reference,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

@@ -41,7 +41,8 @@ func (r *PaymentRepositoryPostgres) FindRefundRequestSnapshot(ctx context.Contex
 		       COALESCE(rsv.merchant_hold_cents, 0), COALESCE(pi.local_reference, ''),
 		       (fd.refund_id IS NOT NULL AND d.id IS NOT NULL), COALESCE(fd.outgoing_fee_cap_cents, 0),
 		       COALESCE(rsv.merchant_fee_hold_cents, 0), COALESCE(rsv.fault_decision_id = rf.id, FALSE),
-		       COALESCE(rsv.escrow_already_released, FALSE)
+		       COALESCE(rsv.escrow_already_released, FALSE),
+		       (pf.refund_id IS NOT NULL), COALESCE(pf.payin_status, 'local_review_required')
 		FROM payment_refunds rf
 		JOIN payments p ON p.id = rf.payment_id AND p.shop_id = rf.shop_id
 		JOIN shops sh ON sh.id = p.shop_id AND sh.owner_id = $4 AND sh.is_active = TRUE
@@ -66,6 +67,8 @@ func (r *PaymentRepositoryPostgres) FindRefundRequestSnapshot(ctx context.Contex
 		LEFT JOIN disputes d ON d.id = fd.dispute_id AND d.order_id = o.id AND d.payment_id = p.id AND d.shop_id = p.shop_id
 		  AND d.status IN ('pending','under_review')
 		LEFT JOIN refund_payout_identities pi ON pi.refund_id = rf.id AND pi.payment_id = rf.payment_id AND pi.shop_id = rf.shop_id
+		LEFT JOIN refund_payout_preflight_context pf ON pf.refund_id = rf.id AND pf.payment_id = p.id
+		  AND pf.shop_id = rf.shop_id AND pf.current_owner = sh.owner_id
 		WHERE rf.id = $1 AND rf.payment_id = $2 AND rf.shop_id = $3
 	`, refundID, paymentID, shopID, ownerID).Scan(
 		&s.Refund.ID, &s.Refund.PaymentID, &s.Refund.ShopID, &s.Refund.AmountCents,
@@ -77,6 +80,7 @@ func (r *PaymentRepositoryPostgres) FindRefundRequestSnapshot(ctx context.Contex
 		&s.EscrowCommission, &s.MerchantBalance, &s.MerchantHeld, &s.MerchantDebt, &s.MerchantFrozen,
 		&s.PrincipalReserved, &s.PrincipalEscrowReserved, &s.PrincipalMerchantReserved, &s.PayoutLocalReference,
 		&s.FaultApproved, &s.FaultOutgoingFeeCap, &s.PrincipalFeeReserved, &s.PrincipalFaultApproved, &s.PrincipalEscrowAlreadyReleased,
+		&s.PayoutLocalFundingCovered, &s.PayoutPayinEvidenceStatus,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, repository.ErrRefundRequestNotFound

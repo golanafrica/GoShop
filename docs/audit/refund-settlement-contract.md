@@ -22,3 +22,5 @@ Merchant owners can inspect an intent or cancel an unadjudicated unsent request;
 The read-only merchant-payment lookup must correlate the original YengaPay pay-in to the local payment, approved refund, tenant, environment, project, currency, original payer, method, net amount and fees. If the provider's verified charge differs from stored gross, stop; never silently overwrite a historical ledger. Missing or conflicting response fields also require review.
 
 See refund-merchant-fault-funding.md for PR174, refund-post-release-and-payin-verification.md for PR175. No actual refund can be dispatched until authoritative outgoing-fee and liquidity safeguards, a durable dispatch claim and verified binding/settlement are implemented.
+
+PR178 adds a read-only preflight diagnostic and a strict future-provider guarantee contract (see refund-payout-preflight.md). It does not grant dispatch permission; no verified YengaPay fee/liquidity guarantee API has been integrated.

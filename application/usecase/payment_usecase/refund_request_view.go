@@ -41,6 +41,10 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 	if r.Status != entity.PaymentRefundRequested {
 		return resp, nil
 	}
+	// Diagnostic only, derived from the same SQL statement. No provider
+	// network call or permission to dispatch is exposed by this GET.
+	readiness := entity.NewRefundPayoutReadiness(s.PayoutLocalFundingCovered, s.PayoutPayinEvidenceStatus, r.AmountCents, s.PrincipalFeeReserved)
+	resp.PayoutReadiness = &readiness
 	if !s.FaultApproved {
 		resp.FundingBlocker = "responsibility_review_required"
 		resp.PayoutLocalReference = ""
