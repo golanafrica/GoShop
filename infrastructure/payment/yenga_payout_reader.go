@@ -55,6 +55,7 @@ type YengaPayoutEvidence struct {
 	PayoutID          string
 	AmountCents       int64
 	FeesCents         int64
+	OperatorWithdrawalFeesCents *int64
 	TotalDebitedCents *int64
 	Currency          string
 	PaymentMethod     string
@@ -125,6 +126,16 @@ func (r *YengaPayoutReader) Verify(ctx context.Context, expected YengaPayoutExpe
 	// All path components have been constrained to safe identifier alphabets.
 	endpoint := fmt.Sprintf("%s/groups/%s/project/%s/payout/%s",
 		r.baseURL, expected.OrganizationID, expected.ProjectID, expected.PayoutID)
+	body, err := r.readPayoutJSON(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return validateYengaPayoutEvidence(body, expected)
+}
+
+// readPayoutJSON is used only with endpoints constructed from the validated
+// reader scope. No provider response body, phone or credentials enter errors.
+func (r *YengaPayoutReader) readPayoutJSON(ctx context.Context, endpoint string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, payoutEvidenceError("cannot construct lookup request")
@@ -144,7 +155,7 @@ func (r *YengaPayoutReader) Verify(ctx context.Context, expected YengaPayoutExpe
 	if err != nil || len(body) > maxYengaPayoutResponseBytes {
 		return nil, payoutEvidenceError("unreadable or oversized payout detail response")
 	}
-	return validateYengaPayoutEvidence(body, expected)
+	return body, nil
 }
 
 func payoutEvidenceError(reason string) error {
@@ -196,6 +207,7 @@ func validateYengaPayoutEvidence(body []byte, expected YengaPayoutExpectation) (
 		Amount          json.RawMessage   `json:"amount"`
 		Fees            json.RawMessage   `json:"fees"`
 		TotalDebited    json.RawMessage   `json:"totalDebited"`
+		OperatorWithdrawalFees json.RawMessage `json:"operatorWithdrawalFees"`
 		Currency        string            `json:"currency"`
 		PaymentMethod   string            `json:"paymentMethod"`
 		DestNumber      string            `json:"destNumber"`
@@ -226,6 +238,14 @@ func validateYengaPayoutEvidence(body []byte, expected YengaPayoutExpectation) (
 	default:
 		return nil, payoutEvidenceError("missing or unsupported payout status")
 	}
+	var operatorFees *int64
+	if len(payload.OperatorWithdrawalFees) != 0 {
+		value, err := yengaXOFToCents(payload.OperatorWithdrawalFees)
+		if err != nil {
+			return nil, payoutEvidenceError("invalid operator withdrawal fees")
+		}
+		operatorFees = &value
+	}
 	var total *int64
 	if len(payload.TotalDebited) != 0 {
 		value, err := yengaXOFToCents(payload.TotalDebited)
@@ -243,6 +263,7 @@ func validateYengaPayoutEvidence(body []byte, expected YengaPayoutExpectation) (
 		PayoutID:          payload.ID,
 		AmountCents:       amount,
 		FeesCents:         fees,
+		OperatorWithdrawalFeesCents: operatorFees,
 		TotalDebitedCents: total,
 		Currency:          payload.Currency,
 		PaymentMethod:     payload.PaymentMethod,
