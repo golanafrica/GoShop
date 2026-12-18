@@ -134,7 +134,7 @@ CREATE TRIGGER trg_reserved_refund_principal_status
 -- actual reservation INSERT/UPDATE has already occurred when its AFTER
 -- trigger updates the counter; no effect from ON CONFLICT DO NOTHING.
 CREATE OR REPLACE FUNCTION ensure_refund_principal_counter()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   expected NUMERIC;
 BEGIN
@@ -160,7 +160,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS trg_refund_principal_counter ON merchant_wallets;
 CREATE TRIGGER trg_refund_principal_counter BEFORE INSERT OR UPDATE OF refund_reserved_cents OR DELETE ON merchant_wallets
   FOR EACH ROW EXECUTE FUNCTION ensure_refund_principal_counter();
@@ -169,7 +169,7 @@ CREATE TRIGGER trg_refund_principal_counter BEFORE INSERT OR UPDATE OF refund_re
 -- refund. A naked release cannot commit. Future settlement requires a
 -- dedicated, independently reviewed transition.
 CREATE OR REPLACE FUNCTION check_refund_principal_release()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM payment_refunds WHERE id = NEW.refund_id AND status = 'cancelled'
@@ -178,7 +178,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS trg_refund_principal_release ON refund_principal_reservations;
 CREATE CONSTRAINT TRIGGER trg_refund_principal_release
   AFTER UPDATE ON refund_principal_reservations
