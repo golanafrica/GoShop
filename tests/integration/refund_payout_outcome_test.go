@@ -108,6 +108,13 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 		},nil
 	}))
 	require.NoError(t,err)
+	// Only committed uncertain claims have treasury-review context.
+	noStatementRead := refundTreasuryStatementReaderFunc(func(context.Context,entity.RefundTreasuryStatementQuery)(*entity.RefundTreasuryStatement,error){
+		t.Error("external statement reader reached without complete movement context")
+		return nil,repository.ErrRefundTreasuryReadinessReview
+	})
+	_,err=f.uc.InspectRefundTreasuryStatement(f.ctx,f.paymentID,id,claim.ID,noStatementRead)
+	require.ErrorIs(t,err,repository.ErrRefundTreasuryReadinessReview)
 	noRead := refundOutcomeReaderFunc(func(context.Context,entity.RefundPayoutOutcomeExpectation)(*entity.RefundPayoutOutcomeObservation,error){
 		t.Error("reader reached without a committed, matching uncertain claim")
 		return nil,repository.ErrRefundPayoutOutcomeReview
@@ -118,6 +125,13 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 	require.NoError(t,err)
 	require.Equal(t,entity.RefundPayoutClaimUncertain,uncertain.Status)
 	require.False(t,uncertain.DispatchAllowed)
+	awaiting,err:=f.uc.InspectRefundTreasuryStatement(f.ctx,f.paymentID,id,claim.ID,noStatementRead)
+	require.NoError(t,err)
+	assertTreasuryReviewBlocked(t,awaiting)
+	require.Equal(t,entity.RefundPayoutOutcomeAwaiting,awaiting.Local.OutcomeStatus)
+	require.Zero(t,awaiting.Local.ShadowBatchCount)
+	require.False(t,awaiting.Local.LocalTreasuryMatches)
+	require.False(t,awaiting.Local.StatementContextReady)
 
 	// Fresh repository/use case after committed uncertainty, with no
 	// in-memory claim or guarantee. Freeze must not prevent evidence read.
@@ -295,6 +309,15 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 	_,err = commissionReader.LoadRefundCommissionReconciliation(f.ctx,f.paymentID,id,debit.ID)
 	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
 
+	shadowOnly,err:=uc.InspectRefundTreasuryStatement(f.ctx,f.paymentID,id,claim.ID,noStatementRead)
+	require.NoError(t,err)
+	assertTreasuryReviewBlocked(t,shadowOnly)
+	require.Equal(t,int64(1),shadowOnly.Local.ShadowBatchCount)
+	require.Zero(t,shadowOnly.Local.RehearsalCount)
+	require.Equal(t,int64(50100),shadowOnly.Local.ShadowNetDebitCents)
+	require.Equal(t,int64(50100),shadowOnly.Local.JournalNetDebitCents)
+	require.Zero(t,shadowOnly.Local.RehearsalNetDebitCents)
+	require.False(t,shadowOnly.Local.LocalTreasuryMatches)
 	// Rehearsal is separately atomic and can never consume the real hold.
 	_,err=uc.RecordRefundSettlementRehearsal(foreign,f.paymentID,id,debit.ID)
 	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
@@ -415,14 +438,81 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 		require.Error(t,err)
 	}
 
+	// The shadow movement, ledger and rehearsal now agree, but local wallet
+	// and commission are not reconciled and the actual provider has no reader.
+	local,err:=uc.InspectRefundTreasuryStatement(f.ctx,f.paymentID,id,claim.ID,nil)
+	require.NoError(t,err)
+	assertTreasuryReviewBlocked(t,local)
+	require.Equal(t,"statement_unavailable_review_required",local.Status)
+	require.True(t,local.Local.LocalTreasuryMatches)
+	require.True(t,local.Local.StatementContextReady)
+	require.True(t,local.Local.FundingHoldActive)
+	require.True(t,local.Local.CurrentFundingIdentityMatches)
+	require.True(t,local.Local.WalletReserveMatches)
+	require.False(t,local.Local.WalletLedgerMatchesAtRecording)
+	require.False(t,local.Local.WalletLedgerMatchesNow)
+	require.False(t,local.Local.CommissionEvidenceMatches)
+	require.True(t,local.Local.WalletFrozen)
+	require.Contains(t,local.Local.Blockers(),"wallet_ledger_not_matched")
+	require.Contains(t,local.Local.Blockers(),"commission_recognition_review_required")
+	require.Equal(t,int64(50100),local.Local.RehearsalNetDebitCents)
+	_,err=uc.InspectRefundTreasuryStatement(foreign,f.paymentID,id,claim.ID,noStatementRead)
+	require.ErrorIs(t,err,repository.ErrRefundTreasuryReadinessReview)
+	_,err=uc.InspectRefundTreasuryStatement(f.ctx,f.paymentID,id,uuid.New(),noStatementRead)
+	require.ErrorIs(t,err,repository.ErrRefundTreasuryReadinessReview)
+	for _,q := range []string{
+		"UPDATE refund_settlement_readiness SET settlement_allowed=TRUE WHERE refund_id=$1",
+		"DELETE FROM refund_settlement_readiness WHERE refund_id=$1",
+		"INSERT INTO refund_settlement_readiness(refund_id) VALUES ($1)",
+	} {
+		_,err=sharedDB.Exec(q,id)
+		require.Error(t,err)
+	}
+	statementReader:=refundTreasuryStatementReaderFunc(func(_ context.Context,q entity.RefundTreasuryStatementQuery)(*entity.RefundTreasuryStatement,error){
+		require.Equal(t,scope,q.Scope)
+		require.Equal(t,providerID,q.ProviderPayoutID)
+		return sandboxStatementFor(local.Local,q),nil
+	})
+	matchedStatement,err:=uc.InspectRefundTreasuryStatement(f.ctx,f.paymentID,id,claim.ID,statementReader)
+	require.NoError(t,err)
+	assertTreasuryReviewBlocked(t,matchedStatement)
+	require.True(t,matchedStatement.StatementMatches)
+	require.Equal(t,"statement-test",matchedStatement.StatementRef)
+	require.True(t,matchedStatement.ObservedAmountsAvailable)
+	require.Equal(t,int64(50100),matchedStatement.ObservedDebitCents)
+	require.Equal(t,"sandbox_statement_matched_review_required",matchedStatement.Status)
+	badStatement,err:=uc.InspectRefundTreasuryStatement(f.ctx,f.paymentID,id,claim.ID,refundTreasuryStatementReaderFunc(func(_ context.Context,q entity.RefundTreasuryStatementQuery)(*entity.RefundTreasuryStatement,error){
+		p:=sandboxStatementFor(local.Local,q)
+		p.Entries[0].AmountCents+=100
+		return p,nil
+	}))
+	require.NoError(t,err)
+	assertTreasuryReviewBlocked(t,badStatement)
+	require.False(t,badStatement.StatementMatches)
+	require.True(t,badStatement.ObservedAmountsAvailable)
+	require.Equal(t,int64(50200),badStatement.ObservedDebitCents)
+	require.Equal(t,"statement_amount_mismatch_review_required",badStatement.Status)
+
 	// A correction can arrive without independently verified project credit.
 	// Both terminal states survive, and a subsequent SUCCESS replay cannot
 	// erase the conflict or unlock any funds.
 	failed:=refundOutcomeReaderFunc(func(_ context.Context,x entity.RefundPayoutOutcomeExpectation)(*entity.RefundPayoutOutcomeObservation,error){
 		return makeObservation(x,"FAILED"),nil
 	})
-	review,err=uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,claim.ID,failed)
+	// Simulate a correction committing while the independent read is in
+	// progress. A stale "matched" statement must never survive the reread.
+	changed,err:=uc.InspectRefundTreasuryStatement(f.ctx,f.paymentID,id,claim.ID,refundTreasuryStatementReaderFunc(func(_ context.Context,q entity.RefundTreasuryStatementQuery)(*entity.RefundTreasuryStatement,error){
+		p:=sandboxStatementFor(local.Local,q)
+		var readErr error
+		review,readErr=uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,claim.ID,failed)
+		require.NoError(t,readErr)
+		return p,nil
+	}))
 	require.NoError(t,err)
+	assertTreasuryReviewBlocked(t,changed)
+	require.Equal(t,"local_evidence_changed_review_required",changed.Status)
+	require.False(t,changed.StatementMatches)
+	require.False(t,changed.Local.StatementContextReady)
 	require.Equal(t,entity.RefundPayoutOutcomeConflict,review.Status)
 	require.Equal(t,int64(2),review.FactCount)
 	require.False(t,review.FullRecreditObserved)
@@ -511,6 +601,38 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 	require.NoError(t,sharedDB.QueryRow("SELECT shadow_net_debit_cents,shadow_status FROM refund_payout_shadow_journal_review WHERE refund_id=$1",id).Scan(&net,&status))
 	require.Zero(t,net)
 	require.Equal(t,"shadow_recredited_review_required",status)
+	pair,err:=uc.InspectRefundTreasuryStatement(f.ctx,f.paymentID,id,claim.ID,nil)
+	require.NoError(t,err)
+	assertTreasuryReviewBlocked(t,pair)
+	require.True(t,pair.Local.LocalTreasuryMatches)
+	require.True(t,pair.Local.StatementContextReady)
+	require.Equal(t,int64(2),pair.Local.ShadowBatchCount)
+	require.Equal(t,int64(2),pair.Local.RehearsalCount)
+	require.Zero(t,pair.Local.ShadowNetDebitCents)
+	require.Zero(t,pair.Local.JournalNetDebitCents)
+	require.Zero(t,pair.Local.RehearsalNetDebitCents)
+	require.Contains(t,pair.Local.Blockers(),"outcome_not_uncontested_success")
+	require.Contains(t,pair.Local.Blockers(),"full_recredit_review_required")
+	pairMatch,err:=uc.InspectRefundTreasuryStatement(f.ctx,f.paymentID,id,claim.ID,refundTreasuryStatementReaderFunc(func(_ context.Context,q entity.RefundTreasuryStatementQuery)(*entity.RefundTreasuryStatement,error){
+		p:=sandboxStatementFor(pair.Local,q)
+		p.Entries[0],p.Entries[1]=p.Entries[1],p.Entries[0] // independent order
+		return p,nil
+	}))
+	require.NoError(t,err)
+	assertTreasuryReviewBlocked(t,pairMatch)
+	require.True(t,pairMatch.StatementMatches)
+	require.Equal(t,int64(50100),pairMatch.ObservedDebitCents)
+	require.Equal(t,int64(50100),pairMatch.ObservedRecreditCents)
+	// A net-zero statement with missing individual movements is not reconciliation.
+	emptyPair,err:=uc.InspectRefundTreasuryStatement(f.ctx,f.paymentID,id,claim.ID,refundTreasuryStatementReaderFunc(func(_ context.Context,q entity.RefundTreasuryStatementQuery)(*entity.RefundTreasuryStatement,error){
+		p:=sandboxStatementFor(pair.Local,q)
+		p.Entries=nil
+		return p,nil
+	}))
+	require.NoError(t,err)
+	assertTreasuryReviewBlocked(t,emptyPair)
+	require.False(t,emptyPair.StatementMatches)
+	require.Equal(t,"statement_movement_count_review_required",emptyPair.Status)
 	_,err=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowRecredit,noTreasuryRead)
 	require.ErrorIs(t,err,repository.ErrRefundShadowJournalExists)
 	require.Equal(t,entity.RefundPayoutOutcomeConflict,review.Status)
@@ -533,6 +655,16 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 	require.True(t,review.FeeAnomaly)
 	require.True(t,review.RecreditAnomaly)
 	require.Equal(t,int64(4),review.FactCount)
+	anomalous,err:=uc.InspectRefundTreasuryStatement(f.ctx,f.paymentID,id,claim.ID,noStatementRead)
+	require.NoError(t,err)
+	assertTreasuryReviewBlocked(t,anomalous)
+	require.True(t,anomalous.Local.FeeAnomaly)
+	require.True(t,anomalous.Local.RecreditAnomaly)
+	require.False(t,anomalous.Local.StatementContextReady)
+	require.False(t,anomalous.StatementMatches)
+	require.Zero(t,anomalous.Local.ShadowNetDebitCents)
+	require.Contains(t,anomalous.Local.Blockers(),"fee_anomaly")
+	require.Contains(t,anomalous.Local.Blockers(),"recredit_anomaly")
 	view,err=uc.GetRefundRequest(f.ctx,f.paymentID,id,owner)
 	require.NoError(t,err)
 	require.Equal(t,entity.RefundPayoutOutcomeConflict,view.PayoutOutcomeReview.Status)
