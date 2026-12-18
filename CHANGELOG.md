@@ -11,6 +11,8 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased] — 2026-12-18
 
+- PR186 : projection immuable sandbox de consommation du principal escrow distincte de la libération historique, frais sortants séparés, commission préservée mais reconnaissance à rapprocher ; recrédit lié exact, lecture tenant-scoped, aucune mutation réelle (092, 97 SQL au manifeste).
+
 - PR185 : diagnostic interne sandbox des tarifs/limites et du solde PAYOUT YengaPay ; validation stricte du coût rapporté (principal + frais, composante opérateur explicite). Aucune garantie déduite, aucun dispatch ou règlement réel, aucune migration modifiée.
 
 - Consolidation des PR #162–#183 : intégration des six branches indépendantes, restauration des protections financières, idempotence HTTP durable par tenant, contrôle des litiges et des preuves de payout ; manifeste exhaustif (96 SQL). Aucun règlement réel des remboursements.

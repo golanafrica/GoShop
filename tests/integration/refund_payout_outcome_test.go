@@ -38,11 +38,13 @@ func (f refundShadowTreasuryReaderFunc) ReadRefundShadowTreasuryMovement(ctx con
 }
 
 func TestRefundPayoutOutcome_CommittedFenceAndLateCorrection(t *testing.T) {
-	t.Run("held escrow",func(t *testing.T){testRefundPayoutOutcomeAndShadowJournal(t,false)})
-	t.Run("released escrow",func(t *testing.T){testRefundPayoutOutcomeAndShadowJournal(t,true)})
+	t.Run("held escrow",func(t *testing.T){testRefundPayoutOutcomeAndShadowJournal(t,"funds_held")})
+	t.Run("disputed escrow",func(t *testing.T){testRefundPayoutOutcomeAndShadowJournal(t,"disputed")})
+	t.Run("released escrow",func(t *testing.T){testRefundPayoutOutcomeAndShadowJournal(t,"released")})
 }
 
-func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,released bool) {
+func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
+	released := escrowStatus == "released"
 	// The test database already contains independently named test shops.
 	// This explicit opt-in retains the terminal quarantine fixture rather
 	// than disable immutable financial constraints to delete it.
@@ -60,6 +62,9 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,released bool) {
 		_,err = sharedDB.Exec("UPDATE escrow_accounts SET status = 'released', released_amount_cents = 48000 WHERE id = $1",f.escrowID)
 		require.NoError(t,err)
 		walletBalance,escrowContribution,merchantPrincipal = 50200,0,50000
+	} else if escrowStatus == "disputed" {
+		_,err = sharedDB.Exec("UPDATE escrow_accounts SET status = 'disputed' WHERE id = $1",f.escrowID)
+		require.NoError(t,err)
 	}
 	id,owner := requestPrincipalFixture(t,f,0,true)
 	t.Cleanup(func() {
@@ -278,6 +283,12 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,released bool) {
 	_,err=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowDebit,noTreasuryRead)
 	require.ErrorIs(t,err,repository.ErrRefundShadowJournalExists)
 
+	// A shadow journal alone is insufficient: the consumption projection
+	// must refer to a committed atomic rehearsal (091).
+	consumptionReader := paymentpostgres.NewPaymentRepositoryPostgres(sharedDB)
+	_,err = consumptionReader.LoadRefundEscrowConsumptionRehearsal(f.ctx,f.paymentID,id,debit.ID)
+	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
+
 	// Rehearsal is separately atomic and can never consume the real hold.
 	_,err=uc.RecordRefundSettlementRehearsal(foreign,f.paymentID,id,debit.ID)
 	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
@@ -297,6 +308,8 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,released bool) {
 	require.NoError(t,tx2.Rollback())
 	require.NoError(t,sharedDB.QueryRow("SELECT count(*) FROM refund_settlement_rehearsals WHERE refund_id=$1",id).Scan(&n))
 	require.Zero(t,n)
+	_,err = consumptionReader.LoadRefundEscrowConsumptionRehearsal(f.ctx,f.paymentID,id,debit.ID)
+	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
 	type rehearsalResult struct { rehearsal *entity.RefundSettlementRehearsal; err error }
 	prepResults:=make(chan rehearsalResult,2)
 	for i:=0;i<2;i++ {
@@ -338,6 +351,64 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,released bool) {
 	require.Equal(t,1,n)
 	assertPrincipalWallet(t,f.shopID,walletBalance,0,0,walletBalance)
 
+	// Merchant entitlement is decomposed into released + consumed + remaining.
+	// Historical commission is preserved, never treated as already recognized.
+	consumed,err := consumptionReader.LoadRefundEscrowConsumptionRehearsal(f.ctx,f.paymentID,id,debit.ID)
+	require.NoError(t,err)
+	require.Equal(t,f.escrowID,consumed.EscrowID)
+	require.Equal(t,f.shopID,consumed.ShopID)
+	require.Equal(t,"debit",consumed.Kind)
+	require.Equal(t,"XOF",consumed.Currency)
+	require.False(t,consumed.ReversesBatchID.Valid)
+	require.Equal(t,escrowStatus,consumed.OriginalEscrowStatus)
+	require.Equal(t,escrowStatus,consumed.ObservedEscrowStatus)
+	require.Equal(t,int64(50000),consumed.PrincipalCents)
+	require.Equal(t,int64(1000),consumed.OriginalFeesCents)
+	require.Equal(t,int64(49000),consumed.OriginalEscrowTotalCents)
+	require.Equal(t,int64(48000),consumed.OriginalMerchantEntitlementCents)
+	releasedPrincipal := int64(0)
+	expectedState,commissionReview := "merchant_principal_consumed","held_commission_recognition_review_required"
+	if released {
+		releasedPrincipal = 48000
+		expectedState,commissionReview = "already_released_wallet_funded","historical_commission_reconciliation_required"
+	}
+	require.Equal(t,releasedPrincipal,consumed.ReleasedPrincipalBeforeCents)
+	require.Equal(t,releasedPrincipal,consumed.ReleasedPrincipalAfterCents)
+	require.Zero(t,consumed.RefundConsumedBeforeCents)
+	require.Equal(t,escrowContribution,consumed.RefundConsumedAfterCents)
+	require.Equal(t,escrowContribution,consumed.RefundConsumedDeltaCents)
+	require.Equal(t,escrowContribution,consumed.MerchantPrincipalRemainingBeforeCents)
+	require.Zero(t,consumed.MerchantPrincipalRemainingAfterCents)
+	require.Equal(t,-merchantPrincipal,consumed.WalletPrincipalDeltaCents)
+	require.Equal(t,int64(-100),consumed.WalletOutgoingFeeDeltaCents)
+	require.Equal(t,prep.WalletBalanceDeltaCents,consumed.WalletBalanceDeltaCents)
+	require.Equal(t,prep.WalletReservedDeltaCents,consumed.WalletReservedDeltaCents)
+	require.Equal(t,prep.EscrowLiabilityDeltaCents,consumed.EscrowLiabilityDeltaCents)
+	require.Equal(t,prep.RefundedPrincipalDeltaCents,consumed.CustomerRefundedPrincipalDeltaCents)
+	require.Equal(t,prep.ProviderCashDeltaCents,consumed.ProviderCashDeltaCents)
+	require.Equal(t,int64(1000),consumed.RetainedCommissionCents)
+	require.Zero(t,consumed.CommissionDeltaCents)
+	require.Equal(t,commissionReview,consumed.CommissionReview)
+	require.Equal(t,expectedState,consumed.ProjectedEscrowState)
+	require.True(t,consumed.SandboxOnly)
+	require.False(t,consumed.SettlementAllowed)
+	require.False(t,consumed.RetryAllowed)
+	require.False(t,consumed.ReleaseAllowed)
+	for _,ids := range [][3]uuid.UUID{{uuid.New(),id,debit.ID},{f.paymentID,uuid.New(),debit.ID},{f.paymentID,id,uuid.New()}} {
+		_,err = consumptionReader.LoadRefundEscrowConsumptionRehearsal(f.ctx,ids[0],ids[1],ids[2])
+		require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
+	}
+	_,err = consumptionReader.LoadRefundEscrowConsumptionRehearsal(foreign,f.paymentID,id,debit.ID)
+	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
+	for _,q := range []string{
+		"UPDATE refund_escrow_consumption_rehearsal SET refund_consumed_after_cents=0 WHERE batch_id=$1",
+		"DELETE FROM refund_escrow_consumption_rehearsal WHERE batch_id=$1",
+		"INSERT INTO refund_escrow_consumption_rehearsal(batch_id) VALUES ($1)",
+	} {
+		_,err = sharedDB.Exec(q,debit.ID)
+		require.Error(t,err)
+	}
+
 	// A correction can arrive without independently verified project credit.
 	// Both terminal states survive, and a subsequent SUCCESS replay cannot
 	// erase the conflict or unlock any funds.
@@ -367,6 +438,8 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,released bool) {
 	require.ErrorIs(t,err,repository.ErrRefundShadowJournalReview)
 	reversal,err:=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowRecredit,treasury)
 	require.NoError(t,err)
+	_,err=consumptionReader.LoadRefundEscrowConsumptionRehearsal(f.ctx,f.paymentID,id,reversal.ID)
+	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
 	restore,err:=uc.RecordRefundSettlementRehearsal(f.ctx,f.paymentID,id,reversal.ID)
 	require.NoError(t,err)
 	require.Equal(t,"would_restore_hold_review",restore.ProjectedRefundState)
@@ -379,6 +452,41 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,released bool) {
 	require.Zero(t,restore.CommissionDeltaCents)
 	require.False(t,restore.SettlementAllowed)
 	require.False(t,restore.RetryAllowed)
+	recredited,err := consumptionReader.LoadRefundEscrowConsumptionRehearsal(f.ctx,f.paymentID,id,reversal.ID)
+	require.NoError(t,err)
+	require.True(t,recredited.ReversesBatchID.Valid)
+	require.Equal(t,debit.ID,recredited.ReversesBatchID.UUID)
+	require.Equal(t,"recredit",recredited.Kind)
+	require.Equal(t,consumed.OriginalEscrowStatus,recredited.OriginalEscrowStatus)
+	require.Equal(t,consumed.ReleasedPrincipalAfterCents,recredited.ReleasedPrincipalBeforeCents)
+	require.Equal(t,consumed.ReleasedPrincipalBeforeCents,recredited.ReleasedPrincipalAfterCents)
+	require.Equal(t,consumed.RefundConsumedAfterCents,recredited.RefundConsumedBeforeCents)
+	require.Equal(t,consumed.RefundConsumedBeforeCents,recredited.RefundConsumedAfterCents)
+	require.Equal(t,-consumed.RefundConsumedDeltaCents,recredited.RefundConsumedDeltaCents)
+	require.Equal(t,consumed.MerchantPrincipalRemainingAfterCents,recredited.MerchantPrincipalRemainingBeforeCents)
+	require.Equal(t,consumed.MerchantPrincipalRemainingBeforeCents,recredited.MerchantPrincipalRemainingAfterCents)
+	require.Equal(t,-consumed.EscrowLiabilityDeltaCents,recredited.EscrowLiabilityDeltaCents)
+	require.Equal(t,-consumed.WalletPrincipalDeltaCents,recredited.WalletPrincipalDeltaCents)
+	require.Equal(t,-consumed.WalletOutgoingFeeDeltaCents,recredited.WalletOutgoingFeeDeltaCents)
+	require.Equal(t,-consumed.WalletBalanceDeltaCents,recredited.WalletBalanceDeltaCents)
+	require.Equal(t,-consumed.WalletReservedDeltaCents,recredited.WalletReservedDeltaCents)
+	require.Equal(t,-consumed.CustomerRefundedPrincipalDeltaCents,recredited.CustomerRefundedPrincipalDeltaCents)
+	require.Equal(t,-consumed.ProviderCashDeltaCents,recredited.ProviderCashDeltaCents)
+	require.Equal(t,consumed.RetainedCommissionCents,recredited.RetainedCommissionCents)
+	require.Zero(t,recredited.CommissionDeltaCents)
+	require.Equal(t,consumed.CommissionReview,recredited.CommissionReview)
+	if released {
+		require.Equal(t,"already_released_wallet_funded",recredited.ProjectedEscrowState)
+	} else {
+		require.Equal(t,"merchant_principal_restored_review",recredited.ProjectedEscrowState)
+	}
+	require.True(t,recredited.SandboxOnly)
+	require.False(t,recredited.SettlementAllowed)
+	require.False(t,recredited.RetryAllowed)
+	require.False(t,recredited.ReleaseAllowed)
+	historical,err := consumptionReader.LoadRefundEscrowConsumptionRehearsal(f.ctx,f.paymentID,id,debit.ID)
+	require.NoError(t,err)
+	require.Equal(t,consumed,historical)
 	_,err=sharedDB.Exec("UPDATE refund_settlement_rehearsals SET wallet_debit_cents=0 WHERE batch_id=$1",debit.ID)
 	require.ErrorContains(t,err,"immutable")
 	_,err=sharedDB.Exec("DELETE FROM refund_settlement_rehearsals WHERE batch_id=$1",reversal.ID)
@@ -445,4 +553,16 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,released bool) {
 	require.NoError(t,sharedDB.QueryRow("SELECT refunded_amount_cents, commission_cents FROM payments WHERE id = $1",f.paymentID).Scan(&refunded,&commission))
 	require.Zero(t,refunded)
 	require.Equal(t,int64(1000),commission)
+	var actualStatus string
+	var actualReleased,actualTotal,actualCommission int64
+	require.NoError(t,sharedDB.QueryRow("SELECT status,released_amount_cents,total_amount_cents,commission_cents FROM escrow_accounts WHERE id=$1",f.escrowID).Scan(&actualStatus,&actualReleased,&actualTotal,&actualCommission))
+	require.Equal(t,escrowStatus,actualStatus)
+	require.Equal(t,releasedPrincipal,actualReleased)
+	require.Equal(t,int64(49000),actualTotal)
+	require.Equal(t,int64(1000),actualCommission)
+	var holdID uuid.UUID
+	require.NoError(t,sharedDB.QueryRow("SELECT refund_hold_id FROM orders WHERE id=$1",f.orderID).Scan(&holdID))
+	require.Equal(t,id,holdID)
+	require.NoError(t,sharedDB.QueryRow("SELECT count(*) FROM refund_escrow_consumption_rehearsal WHERE refund_id=$1",id).Scan(&n))
+	require.Equal(t,2,n)
 }

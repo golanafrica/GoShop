@@ -61,3 +61,9 @@ ou libération avant validation indépendante.
 
 Migration 091 ajoutée au manifeste, 94 migrations au total ; aucun des 93 SQL
 précédents modifié. La CI doit appliquer toute la chaîne et tester son rejeu.
+
+## PR #186 — Modèle de consommation du principal
+
+La [migration 092](refund-escrow-consumption-rehearsal.md) complète ce diagnostic :
+consommation du principal distincte du montant libéré, inverse lié et
+commission à rapprocher. Aucune mutation du modèle escrow réel.
