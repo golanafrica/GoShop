@@ -285,7 +285,8 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 
 	// A shadow journal alone is insufficient: the consumption projection
 	// must refer to a committed atomic rehearsal (091).
-	consumptionReader := paymentpostgres.NewPaymentRepositoryPostgres(sharedDB)
+	consumptionReader,readerOK := paymentpostgres.NewPaymentRepositoryPostgres(sharedDB).(repository.RefundEscrowConsumptionRehearsalReader)
+	require.True(t,readerOK)
 	_,err = consumptionReader.LoadRefundEscrowConsumptionRehearsal(f.ctx,f.paymentID,id,debit.ID)
 	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
 
