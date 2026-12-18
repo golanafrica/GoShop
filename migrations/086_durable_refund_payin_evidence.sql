@@ -78,7 +78,7 @@ SELECT pi.refund_id, pi.payment_id, pi.shop_id, pi.local_reference,
       ELSE p.metadata->>'customer_number'
     END = pi.dest_number;
 
-CREATE TABLE refund_payin_evidence (
+CREATE TABLE IF NOT EXISTS refund_payin_evidence (
   refund_id UUID PRIMARY KEY REFERENCES refund_payout_identities(refund_id)
     REFERENCES refund_principal_reservations(refund_id),
   payment_id UUID NOT NULL REFERENCES payments(id),
@@ -102,7 +102,7 @@ CREATE TABLE refund_payin_evidence (
   UNIQUE (environment, organization_id, payin_project_id, payment_intent_id)
 );
 
-CREATE TABLE refund_payin_observations (
+CREATE TABLE IF NOT EXISTS refund_payin_observations (
   refund_id UUID NOT NULL REFERENCES refund_payin_evidence(refund_id),
   observed_at TIMESTAMPTZ NOT NULL,
   recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
@@ -111,7 +111,7 @@ CREATE TABLE refund_payin_observations (
 
 -- Called only before inserting proof/observation. NOWAIT makes a conflicting
 -- cancellation/settlement fail closed rather than waiting in reverse order.
-CREATE FUNCTION validate_refund_payin_capture(e refund_payin_evidence, observed TIMESTAMPTZ)
+CREATE OR REPLACE FUNCTION validate_refund_payin_capture(e refund_payin_evidence, observed TIMESTAMPTZ)
 RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
   IF observed IS NULL OR observed < clock_timestamp() - INTERVAL '2 minutes'
@@ -141,7 +141,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION protect_refund_payin_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION protect_refund_payin_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'UPDATE' THEN
     RAISE EXCEPTION 'refund pay-in evidence is immutable' USING ERRCODE = '23514';
@@ -157,10 +157,11 @@ BEGIN
   RETURN NEW;
 END;
 $$;
+DROP TRIGGER IF EXISTS trg_refund_payin_evidence ON refund_payin_evidence;
 CREATE TRIGGER trg_refund_payin_evidence BEFORE INSERT OR UPDATE OR DELETE ON refund_payin_evidence
 FOR EACH ROW EXECUTE FUNCTION protect_refund_payin_evidence();
 
-CREATE FUNCTION protect_refund_payin_observation() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION protect_refund_payin_observation() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE e refund_payin_evidence%ROWTYPE;
 BEGIN
   IF TG_OP = 'UPDATE' THEN
@@ -181,6 +182,7 @@ BEGIN
   RETURN NEW;
 END;
 $$;
+DROP TRIGGER IF EXISTS trg_refund_payin_observation ON refund_payin_observations;
 CREATE TRIGGER trg_refund_payin_observation BEFORE INSERT OR UPDATE OR DELETE ON refund_payin_observations
 FOR EACH ROW EXECUTE FUNCTION protect_refund_payin_observation();
 
