@@ -28,3 +28,7 @@ PR178 adds a read-only preflight diagnostic and a strict future-provider guarant
 ## PR185 — observation du coût et de la liquidité
 
 Le [diagnostic YengaPay](refund-yengapay-indicative-funding-2026-12-18.md) utilise uniquement le contrat public en lecture seule. Une configuration ou un solde ne constitue pas une garantie. Un SUCCESS observé peut être corrigé ; aucune écriture réelle n’est autorisée.
+
+## PR188 — préparation du contrôle de règlement
+
+Le [rapprochement 094](refund-treasury-readiness.md) compare chaque mouvement sandbox aux projections et à un éventuel relevé payout indépendant hypothétique, centralise les blocages et ne déduit aucune finalité ou autorisation de production.
