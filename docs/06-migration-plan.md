@@ -1,7 +1,7 @@
 # Plan de migration PostgreSQL — GoShop
 
-État contrôlé : branche de la PR #180 (`f4fa276`), 92 fichiers SQL,
-001 à 089 (variantes historiques comprises). Le manifeste
+État de la chaîne proposée : 93 fichiers SQL,
+001 à 090 (variantes historiques comprises). Le manifeste
 `migrations/manifest.txt` énumère tous les fichiers attendus.
 Les numéros historiques ne sont pas renumérotés et les SQL appliqués ne sont
 pas modifiés. Les PR de remboursements restent empilées et non fusionnées.
@@ -114,7 +114,7 @@ n'entreprend aucune adoption de l'historique existant.
 
 ## Ajouter une migration
 
-- Ajouter le prochain fichier (090 après 089 dans cette branche) ET sa
+- Ajouter le prochain fichier (091 après 090 dans cette branche) ET sa
   ligne dans `migrations/manifest.txt`, dans l'ordre lexicographique.
 - Ne pas changer les bytes des fichiers déjà appliqués (y compris les fins
   de ligne). Utiliser une migration corrective additive.

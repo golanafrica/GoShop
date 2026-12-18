@@ -36,3 +36,7 @@ fixture in the test database (as with other isolated test-shop fixtures).
 No live payout or actual provider proof is tested. The subsequent accounting
 design must establish independently verified cash movement, an atomic ledger
 model and a safe compensating procedure for late corrections before release.
+
+## Suite : journal miroir 090
+
+Voir [journal miroir sandbox](refund-payout-shadow-journal.md). Aucune écriture réelle ni libération de fonds.

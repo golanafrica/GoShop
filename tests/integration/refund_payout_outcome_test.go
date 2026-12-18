@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -30,7 +31,18 @@ func hasUncertainRefundFixture(t *testing.T, paymentID uuid.UUID) bool {
 	return exists
 }
 
+type refundShadowTreasuryReaderFunc func(context.Context, entity.RefundShadowJournalExpectation) (*entity.RefundShadowTreasuryEvidence,error)
+
+func (f refundShadowTreasuryReaderFunc) ReadRefundShadowTreasuryMovement(ctx context.Context, x entity.RefundShadowJournalExpectation) (*entity.RefundShadowTreasuryEvidence,error) {
+	return f(ctx,x)
+}
+
 func TestRefundPayoutOutcome_CommittedFenceAndLateCorrection(t *testing.T) {
+	t.Run("held escrow",func(t *testing.T){testRefundPayoutOutcomeAndShadowJournal(t,false)})
+	t.Run("released escrow",func(t *testing.T){testRefundPayoutOutcomeAndShadowJournal(t,true)})
+}
+
+func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,released bool) {
 	// The test database already contains independently named test shops.
 	// This explicit opt-in retains the terminal quarantine fixture rather
 	// than disable immutable financial constraints to delete it.
@@ -43,6 +55,12 @@ func TestRefundPayoutOutcome_CommittedFenceAndLateCorrection(t *testing.T) {
 		WHERE id = $1
 	`,f.paymentID,payinRef)
 	require.NoError(t,err)
+	walletBalance,escrowContribution,merchantPrincipal := int64(2200),int64(48000),int64(2000)
+	if released {
+		_,err = sharedDB.Exec("UPDATE escrow_accounts SET status = 'released', released_amount_cents = 48000 WHERE id = $1",f.escrowID)
+		require.NoError(t,err)
+		walletBalance,escrowContribution,merchantPrincipal = 50200,0,50000
+	}
 	id,owner := requestPrincipalFixture(t,f,0,true)
 	t.Cleanup(func() {
 		if hasUncertainRefundFixture(t,f.paymentID) {
@@ -59,7 +77,7 @@ func TestRefundPayoutOutcome_CommittedFenceAndLateCorrection(t *testing.T) {
 			require.NoError(t,err)
 		}
 	})
-	_,err = sharedDB.Exec("INSERT INTO merchant_wallets (shop_id,balance_cents) VALUES ($1,2200)",f.shopID)
+	_,err = sharedDB.Exec("INSERT INTO merchant_wallets (shop_id,balance_cents) VALUES ($1,$2)",f.shopID,walletBalance)
 	require.NoError(t,err)
 	_,err = f.uc.ReserveRefundPrincipalByOwner(f.ctx,f.paymentID,id,owner)
 	require.NoError(t,err)
@@ -111,12 +129,29 @@ func TestRefundPayoutOutcome_CommittedFenceAndLateCorrection(t *testing.T) {
 	require.ErrorIs(t,err,repository.ErrRefundPayoutOutcomeReview)
 	_,err = uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,uuid.New(),noRead)
 	require.ErrorIs(t,err,repository.ErrRefundPayoutOutcomeReview)
+	noTreasuryRead := refundShadowTreasuryReaderFunc(func(context.Context,entity.RefundShadowJournalExpectation)(*entity.RefundShadowTreasuryEvidence,error){
+		t.Error("treasury reader reached without eligible journal context")
+		return nil,repository.ErrRefundShadowJournalReview
+	})
+	_,err=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowDebit,noTreasuryRead)
+	require.ErrorIs(t,err,repository.ErrRefundShadowJournalReview)
+	makeProof := func(x entity.RefundShadowJournalExpectation)*entity.RefundShadowTreasuryEvidence{
+		now:=time.Now().UTC()
+		return &entity.RefundShadowTreasuryEvidence{
+			Scope:x.Scope,ProviderPayoutID:x.ProviderPayoutID,LocalReference:x.LocalReference,Kind:x.Kind,
+			MovementRef:"treasury-"+x.Kind+"-"+id.String(),OriginalMovementRef:x.OriginalMovementRef,
+			Currency:x.Currency,AmountCents:x.TreasuryAmountCents,MovementAt:now,ObservedAt:now,
+		}
+	}
+	treasury:=refundShadowTreasuryReaderFunc(func(_ context.Context,x entity.RefundShadowJournalExpectation)(*entity.RefundShadowTreasuryEvidence,error){
+		return makeProof(x),nil
+	})
 	providerID := "YPPO-"+id.String()
 	makeObservation := func(x entity.RefundPayoutOutcomeExpectation,status string)*entity.RefundPayoutOutcomeObservation{
 		return &entity.RefundPayoutOutcomeObservation{
 			Scope:x.Scope,LocalReference:x.LocalReference,ProviderPayoutID:providerID,
 			Currency:x.Currency,Destination:x.Destination,PrincipalCents:x.PrincipalCents,
-			Status:status,OutgoingFeeCents:200,ObservedAt:time.Now().UTC(),
+			Status:status,OutgoingFeeCents:100,ObservedAt:time.Now().UTC(),
 		}
 	}
 	_,err = uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,claim.ID,refundOutcomeReaderFunc(func(_ context.Context,x entity.RefundPayoutOutcomeExpectation)(*entity.RefundPayoutOutcomeObservation,error){
@@ -155,6 +190,94 @@ func TestRefundPayoutOutcome_CommittedFenceAndLateCorrection(t *testing.T) {
 	}))
 	require.ErrorIs(t,err,repository.ErrRefundPayoutOutcomeIdentityConflict)
 
+	// Neither provider SUCCESS alone nor a mismatched cash movement books a batch.
+	_,err=uc.RecordRefundPayoutShadowJournal(foreign,f.paymentID,id,claim.ID,entity.RefundShadowDebit,noTreasuryRead)
+	require.ErrorIs(t,err,repository.ErrRefundShadowJournalReview)
+	_,err=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowDebit,refundShadowTreasuryReaderFunc(func(_ context.Context,x entity.RefundShadowJournalExpectation)(*entity.RefundShadowTreasuryEvidence,error){
+		p:=makeProof(x)
+		p.AmountCents++
+		return p,nil
+	}))
+	require.ErrorIs(t,err,repository.ErrRefundShadowJournalReview)
+	_,err=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowDebit,refundShadowTreasuryReaderFunc(func(_ context.Context,x entity.RefundShadowJournalExpectation)(*entity.RefundShadowTreasuryEvidence,error){
+		p:=makeProof(x)
+		p.Scope.ProjectID="other-project"
+		return p,nil
+	}))
+	require.ErrorIs(t,err,repository.ErrRefundShadowJournalReview)
+	loadRepo,ok:=f.repo.(repository.RefundShadowJournalRepository)
+	require.True(t,ok)
+	x,err:=loadRepo.LoadRefundShadowJournalExpectation(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowDebit)
+	require.NoError(t,err)
+	tx,err:=f.manager.BeginTx(f.ctx)
+	require.NoError(t,err)
+	defer tx.Rollback()
+	wr,ok:=f.repo.WithTX(tx).(repository.RefundShadowJournalRepository)
+	require.True(t,ok)
+	_,err=wr.RecordRefundShadowJournalBatch(f.ctx,*x,*makeProof(*x))
+	require.NoError(t,err)
+	require.NoError(t,tx.Rollback())
+	require.NoError(t,sharedDB.QueryRow("SELECT count(*) FROM refund_payout_shadow_batches WHERE refund_id=$1",id).Scan(&n))
+	require.Zero(t,n)
+
+	// Two independent readers observe the same movement before either writes.
+	// Only one committed batch may survive, even under competing transactions.
+	ctx,cancel:=context.WithTimeout(f.ctx,10*time.Second)
+	defer cancel()
+	ready:=make(chan struct{},2)
+	release:=make(chan struct{})
+	concurrentReader:=refundShadowTreasuryReaderFunc(func(ctx context.Context,x entity.RefundShadowJournalExpectation)(*entity.RefundShadowTreasuryEvidence,error){
+		ready<-struct{}{}
+		select {
+		case <-release:
+			return makeProof(x),nil
+		case <-ctx.Done():
+			return nil,ctx.Err()
+		}
+	})
+	type journalResult struct { batch *entity.RefundShadowJournalBatch; err error }
+	results:=make(chan journalResult,2)
+	for i:=0;i<2;i++{
+		go func(){
+			b,e:=uc.RecordRefundPayoutShadowJournal(ctx,f.paymentID,id,claim.ID,entity.RefundShadowDebit,concurrentReader)
+			results<-journalResult{b,e}
+		}()
+	}
+	for i:=0;i<2;i++{
+		select {
+		case <-ready:
+		case <-ctx.Done(): t.Fatal("concurrent readers did not reach barrier")
+		}
+	}
+	close(release)
+	var debit *entity.RefundShadowJournalBatch
+	for i:=0;i<2;i++{
+		res:=<-results
+		if res.err==nil{
+			require.Nil(t,debit)
+			debit=res.batch
+		}else{
+			require.True(t,errors.Is(res.err,repository.ErrRefundShadowJournalReview)||errors.Is(res.err,repository.ErrRefundShadowJournalExists),res.err)
+		}
+	}
+	require.NotNil(t,debit)
+	require.True(t,debit.SandboxOnly)
+	require.False(t,debit.SettlementAllowed)
+	require.False(t,debit.RetryAllowed)
+	require.Equal(t,int64(50000),debit.PrincipalCents)
+	require.Equal(t,escrowContribution,debit.EscrowContributionCents)
+	require.Equal(t,merchantPrincipal,debit.MerchantPrincipalCents)
+	require.Equal(t,int64(1000),debit.OriginalFeesCents)
+	require.Equal(t,int64(1000),debit.RetainedCommissionCents)
+	require.Equal(t,int64(100),debit.OutgoingFeeCents)
+	require.Equal(t,int64(50100),debit.TreasuryAmountCents)
+	var dr,cr int64
+	require.NoError(t,sharedDB.QueryRow("SELECT sum(debit_cents)::bigint,sum(credit_cents)::bigint FROM refund_payout_shadow_journal_lines WHERE batch_id=$1",debit.ID).Scan(&dr,&cr))
+	require.Equal(t,int64(50100),dr)
+	require.Equal(t,dr,cr)
+	_,err=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowDebit,noTreasuryRead)
+	require.ErrorIs(t,err,repository.ErrRefundShadowJournalExists)
+
 	// A correction can arrive without independently verified project credit.
 	// Both terminal states survive, and a subsequent SUCCESS replay cannot
 	// erase the conflict or unlock any funds.
@@ -166,14 +289,38 @@ func TestRefundPayoutOutcome_CommittedFenceAndLateCorrection(t *testing.T) {
 	require.Equal(t,entity.RefundPayoutOutcomeConflict,review.Status)
 	require.Equal(t,int64(2),review.FactCount)
 	require.False(t,review.FullRecreditObserved)
+	_,err=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowRecredit,noTreasuryRead)
+	require.ErrorIs(t,err,repository.ErrRefundShadowJournalReview)
 	review,err=uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,claim.ID,refundOutcomeReaderFunc(func(_ context.Context,x entity.RefundPayoutOutcomeExpectation)(*entity.RefundPayoutOutcomeObservation,error){
 		o:=makeObservation(x,"FAILED")
-		credit:=int64(50200)
+		credit:=int64(50100)
 		o.RecreditedCents=&credit
 		return o,nil
 	}))
 	require.NoError(t,err)
 	require.True(t,review.FullRecreditObserved)
+	_,err=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowRecredit,refundShadowTreasuryReaderFunc(func(_ context.Context,x entity.RefundShadowJournalExpectation)(*entity.RefundShadowTreasuryEvidence,error){
+		p:=makeProof(x)
+		p.OriginalMovementRef="unrelated-debit"
+		return p,nil
+	}))
+	require.ErrorIs(t,err,repository.ErrRefundShadowJournalReview)
+	reversal,err:=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowRecredit,treasury)
+	require.NoError(t,err)
+	require.Equal(t,debit.ID,reversal.ReversesBatchID)
+	require.Equal(t,debit.TreasuryAmountCents,reversal.TreasuryAmountCents)
+	require.NoError(t,sharedDB.QueryRow("SELECT sum(debit_cents)::bigint,sum(credit_cents)::bigint FROM refund_payout_shadow_journal_lines WHERE batch_id=$1",reversal.ID).Scan(&dr,&cr))
+	require.Equal(t,int64(50100),dr)
+	require.Equal(t,dr,cr)
+	require.NoError(t,sharedDB.QueryRow("SELECT count(*) FROM (SELECT account_code FROM refund_payout_shadow_journal_lines WHERE refund_id=$1 GROUP BY account_code HAVING sum(debit_cents-credit_cents)<>0) x",id).Scan(&n))
+	require.Zero(t,n)
+	var net int64
+	var status string
+	require.NoError(t,sharedDB.QueryRow("SELECT shadow_net_debit_cents,shadow_status FROM refund_payout_shadow_journal_review WHERE refund_id=$1",id).Scan(&net,&status))
+	require.Zero(t,net)
+	require.Equal(t,"shadow_recredited_review_required",status)
+	_,err=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowRecredit,noTreasuryRead)
+	require.ErrorIs(t,err,repository.ErrRefundShadowJournalExists)
 	require.Equal(t,entity.RefundPayoutOutcomeConflict,review.Status)
 	review,err=uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,claim.ID,success)
 	require.NoError(t,err)
@@ -207,7 +354,13 @@ func TestRefundPayoutOutcome_CommittedFenceAndLateCorrection(t *testing.T) {
 	_,err=sharedDB.Exec("UPDATE refund_principal_reservations SET status = 'released', released_at = NOW() WHERE refund_id = $1",id)
 	require.Error(t,err)
 	require.ErrorIs(t,uc.CancelRefundRequest(f.ctx,f.paymentID,id),repository.ErrRefundDispatchUncertain)
-	assertPrincipalWallet(t,f.shopID,2200,0,0,2200)
+	_,err=sharedDB.Exec("UPDATE refund_payout_shadow_batches SET outgoing_fee_cents=0 WHERE batch_id=$1",debit.ID)
+	require.ErrorContains(t,err,"immutable")
+	_,err=sharedDB.Exec("DELETE FROM refund_payout_shadow_batches WHERE batch_id=$1",reversal.ID)
+	require.ErrorContains(t,err,"immutable")
+	require.NoError(t,sharedDB.QueryRow("SELECT count(*) FROM refund_payout_shadow_batches WHERE refund_id=$1",id).Scan(&n))
+	require.Equal(t,2,n)
+	assertPrincipalWallet(t,f.shopID,walletBalance,0,0,walletBalance)
 	require.NoError(t,sharedDB.QueryRow("SELECT count(*) FROM wallet_transactions WHERE shop_id = $1",f.shopID).Scan(&n))
 	require.Zero(t,n)
 	var refunded,commission int64
