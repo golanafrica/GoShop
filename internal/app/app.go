@@ -1548,6 +1548,8 @@ func (a *App) setupRouter() {
 			r.Get("/disputes", middl.ErrorHandler(disputeHandler.GetAllDisputes))
 			r.Get("/disputes/{id}", middl.ErrorHandler(disputeHandler.GetDisputeByID))
 			r.Post("/disputes/{id}/resolve", middl.ErrorHandler(disputeHandler.ResolveDispute))
+			r.Post("/disputes/{id}/merchant-fault-refund", middl.ErrorHandler(disputeHandler.AdjudicateMerchantFaultRefund))
+			r.Get("/disputes/{id}/merchant-fault-refund", middl.ErrorHandler(disputeHandler.GetMerchantFaultRefundAdjudication))
 			r.Post("/orders/{id}/dispute/resolve", middl.ErrorHandler(disputeHandler.ResolveOrderByDispute))
 
 			r.Route("/delivery-zones", func(r chi.Router) {

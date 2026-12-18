@@ -97,6 +97,18 @@ func (uc *ResolveDisputeUsecase) Execute(ctx context.Context, req *ResolveDisput
 		return nil, ErrDisputeAlreadyResolved
 	}
 
+	// An adjudicated merchant-fault refund must not be finalized through the
+	// legacy path. The database trigger and order hold cover concurrent writes.
+	if adjudications, ok := uc.paymentRepo.(repository.RefundDisputeAdjudicationRepository); ok {
+		active, err := adjudications.HasActiveRefundDisputeAdjudication(ctx, dispute.ID)
+		if err != nil {
+			return nil, fmt.Errorf("check refund adjudication: %w", err)
+		}
+		if active {
+			return nil, repository.ErrRefundResponsibilityReview
+		}
+	}
+
 	orderIDStr := dispute.OrderID.String()
 	escrow, err := uc.escrowRepo.FindByOrderID(ctx, orderIDStr)
 	if err != nil {
