@@ -62,6 +62,21 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 			return resp, nil
 		}
 	}
+	// A principal-only reservation is not a quote, and its own hold must
+	// not be counted as a new merchant shortfall. No fee/dispatch claim.
+	if s.PrincipalReserved > 0 {
+		if released || s.EscrowStatus != entity.EscrowAccountFundsHeld ||
+			s.PrincipalReserved != r.AmountCents || s.PrincipalMerchantReserved < 0 ||
+			s.PrincipalMerchantReserved > s.PrincipalReserved ||
+			s.PrincipalEscrowReserved != s.PrincipalReserved-s.PrincipalMerchantReserved {
+			return resp, nil
+		}
+		resp.PrincipalReservedCents = s.PrincipalReserved
+		resp.PrincipalEscrowReservedCents = s.PrincipalEscrowReserved
+		resp.PrincipalMerchantReservedCents = s.PrincipalMerchantReserved
+		resp.FundingBlocker = "outgoing_fees_and_provider_verification_required"
+		return resp, nil
+	}
 	available := entity.RefundMerchantAvailable(s.MerchantBalance, s.MerchantHeld, s.MerchantDebt, s.MerchantFrozen)
 	q, err := entity.QuoteFirstOrderRefund(s.Gross, s.ProviderFees, s.EscrowCommission, r.AmountCents, available, released)
 	if err != nil {

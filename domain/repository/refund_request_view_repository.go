@@ -25,6 +25,7 @@ type RefundRequestSnapshot struct {
 	EscrowTotal, EscrowReleased, EscrowCommission int64
 	MerchantBalance, MerchantHeld, MerchantDebt int64
 	MerchantFrozen bool
+	PrincipalReserved, PrincipalEscrowReserved, PrincipalMerchantReserved int64
 }
 
 type RefundRequestViewRepository interface {

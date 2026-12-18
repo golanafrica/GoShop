@@ -17,6 +17,9 @@ type RefundRequestResponse struct {
 	AmountCents int64 `json:"amount_cents"`
 	FundingStatus string `json:"funding_status"`
 	ProtectedEscrowCents int64 `json:"protected_escrow_cents"`
+	PrincipalReservedCents int64 `json:"principal_reserved_cents,omitempty"`
+	PrincipalEscrowReservedCents int64 `json:"principal_escrow_reserved_cents,omitempty"`
+	PrincipalMerchantReservedCents int64 `json:"principal_merchant_reserved_cents,omitempty"`
 	FundingQuote *entity.RefundFundingQuote `json:"funding_quote,omitempty"`
 	FundingBlocker string `json:"funding_blocker,omitempty"`
 	CreatedAt time.Time `json:"created_at"`

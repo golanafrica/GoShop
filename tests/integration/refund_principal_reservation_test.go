@@ -1,0 +1,184 @@
+package integration
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	paymentdto "Goshop/application/dto/payment_dto"
+	"Goshop/domain/entity"
+	"Goshop/domain/repository"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+)
+
+func requestPrincipalFixture(t *testing.T, f protectedRefundFixture, amount int64) (uuid.UUID, uuid.UUID) {
+	t.Helper()
+	_, err := sharedDB.Exec("UPDATE payments SET commission_cents = 1000 WHERE id = $1", f.paymentID)
+	require.NoError(t, err)
+	var owner uuid.UUID
+	require.NoError(t, sharedDB.QueryRow("SELECT owner_id FROM shops WHERE id = $1", f.shopID).Scan(&owner))
+	resp, err := f.uc.Execute(f.ctx, &paymentdto.RefundPaymentRequest{
+		PaymentID: f.paymentID.String(), IdempotencyKey: uuid.NewString(), AmountCents: amount,
+	})
+	require.NoError(t, err)
+	id := uuid.MustParse(resp.RefundRequestID)
+	t.Cleanup(func() {
+		var status string
+		require.NoError(t, sharedDB.QueryRow("SELECT status FROM payment_refunds WHERE id = $1", id).Scan(&status))
+		if status == "requested" {
+			require.NoError(t, f.uc.CancelRefundRequest(f.ctx, f.paymentID, id))
+		}
+		_, err := sharedDB.Exec("DELETE FROM refund_principal_reservations WHERE refund_id = $1 AND status = 'released'", id)
+		require.NoError(t, err)
+		_, err = sharedDB.Exec("DELETE FROM merchant_wallets WHERE shop_id = $1", f.shopID)
+		require.NoError(t, err)
+	})
+	return id, owner
+}
+
+func assertPrincipalWallet(t *testing.T, shopID uuid.UUID, balance, held, debt, reserved int64) {
+	t.Helper()
+	var b, h, d, r int64
+	require.NoError(t, sharedDB.QueryRow(`
+		SELECT balance_cents, held_cents, debt_cents, refund_reserved_cents FROM merchant_wallets WHERE shop_id = $1
+	`, shopID).Scan(&b, &h, &d, &r))
+	require.Equal(t, balance, b)
+	require.Equal(t, held, h)
+	require.Equal(t, debt, d)
+	require.Equal(t, reserved, r)
+}
+
+func TestRefundPrincipal_AtomicOwnerReservationAndCancellation(t *testing.T) {
+	f := setupProtectedRefund(t)
+	id, owner := requestPrincipalFixture(t, f, 0)
+	_, err := sharedDB.Exec(`
+		INSERT INTO merchant_wallets (shop_id, balance_cents, held_cents, debt_cents)
+		VALUES ($1, 10000, 9000, 500)
+	`, f.shopID)
+	require.NoError(t, err)
+
+	_, err = f.uc.ReserveRefundPrincipalByOwner(f.ctx, f.paymentID, id, uuid.New())
+	require.ErrorIs(t, err, repository.ErrRefundOwnerRequired)
+	_, err = f.uc.ReserveRefundPrincipalByOwner(f.ctx, f.paymentID, id, owner)
+	require.ErrorIs(t, err, repository.ErrRefundPrincipalInsufficient)
+	assertPrincipalWallet(t, f.shopID, 10000, 9000, 500, 0)
+	var n int
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM refund_principal_reservations WHERE refund_id = $1", id).Scan(&n))
+	require.Zero(t, n)
+
+	_, err = sharedDB.Exec("UPDATE merchant_wallets SET balance_cents = 10500 WHERE shop_id = $1", f.shopID)
+	require.NoError(t, err)
+
+	// Simulate a crash/rollback after writing the reservation and wallet hold.
+	tx, err := f.manager.BeginTx(f.ctx)
+	require.NoError(t, err)
+	repo, ok := f.repo.WithTX(tx).(repository.RefundPrincipalReservationRepository)
+	require.True(t, ok)
+	_, err = repo.ReserveRefundPrincipal(f.ctx, f.paymentID, id, owner)
+	require.NoError(t, err)
+	require.NoError(t, tx.Rollback())
+	assertPrincipalWallet(t, f.shopID, 10500, 9000, 500, 0)
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM refund_principal_reservations WHERE refund_id = $1", id).Scan(&n))
+	require.Zero(t, n)
+
+	// Concurrent requests serialize on payment/order/refund and must hold once.
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	type result struct {
+		r *entity.RefundPrincipalReservation
+		err error
+	}
+	results := make(chan result, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			r, err := f.uc.ReserveRefundPrincipalByOwner(ctx, f.paymentID, id, owner)
+			results <- result{r: r, err: err}
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		res := <-results
+		require.NoError(t, res.err)
+		require.NotNil(t, res.r)
+		require.Equal(t, int64(50000), res.r.PrincipalCents)
+		require.Equal(t, int64(49000), res.r.EscrowContributionCents)
+		require.Equal(t, int64(1000), res.r.MerchantHoldCents)
+		require.Equal(t, int64(1000), res.r.CommissionReversalCents)
+	}
+	assertPrincipalWallet(t, f.shopID, 10500, 9000, 500, 1000)
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM refund_principal_reservations WHERE refund_id = $1", id).Scan(&n))
+	require.Equal(t, 1, n)
+
+	view, err := f.uc.GetRefundRequest(f.ctx, f.paymentID, id, owner)
+	require.NoError(t, err)
+	require.Equal(t, int64(50000), view.PrincipalReservedCents)
+	require.Equal(t, int64(1000), view.PrincipalMerchantReservedCents)
+	require.Equal(t, int64(49000), view.PrincipalEscrowReservedCents)
+	require.Nil(t, view.FundingQuote)
+	require.Equal(t, "outgoing_fees_and_provider_verification_required", view.FundingBlocker)
+
+	// Direct/stale balance and refund state writes cannot consume the hold.
+	_, err = sharedDB.Exec("UPDATE merchant_wallets SET balance_cents = 9999 WHERE shop_id = $1", f.shopID)
+	require.Error(t, err)
+	_, err = sharedDB.Exec("UPDATE merchant_wallets SET refund_reserved_cents = 0 WHERE shop_id = $1", f.shopID)
+	require.ErrorContains(t, err, "refund principal counter mismatch")
+	_, err = sharedDB.Exec("DELETE FROM merchant_wallets WHERE shop_id = $1", f.shopID)
+	require.ErrorContains(t, err, "reserved refund principal cannot be deleted")
+	_, err = sharedDB.Exec("INSERT INTO refund_principal_reservations SELECT * FROM refund_principal_reservations WHERE refund_id = $1 ON CONFLICT DO NOTHING", id)
+	require.NoError(t, err)
+	assertPrincipalWallet(t, f.shopID, 10500, 9000, 500, 1000)
+	_, err = sharedDB.Exec("UPDATE payment_refunds SET status = 'pending' WHERE id = $1", id)
+	require.ErrorContains(t, err, "refund principal is still reserved")
+	_, err = sharedDB.Exec("UPDATE refund_principal_reservations SET status = 'released', released_at = NOW() WHERE refund_id = $1", id)
+	require.ErrorContains(t, err, "refund principal release requires cancellation")
+	_, err = sharedDB.Exec("UPDATE escrow_accounts SET status = 'released', released_amount_cents = 48000 WHERE id = $1", f.escrowID)
+	require.ErrorContains(t, err, "protected by an unresolved refund")
+	assertPrincipalWallet(t, f.shopID, 10500, 9000, 500, 1000)
+
+	// An unrelated ordinary hold release leaves the separate refund pool intact.
+	_, err = sharedDB.Exec("UPDATE merchant_wallets SET held_cents = 8500 WHERE shop_id = $1", f.shopID)
+	require.NoError(t, err)
+	assertPrincipalWallet(t, f.shopID, 10500, 8500, 500, 1000)
+
+	cancelTx, err := f.manager.BeginTx(f.ctx)
+	require.NoError(t, err)
+	cr, ok := f.repo.WithTX(cancelTx).(repository.RefundRequestCancellationRepository)
+	require.True(t, ok)
+	require.NoError(t, cr.CancelUnsubmittedRefundRequest(f.ctx, f.paymentID, id, &owner))
+	require.NoError(t, cancelTx.Rollback())
+	assertPrincipalWallet(t, f.shopID, 10500, 8500, 500, 1000)
+
+	require.NoError(t, f.uc.CancelRefundRequestByOwner(f.ctx, f.paymentID, id, owner))
+	require.NoError(t, f.uc.CancelRefundRequestByOwner(f.ctx, f.paymentID, id, owner))
+	assertPrincipalWallet(t, f.shopID, 10500, 8500, 500, 0)
+	var status string
+	require.NoError(t, sharedDB.QueryRow("SELECT status FROM refund_principal_reservations WHERE refund_id = $1", id).Scan(&status))
+	require.Equal(t, "released", status)
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM wallet_transactions WHERE shop_id = $1", f.shopID).Scan(&n))
+	require.Zero(t, n)
+	p, err := f.repo.FindByID(f.ctx, f.paymentID)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), p.RefundedAmountCents)
+	require.Equal(t, entity.PaymentStatusSuccess, p.Status)
+}
+
+func TestRefundPrincipal_EscrowOnlyAndReleasedEscrow(t *testing.T) {
+	t.Run("escrow only requires no wallet", func(t *testing.T) {
+		f := setupProtectedRefund(t)
+		id, owner := requestPrincipalFixture(t, f, 10000)
+		r, err := f.uc.ReserveRefundPrincipalByOwner(f.ctx, f.paymentID, id, owner)
+		require.NoError(t, err)
+		require.Equal(t, int64(10000), r.EscrowContributionCents)
+		require.Zero(t, r.MerchantHoldCents)
+		require.NoError(t, f.uc.CancelRefundRequestByOwner(f.ctx, f.paymentID, id, owner))
+	})
+	t.Run("released escrow requires review", func(t *testing.T) {
+		f := setupProtectedRefund(t)
+		_, err := sharedDB.Exec("UPDATE escrow_accounts SET status = 'released', released_amount_cents = 48000 WHERE id = $1", f.escrowID)
+		require.NoError(t, err)
+		id, owner := requestPrincipalFixture(t, f, 0)
+		_, err = f.uc.ReserveRefundPrincipalByOwner(f.ctx, f.paymentID, id, owner)
+		require.ErrorIs(t, err, repository.ErrRefundPrincipalReview)
+	})
+}
