@@ -31,6 +31,7 @@ type RefundRequestSnapshot struct {
 	FaultOutgoingFeeCap int64
 	PrincipalFeeReserved int64
 	PrincipalFaultApproved bool
+	PrincipalEscrowAlreadyReleased bool
 }
 
 type RefundRequestViewRepository interface {

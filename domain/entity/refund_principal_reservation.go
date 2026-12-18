@@ -18,6 +18,7 @@ type RefundPrincipalReservation struct {
 	EscrowContributionCents int64
 	MerchantHoldCents       int64
 	MerchantFeeHoldCents    int64
+	EscrowAlreadyReleased   bool
 	FaultDecisionID          uuid.NullUUID
 	GrossCents              int64
 	OriginalFeesCents       int64

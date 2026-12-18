@@ -40,7 +40,8 @@ func (r *PaymentRepositoryPostgres) FindRefundRequestSnapshot(ctx context.Contex
 		       COALESCE(rsv.principal_cents, 0), COALESCE(rsv.escrow_contribution_cents, 0),
 		       COALESCE(rsv.merchant_hold_cents, 0), COALESCE(pi.local_reference, ''),
 		       (fd.refund_id IS NOT NULL AND d.id IS NOT NULL), COALESCE(fd.outgoing_fee_cap_cents, 0),
-		       COALESCE(rsv.merchant_fee_hold_cents, 0), COALESCE(rsv.fault_decision_id = rf.id, FALSE)
+		       COALESCE(rsv.merchant_fee_hold_cents, 0), COALESCE(rsv.fault_decision_id = rf.id, FALSE),
+		       COALESCE(rsv.escrow_already_released, FALSE)
 		FROM payment_refunds rf
 		JOIN payments p ON p.id = rf.payment_id AND p.shop_id = rf.shop_id
 		JOIN shops sh ON sh.id = p.shop_id AND sh.owner_id = $4 AND sh.is_active = TRUE
@@ -75,7 +76,7 @@ func (r *PaymentRepositoryPostgres) FindRefundRequestSnapshot(ctx context.Contex
 		&s.PaidPaymentCount, &s.EscrowCount, &s.EscrowStatus, &s.EscrowTotal, &s.EscrowReleased,
 		&s.EscrowCommission, &s.MerchantBalance, &s.MerchantHeld, &s.MerchantDebt, &s.MerchantFrozen,
 		&s.PrincipalReserved, &s.PrincipalEscrowReserved, &s.PrincipalMerchantReserved, &s.PayoutLocalReference,
-		&s.FaultApproved, &s.FaultOutgoingFeeCap, &s.PrincipalFeeReserved, &s.PrincipalFaultApproved,
+		&s.FaultApproved, &s.FaultOutgoingFeeCap, &s.PrincipalFeeReserved, &s.PrincipalFaultApproved, &s.PrincipalEscrowAlreadyReleased,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, repository.ErrRefundRequestNotFound

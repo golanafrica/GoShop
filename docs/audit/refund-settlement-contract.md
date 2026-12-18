@@ -1,21 +1,24 @@
-# Refund accounting policy and operational guard (audit PR-05C)
+# Refund accounting policy and operational guard
 
-## Validated by GoShop owner
+## Current confirmed rules (supersedes the former proportional commission policy)
 
-- Customer refund is the requested gross amount; the merchant bears original YengaPay fees that are not returned.
-- Reverse the GoShop commission proportionally to the refunded amount, using cumulative integer floor rounding.
-- Do not advance money on behalf of a merchant with insufficient available funds; wait for funding.
-- Outgoing payout fees and terminal provider confirmation still require an authoritative PSP contract.
+For a merchant-at-fault finding:
+- Pay the complete adjudicated customer principal, i.e. verified gross charge for a full refund.
+- The merchant bears original YengaPay fees not returned and outgoing refund fees.
+- Preserve the full original GoShop commission. No platform contribution or advance.
+- Without an explicit matching admin finding, stop for manual review.
+- Reserve the approved outgoing fee ceiling explicitly; it is not an actual provider quote.
 
-## Owner management
-- POST /api/payments/{id}/refund: owner only, records intent.
-- GET /api/payments/{id}/refunds/{refund_id}: owner only, retrieves status and provisional funding quote when the original ordinary order/payment/escrow values match.
-- POST /api/payments/{id}/refunds/{refund_id}/cancel: owner only, idempotently cancels an unsubmitted intent and clears its matching hold. HTTP 204. The cancellation actor and time are persisted; ambiguous provider outcomes are not cancellable.
+## Funding estimates vs reservations (no money moved)
 
-## Funding estimates (no money moved)
+Original gross G, original PSP fee F, original commission C, agreed refund R, approved outgoing fee ceiling K.
 
-Original gross G, stored original PSP fees F, original commission C, refund R, commission reversal CR = floor(C*(prior+R)/G)-floor(C*prior/G).
+Before release, merchant-funded escrow contributes min(R, G-F-C); the merchant wallet reserves R minus that escrow contribution plus K. After a matched full release, escrow contributes zero and the merchant wallet reserves the entire R+K. Never charge the already reflected initial fee a second time. No commission reversal. Available wallet excludes held funds, debt and existing refund reservations. Missing/insufficient wallet coverage blocks preparation. Prior partial refunds and ambiguous escrow histories remain review-only.
 
-Before release, escrow contributes min(R, G-F-(C-CR)); merchant wallet covers the remainder. After release, merchant contributes R-CR and platform contributes CR. No double charging original fees. Available merchant wallet excludes held funds, existing debt and frozen balances. Outstanding merchant contribution produces merchant_funds_required. Quotes are available for first requests on uniquely matched ordinary-order escrows only; historical partial refunds and credit/tontine remain review-only.
+Merchant owners can inspect an intent or cancel an unadjudicated unsent request; an adjudicated intent cannot be cancelled by the owner. Internal cancellation of never-submitted requests releases the corresponding local holds and clears the marker atomically. No provider submission is enabled.
 
-A quote is not a reserved balance, evidence of provider fees, commission collection, external liquidity, or authorization to dispatch. No outgoing transfer fee is assumed. dispatch_allowed is always false until the funding reservation and verified provider settlement path exist. Do not enable a real refund sender without an authoritative payout response and status-correlation contract.
+## External evidence
+
+The read-only merchant-payment lookup must correlate the original YengaPay pay-in to the local payment, approved refund, tenant, environment, project, currency, original payer, method, net amount and fees. If the provider's verified charge differs from stored gross, stop; never silently overwrite a historical ledger. Missing or conflicting response fields also require review.
+
+See refund-merchant-fault-funding.md for PR174, refund-post-release-and-payin-verification.md for PR175. No actual refund can be dispatched until authoritative outgoing-fee and liquidity safeguards, a durable dispatch claim and verified binding/settlement are implemented.

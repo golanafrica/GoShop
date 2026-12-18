@@ -244,6 +244,15 @@ func (uc *ResolveDisputeUsecase) Execute(ctx context.Context, req *ResolveDisput
 			return nil, fmt.Errorf("failed to find payments for order: %w", err)
 		}
 
+		// A successful YengaPay pay-in must use the adjudicated refund flow.
+		// The old net-escrow calculation cannot satisfy full-customer-principal,
+		// preserved commission, fee coverage, or verified PAYOUT settlement.
+		// Guard here as well as in the adapter, before any provider lookup.
+		for _, p := range payments {
+			if p != nil && p.Status == entity.PaymentStatusSuccess && p.Provider == entity.ProviderYengaPay {
+				return nil, repository.ErrRefundResponsibilityReview
+			}
+		}
 		var successPayment *entity.Payment
 		for _, p := range payments {
 			if p.Status == entity.PaymentStatusSuccess && p.ProviderRef != nil && *p.ProviderRef != "" {

@@ -20,6 +20,7 @@ type RefundRequestResponse struct {
 	PrincipalReservedCents int64 `json:"principal_reserved_cents,omitempty"`
 	PrincipalEscrowReservedCents int64 `json:"principal_escrow_reserved_cents,omitempty"`
 	PrincipalMerchantReservedCents int64 `json:"principal_merchant_reserved_cents,omitempty"`
+	EscrowAlreadyReleased bool `json:"escrow_already_released"`
 	MerchantFaultConfirmed bool `json:"merchant_fault_confirmed"`
 	OutgoingFeeReservedCents int64 `json:"outgoing_fee_reserved_cents,omitempty"`
 	FundingQuote *entity.RefundFundingQuote `json:"funding_quote,omitempty"`

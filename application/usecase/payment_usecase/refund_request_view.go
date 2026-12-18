@@ -59,7 +59,8 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 	}
 	released := s.EscrowStatus == entity.EscrowAccountFullyReleased
 	if released {
-		if s.EscrowReleased != s.EscrowTotal-s.EscrowCommission {
+		if s.EscrowReleased != s.EscrowTotal-s.EscrowCommission ||
+			r.FundingStatus != entity.RefundFundingReviewRequired || r.ProtectedEscrowCents != 0 {
 			return resp, nil
 		}
 	} else {
@@ -72,12 +73,14 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 	// An internal reservation is not a quote, and its own hold must
 	// not be counted as a new merchant shortfall. No fee/dispatch claim.
 	if s.PrincipalReserved > 0 {
-		if released || !s.PrincipalFaultApproved || s.PrincipalFeeReserved != s.FaultOutgoingFeeCap ||
+		if released != s.PrincipalEscrowAlreadyReleased || !s.PrincipalFaultApproved || s.PrincipalFeeReserved != s.FaultOutgoingFeeCap ||
 			s.PrincipalReserved != r.AmountCents || s.PrincipalMerchantReserved < 0 ||
 			s.PrincipalMerchantReserved > s.PrincipalReserved ||
-			s.PrincipalEscrowReserved != s.PrincipalReserved-s.PrincipalMerchantReserved {
+			s.PrincipalEscrowReserved != s.PrincipalReserved-s.PrincipalMerchantReserved ||
+			(released && (s.PrincipalEscrowReserved != 0 || s.PrincipalMerchantReserved != s.PrincipalReserved)) {
 			return resp, nil
 		}
+		resp.EscrowAlreadyReleased = released
 		resp.OutgoingFeeReservedCents = s.PrincipalFeeReserved
 		resp.PrincipalReservedCents = s.PrincipalReserved
 		resp.PrincipalEscrowReservedCents = s.PrincipalEscrowReserved
@@ -93,6 +96,7 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 	if err != nil {
 		return resp, nil
 	}
+	resp.EscrowAlreadyReleased = released
 	resp.FundingQuote = q
 	// Even a locally covered quote is never permission to send money.
 	resp.FundingBlocker = "provider_and_funding_verification_required"

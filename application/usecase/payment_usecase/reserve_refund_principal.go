@@ -15,7 +15,7 @@ import (
 
 // ReserveRefundPrincipalByOwner is an internal, unexposed preparation step.
 // It never calls a provider, settles a refund, debits balance or authorizes
-// dispatch. Only a first held/disputed-escrow refund with a recorded merchant-fault decision is eligible.
+// dispatch. Only a first matched held/disputed or fully released escrow refund with an explicit merchant-fault finding is eligible.
 func (uc *RefundPaymentUsecase) ReserveRefundPrincipalByOwner(ctx context.Context, paymentID, refundID, ownerID uuid.UUID) (reservation *entity.RefundPrincipalReservation, err error) {
 	if _, err := tenant.FromContext(ctx); err != nil {
 		return nil, fmt.Errorf("multi-tenant: %w", err)

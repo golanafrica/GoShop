@@ -44,6 +44,8 @@ func NewDisputeHandler(
 // mapResolveErr mappe les conflits concurrent → HTTP 409
 func mapResolveErr(err error) error {
 	switch {
+	case errors.Is(err, repository.ErrRefundResponsibilityReview):
+		return utils.NewAppError("REFUND_RESPONSIBILITY_REVIEW", "YengaPay refund requires adjudicated refund preparation; no transfer submitted", http.StatusConflict)
 	case errors.Is(err, disputeusecase.ErrDisputeAlreadyResolved),
 		errors.Is(err, disputeusecase.ErrEscrowClaimConflict),
 		errors.Is(err, disputeusecase.ErrEscrowNotDisputed):
