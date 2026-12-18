@@ -20,6 +20,12 @@ func (f refundGuaranteeReaderFunc) ReadRefundPayoutGuarantees(ctx context.Contex
 	return f(ctx, x)
 }
 
+type refundIndicativeReaderFunc func(context.Context, entity.RefundPayoutPreflightSnapshot) (*entity.RefundPayoutIndicativeFunding, error)
+
+func (f refundIndicativeReaderFunc) ReadRefundPayoutIndicativeFunding(ctx context.Context, x entity.RefundPayoutPreflightSnapshot) (*entity.RefundPayoutIndicativeFunding, error) {
+	return f(ctx, x)
+}
+
 func TestRefundPayoutPreflight_ReadOnlyAndRevalidatesLocalCoverage(t *testing.T) {
 	f := setupProtectedRefund(t)
 	payinRef := "intent-" + uuid.NewString()
@@ -78,6 +84,20 @@ func TestRefundPayoutPreflight_ReadOnlyAndRevalidatesLocalCoverage(t *testing.T)
 			ObservedAt: time.Now().UTC(), ValidUntil: time.Now().Add(time.Minute),
 		}, nil
 	}
+	indicativeCalls := 0
+	indicative := func(_ context.Context, x entity.RefundPayoutPreflightSnapshot) (*entity.RefundPayoutIndicativeFunding, error) {
+		indicativeCalls++
+		return &entity.RefundPayoutIndicativeFunding{
+			Scope: x.Identity.Scope, LocalReference: x.Identity.LocalReference,
+			PrincipalCents: x.Identity.AmountCents, ApprovedFeeCapCents: x.FeeCapCents,
+			OperatorActive: true, PublishedFeeBasisPoints: 150,
+			MinimumCents: 10000, MaximumCents: 200000000, ProjectBalanceCents: 50200,
+			ObservedAt: time.Now().UTC(),
+		}, nil
+	}
+	_, err = f.uc.InspectRefundPayoutIndicativeFundingByOwner(f.ctx, f.paymentID, id, owner, refundIndicativeReaderFunc(indicative))
+	require.ErrorIs(t, err, repository.ErrRefundPayoutPreflightReview)
+	require.Zero(t, indicativeCalls)
 	_, err = f.uc.AssessRefundPayoutPreflightByOwner(f.ctx, f.paymentID, id, owner, refundGuaranteeReaderFunc(mock))
 	require.ErrorIs(t, err, repository.ErrRefundPayoutPreflightReview)
 	require.Zero(t, calls)
@@ -96,6 +116,37 @@ func TestRefundPayoutPreflight_ReadOnlyAndRevalidatesLocalCoverage(t *testing.T)
 	require.Contains(t, view.PayoutReadiness.Blockers, "provider_fee_guarantee_required")
 	require.Contains(t, view.PayoutReadiness.Blockers, "provider_exclusive_liquidity_guarantee_required")
 	require.Equal(t, int64(50200), *view.PayoutReadiness.MaxLocalDebitCents)
+
+	// The provider tariff/balance are only hints. No scope, shared balance,
+	// authorization or financial mutation is returned to a public route.
+	diagnostic, err := f.uc.InspectRefundPayoutIndicativeFundingByOwner(f.ctx, f.paymentID, id, owner, refundIndicativeReaderFunc(indicative))
+	require.NoError(t, err)
+	require.True(t, diagnostic.PrincipalWithinLimits)
+	require.True(t, diagnostic.BalanceCoversApprovedMaximum)
+	require.False(t, diagnostic.ProviderGuaranteesVerified)
+	require.False(t, diagnostic.DispatchAllowed)
+	require.False(t, diagnostic.SettlementAllowed)
+	require.Equal(t, 1, indicativeCalls)
+	_, err = f.uc.InspectRefundPayoutIndicativeFundingByOwner(f.ctx, f.paymentID, id, uuid.New(), refundIndicativeReaderFunc(indicative))
+	require.ErrorIs(t, err, repository.ErrRefundPayoutPreflightReview)
+	require.Equal(t, 1, indicativeCalls)
+	foreignScope := tenant.WithTenant(context.Background(), &entity.Shop{ID: uuid.New()})
+	_, err = f.uc.InspectRefundPayoutIndicativeFundingByOwner(foreignScope, f.paymentID, id, owner, refundIndicativeReaderFunc(indicative))
+	require.ErrorIs(t, err, repository.ErrRefundPayoutPreflightReview)
+	require.Equal(t, 1, indicativeCalls)
+	diagnostic, err = f.uc.InspectRefundPayoutIndicativeFundingByOwner(f.ctx, f.paymentID, id, owner, refundIndicativeReaderFunc(func(ctx context.Context, x entity.RefundPayoutPreflightSnapshot) (*entity.RefundPayoutIndicativeFunding, error) {
+		_, err := sharedDB.Exec("UPDATE merchant_wallets SET is_frozen = TRUE WHERE shop_id = $1", f.shopID)
+		require.NoError(t, err)
+		return indicative(ctx, x)
+	}))
+	require.ErrorIs(t, err, repository.ErrRefundPayoutPreflightReview)
+	require.Nil(t, diagnostic)
+	_, err = sharedDB.Exec("UPDATE merchant_wallets SET is_frozen = FALSE WHERE shop_id = $1", f.shopID)
+	require.NoError(t, err)
+	assertPrincipalWallet(t, f.shopID, 2200, 0, 0, 2200)
+	var indicativeEntries int
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM wallet_transactions WHERE shop_id = $1", f.shopID).Scan(&indicativeEntries))
+	require.Zero(t, indicativeEntries)
 
 	foreign := tenant.WithTenant(context.Background(), &entity.Shop{ID: uuid.New()})
 	_, err = f.uc.AssessRefundPayoutPreflightByOwner(foreign, f.paymentID, id, owner, refundGuaranteeReaderFunc(mock))

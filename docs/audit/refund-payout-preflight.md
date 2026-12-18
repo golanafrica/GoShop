@@ -41,3 +41,7 @@ blocked until these external prerequisites and settlement are established.
 ## Follow-up
 
 The internal sandbox-only one-shot fence is described in [refund-payout-dispatch-fence.md](refund-payout-dispatch-fence.md). No live payout integration is enabled.
+
+## PR185 : indications de tarifs et de solde
+
+Voir [diagnostic YengaPay en lecture seule](refund-yengapay-indicative-funding-2026-12-18.md). Les endpoints documentés de configuration et statistiques sont distincts de la garantie exigée par cette PR ; leur lecture ne peut pas autoriser un envoi.

@@ -24,3 +24,7 @@ The read-only merchant-payment lookup must correlate the original YengaPay pay-i
 See refund-merchant-fault-funding.md for PR174, refund-post-release-and-payin-verification.md for PR175. No actual refund can be dispatched until authoritative outgoing-fee and liquidity safeguards, a durable dispatch claim and verified binding/settlement are implemented.
 
 PR178 adds a read-only preflight diagnostic and a strict future-provider guarantee contract (see refund-payout-preflight.md). It does not grant dispatch permission; no verified YengaPay fee/liquidity guarantee API has been integrated.
+
+## PR185 — observation du coût et de la liquidité
+
+Le [diagnostic YengaPay](refund-yengapay-indicative-funding-2026-12-18.md) utilise uniquement le contrat public en lecture seule. Une configuration ou un solde ne constitue pas une garantie. Un SUCCESS observé peut être corrigé ; aucune écriture réelle n’est autorisée.
