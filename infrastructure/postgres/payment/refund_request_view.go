@@ -38,7 +38,7 @@ func (r *PaymentRepositoryPostgres) FindRefundRequestSnapshot(ctx context.Contex
 		       COALESCE(w.balance_cents, 0), COALESCE(w.held_cents, 0) + COALESCE(w.refund_reserved_cents, 0),
 		       COALESCE(w.debt_cents, 0), COALESCE(w.is_frozen, TRUE),
 		       COALESCE(rsv.principal_cents, 0), COALESCE(rsv.escrow_contribution_cents, 0),
-		       COALESCE(rsv.merchant_hold_cents, 0)
+		       COALESCE(rsv.merchant_hold_cents, 0), COALESCE(pi.local_reference, '')
 		FROM payment_refunds rf
 		JOIN payments p ON p.id = rf.payment_id AND p.shop_id = rf.shop_id
 		JOIN shops sh ON sh.id = p.shop_id AND sh.owner_id = $4 AND sh.is_active = TRUE
@@ -59,6 +59,7 @@ func (r *PaymentRepositoryPostgres) FindRefundRequestSnapshot(ctx context.Contex
 		LEFT JOIN merchant_wallets w ON w.shop_id = p.shop_id
 		LEFT JOIN refund_principal_reservations rsv ON rsv.refund_id = rf.id AND rsv.payment_id = rf.payment_id
 		  AND rsv.shop_id = rf.shop_id AND rsv.status = 'reserved'
+		LEFT JOIN refund_payout_identities pi ON pi.refund_id = rf.id AND pi.payment_id = rf.payment_id AND pi.shop_id = rf.shop_id
 		WHERE rf.id = $1 AND rf.payment_id = $2 AND rf.shop_id = $3
 	`, refundID, paymentID, shopID, ownerID).Scan(
 		&s.Refund.ID, &s.Refund.PaymentID, &s.Refund.ShopID, &s.Refund.AmountCents,
@@ -68,7 +69,7 @@ func (r *PaymentRepositoryPostgres) FindRefundRequestSnapshot(ctx context.Contex
 		&s.StoredFeeAndCommission, &s.MatchedOrder, &s.OwnHold,
 		&s.PaidPaymentCount, &s.EscrowCount, &s.EscrowStatus, &s.EscrowTotal, &s.EscrowReleased,
 		&s.EscrowCommission, &s.MerchantBalance, &s.MerchantHeld, &s.MerchantDebt, &s.MerchantFrozen,
-		&s.PrincipalReserved, &s.PrincipalEscrowReserved, &s.PrincipalMerchantReserved,
+		&s.PrincipalReserved, &s.PrincipalEscrowReserved, &s.PrincipalMerchantReserved, &s.PayoutLocalReference,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, repository.ErrRefundRequestNotFound

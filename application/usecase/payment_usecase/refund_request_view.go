@@ -36,6 +36,7 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 		FundingStatus: r.FundingStatus, ProtectedEscrowCents: r.ProtectedEscrowCents,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 		CancelledAt: r.CancelledAt, CancelledBy: r.CancelledBy,
+		PayoutLocalReference: s.PayoutLocalReference,
 	}
 	if r.Status != entity.PaymentRefundRequested {
 		return resp, nil
@@ -75,6 +76,9 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 		resp.PrincipalEscrowReservedCents = s.PrincipalEscrowReserved
 		resp.PrincipalMerchantReservedCents = s.PrincipalMerchantReserved
 		resp.FundingBlocker = "outgoing_fees_and_provider_verification_required"
+		if s.PayoutLocalReference != "" {
+			resp.FundingBlocker = "outgoing_fees_and_beneficiary_verification_required"
+		}
 		return resp, nil
 	}
 	available := entity.RefundMerchantAvailable(s.MerchantBalance, s.MerchantHeld, s.MerchantDebt, s.MerchantFrozen)

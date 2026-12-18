@@ -22,6 +22,7 @@ type RefundRequestResponse struct {
 	PrincipalMerchantReservedCents int64 `json:"principal_merchant_reserved_cents,omitempty"`
 	FundingQuote *entity.RefundFundingQuote `json:"funding_quote,omitempty"`
 	FundingBlocker string `json:"funding_blocker,omitempty"`
+	PayoutLocalReference string `json:"payout_local_reference,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	CancelledAt *time.Time `json:"cancelled_at,omitempty"`
