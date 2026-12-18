@@ -278,6 +278,66 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,released bool) {
 	_,err=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowDebit,noTreasuryRead)
 	require.ErrorIs(t,err,repository.ErrRefundShadowJournalExists)
 
+	// Rehearsal is separately atomic and can never consume the real hold.
+	_,err=uc.RecordRefundSettlementRehearsal(foreign,f.paymentID,id,debit.ID)
+	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
+	_,err=uc.RecordRefundSettlementRehearsal(f.ctx,f.paymentID,id,uuid.New())
+	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
+	// Direct SQL cannot bind the journal to a different tenant.
+	_,err=sharedDB.Exec("INSERT INTO refund_settlement_rehearsals(batch_id,refund_id,payment_id,shop_id) VALUES ($1,$2,$3,$4)",
+		debit.ID,id,f.paymentID,uuid.New())
+	require.Error(t,err)
+	tx2,err:=f.manager.BeginTx(f.ctx)
+	require.NoError(t,err)
+	defer tx2.Rollback()
+	prepRepo,ok:=f.repo.WithTX(tx2).(repository.RefundSettlementRehearsalRepository)
+	require.True(t,ok)
+	_,err=prepRepo.RecordRefundSettlementRehearsal(f.ctx,f.paymentID,id,debit.ID)
+	require.NoError(t,err)
+	require.NoError(t,tx2.Rollback())
+	require.NoError(t,sharedDB.QueryRow("SELECT count(*) FROM refund_settlement_rehearsals WHERE refund_id=$1",id).Scan(&n))
+	require.Zero(t,n)
+	type rehearsalResult struct { rehearsal *entity.RefundSettlementRehearsal; err error }
+	prepResults:=make(chan rehearsalResult,2)
+	for i:=0;i<2;i++ {
+		go func(){
+			b,e:=uc.RecordRefundSettlementRehearsal(ctx,f.paymentID,id,debit.ID)
+			prepResults<-rehearsalResult{b,e}
+		}()
+	}
+	var prep *entity.RefundSettlementRehearsal
+	for i:=0;i<2;i++ {
+		res:=<-prepResults
+		if res.err!=nil {
+			require.ErrorIs(t,res.err,repository.ErrRefundSettlementRehearsalReview)
+			continue
+		}
+		prep=res.rehearsal
+	}
+	require.NotNil(t,prep)
+	require.Equal(t,"would_settle",prep.ProjectedRefundState)
+	require.Equal(t,-merchantPrincipal-100,prep.WalletBalanceDeltaCents)
+	require.Equal(t,prep.WalletBalanceDeltaCents,prep.WalletLedgerDeltaCents)
+	require.Equal(t,-walletBalance,prep.WalletReservedDeltaCents)
+	require.Equal(t,-escrowContribution,prep.EscrowLiabilityDeltaCents)
+	require.Equal(t,int64(50000),prep.RefundedPrincipalDeltaCents)
+	require.Equal(t,int64(-50100),prep.ProviderCashDeltaCents)
+	require.Equal(t,int64(100),prep.UnusedFeeCeilingCents)
+	require.Equal(t,int64(1000),prep.RetainedCommissionCents)
+	require.Zero(t,prep.CommissionDeltaCents)
+	require.True(t,prep.SandboxOnly)
+	require.False(t,prep.SettlementAllowed)
+	require.False(t,prep.RetryAllowed)
+	// Fixture balance was seeded directly (no real ledger), diagnose mismatch.
+	require.False(t,prep.WalletLedgerMatchedAtRecording)
+	require.True(t,prep.WalletFrozenBefore)
+	replayed,err:=uc.RecordRefundSettlementRehearsal(f.ctx,f.paymentID,id,debit.ID)
+	require.NoError(t,err)
+	require.Equal(t,prep,replayed)
+	require.NoError(t,sharedDB.QueryRow("SELECT count(*) FROM refund_settlement_rehearsals WHERE refund_id=$1",id).Scan(&n))
+	require.Equal(t,1,n)
+	assertPrincipalWallet(t,f.shopID,walletBalance,0,0,walletBalance)
+
 	// A correction can arrive without independently verified project credit.
 	// Both terminal states survive, and a subsequent SUCCESS replay cannot
 	// erase the conflict or unlock any funds.
@@ -307,6 +367,24 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,released bool) {
 	require.ErrorIs(t,err,repository.ErrRefundShadowJournalReview)
 	reversal,err:=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowRecredit,treasury)
 	require.NoError(t,err)
+	restore,err:=uc.RecordRefundSettlementRehearsal(f.ctx,f.paymentID,id,reversal.ID)
+	require.NoError(t,err)
+	require.Equal(t,"would_restore_hold_review",restore.ProjectedRefundState)
+	require.Equal(t,-prep.WalletBalanceDeltaCents,restore.WalletBalanceDeltaCents)
+	require.Equal(t,-prep.WalletLedgerDeltaCents,restore.WalletLedgerDeltaCents)
+	require.Equal(t,-prep.WalletReservedDeltaCents,restore.WalletReservedDeltaCents)
+	require.Equal(t,-prep.EscrowLiabilityDeltaCents,restore.EscrowLiabilityDeltaCents)
+	require.Equal(t,-prep.RefundedPrincipalDeltaCents,restore.RefundedPrincipalDeltaCents)
+	require.Equal(t,-prep.ProviderCashDeltaCents,restore.ProviderCashDeltaCents)
+	require.Zero(t,restore.CommissionDeltaCents)
+	require.False(t,restore.SettlementAllowed)
+	require.False(t,restore.RetryAllowed)
+	_,err=sharedDB.Exec("UPDATE refund_settlement_rehearsals SET wallet_debit_cents=0 WHERE batch_id=$1",debit.ID)
+	require.ErrorContains(t,err,"immutable")
+	_,err=sharedDB.Exec("DELETE FROM refund_settlement_rehearsals WHERE batch_id=$1",reversal.ID)
+	require.ErrorContains(t,err,"immutable")
+	require.NoError(t,sharedDB.QueryRow("SELECT count(*) FROM refund_settlement_rehearsals WHERE refund_id=$1",id).Scan(&n))
+	require.Equal(t,2,n)
 	require.Equal(t,debit.ID,reversal.ReversesBatchID)
 	require.Equal(t,debit.TreasuryAmountCents,reversal.TreasuryAmountCents)
 	require.NoError(t,sharedDB.QueryRow("SELECT sum(debit_cents)::bigint,sum(credit_cents)::bigint FROM refund_payout_shadow_journal_lines WHERE batch_id=$1",reversal.ID).Scan(&dr,&cr))
