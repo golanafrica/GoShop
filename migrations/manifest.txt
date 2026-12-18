@@ -78,6 +78,8 @@
 073_webhook_dead_letter.sql
 074_wallet_freeze_job_failed.sql
 075_webhook_requeue_audit.sql
+076_idempotency_pending_and_tombstones.sql
+077_one_active_dispute_per_order.sql
 078_payment_refund_requests.sql
 079_refund_escrow_protection.sql
 080_refund_cancellation_audit.sql

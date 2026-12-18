@@ -11,6 +11,8 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased] — 2026-12-18
 
+- Consolidation des PR #162–#183 : intégration des six branches indépendantes, restauration des protections financières, idempotence HTTP durable par tenant, contrôle des litiges et des preuves de payout ; manifeste exhaustif (96 SQL). Aucun règlement réel des remboursements.
+
 - Préparation atomique du règlement de remboursement sur données sandbox (091) : effets signés wallet/ledger/escrow, réserve, principal et trésorerie ; diagnostic de rapprochement et inversion exacte liée. Aucune écriture financière réelle ni permission de payout.
 
 ---

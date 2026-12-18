@@ -51,8 +51,17 @@ func (uc *ProcessPayoutWebhookUsecase) Execute(
 		Str("event_type", eventType).
 		Msg("Processing YengaPay payout webhook")
 
-	if providerRef == "" {
+	if strings.TrimSpace(providerRef) == "" {
 		return fmt.Errorf("provider_ref is required")
+	}
+	var reported entity.WithdrawalStatus
+	switch eventType {
+	case "payout.success":
+		reported = entity.WithdrawalStatusSuccess
+	case "payout.failed":
+		reported = entity.WithdrawalStatusFailed
+	default:
+		return fmt.Errorf("unsupported payout event type")
 	}
 
 	// 1. Lookup hors TX (fast path)
@@ -62,15 +71,10 @@ func (uc *ProcessPayoutWebhookUsecase) Execute(
 		return fmt.Errorf("withdrawal not found: %w", err)
 	}
 
-	// 2. Idempotence statut
-	if withdrawal.Status == entity.WithdrawalStatusSuccess ||
-		withdrawal.Status == entity.WithdrawalStatusFailed ||
-		withdrawal.Status == entity.WithdrawalStatusCancelled {
-		logger.Info().
-			Str("withdrawal_id", withdrawal.ID.String()).
-			Str("status", string(withdrawal.Status)).
-			Msg("Withdrawal already terminal, ignoring payout webhook")
-		return nil
+	// Never decide from the unlocked snapshot: SUCCESS can be corrected to
+	// FAILED, and a simultaneous event may change the state before locking.
+	if withdrawal == nil {
+		return fmt.Errorf("withdrawal not found")
 	}
 
 	tx, err := uc.txManager.BeginTx(ctx)
@@ -85,21 +89,51 @@ func (uc *ProcessPayoutWebhookUsecase) Execute(
 	}()
 
 	withdrawalRepoTx := uc.withdrawalRepo.WithTX(tx)
-	walletRepoTx := uc.walletRepo.WithTX(tx)
-
 	// 3. Relecture sous TX avec VERROUILLAGE PESSIMISTE
 	withdrawal, err = withdrawalRepoTx.FindByProviderRefForUpdate(ctx, providerRef)
 	if err != nil {
 		return fmt.Errorf("withdrawal not found in tx: %w", err)
 	}
 
-	if withdrawal.Status == entity.WithdrawalStatusSuccess ||
-		withdrawal.Status == entity.WithdrawalStatusFailed ||
-		withdrawal.Status == entity.WithdrawalStatusCancelled {
-		logger.Info().
-			Str("withdrawal_id", withdrawal.ID.String()).
-			Msg("Withdrawal became terminal concurrently, skipping")
-		return nil
+	if withdrawal == nil {
+		return fmt.Errorf("withdrawal not found in tx")
+	}
+
+	// Contradictory outcomes need durable manual reconciliation. The payout
+	// provider may report SUCCESS then FAILED. Never credit automatically from
+	// that correction or lose the original operator ID / processed timestamp.
+	previous := withdrawal.Status
+	switch previous {
+	case entity.WithdrawalStatusSuccess, entity.WithdrawalStatusFailed,
+		entity.WithdrawalStatusCancelled, entity.WithdrawalStatusCompensationPending:
+		conflict := (previous == entity.WithdrawalStatusSuccess && reported == entity.WithdrawalStatusFailed) ||
+			((previous == entity.WithdrawalStatusFailed || previous == entity.WithdrawalStatusCancelled ||
+				previous == entity.WithdrawalStatusCompensationPending) && reported == entity.WithdrawalStatusSuccess)
+		if conflict {
+			if err := withdrawal.MarkPayoutOutcomeConflict(reported); err != nil {
+				return err
+			}
+			if err := withdrawalRepoTx.Update(ctx, withdrawal); err != nil {
+				return fmt.Errorf("failed to persist payout outcome conflict: %w", err)
+			}
+			if err := tx.Commit(); err != nil {
+				return fmt.Errorf("failed to commit payout outcome conflict: %w", err)
+			}
+			logger.Error().
+				Str("withdrawal_id", withdrawal.ID.String()).
+				Str("previous_status", string(previous)).
+				Str("reported_status", string(reported)).
+				Msg("Payout outcome conflict requires manual reconciliation; no wallet mutation")
+			return nil
+		}
+		if previous != entity.WithdrawalStatusCompensationPending {
+			return nil // Already terminal without contradictory evidence.
+		}
+	case entity.WithdrawalStatusReconciliationRequired:
+		if withdrawal.HasPayoutOutcomeConflict() {
+			return nil // Durable quarantine already acknowledged; do not reopen.
+		}
+		return fmt.Errorf("withdrawal requires manual reconciliation")
 	}
 
 	switch eventType {
@@ -121,13 +155,10 @@ func (uc *ProcessPayoutWebhookUsecase) Execute(
 			Msg("Withdrawal marked as SUCCESS")
 
 	case "payout.failed":
+		walletRepoTx := uc.walletRepo.WithTX(tx)
 		if err := uc.handlePayoutFailed(ctx, logger, withdrawal, yengaPayload, withdrawalRepoTx, walletRepoTx, tx); err != nil {
 			return err
 		}
-
-	default:
-		logger.Warn().Str("event_type", eventType).Msg("Unknown payout event type, ignoring")
-		return nil
 	}
 
 	if err := tx.Commit(); err != nil {

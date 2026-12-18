@@ -1,8 +1,8 @@
 # 🛡️ Invariants Financiers de GoShop
 
-**Version** : 2.0.0 (Audit Closure)  
-**Dernière mise à jour** : Octobre 2026  
-**Statut** : ✅ Validé par les tests E2E et l'audit de sécurité v5.2.0  
+**Version** : 2.1.0 (Consolidation candidate)  
+**Dernière mise à jour** : 18 décembre 2026  
+**Statut** : Candidat de consolidation — validation CI globale requise ; aucun agrément de mise en production  
 
 ## 🎯 Objectif
 
@@ -22,7 +22,7 @@ Ce document définit les **règles non négociables (invariants)** qui régissen
 ## 💳 2. Portefeuilles (Wallets) & Dettes
 
 5. **Formule du disponible** : Le solde disponible d'un marchand est strictement défini par :  
-   `Available = BalanceCents - HeldCents - DebtCents`
+   `Available = max(0, BalanceCents - HeldCents - RefundReservedCents - DebtCents)`
 6. **Interdiction de retrait sous dette** : Une demande de retrait (`POST /api/withdrawals`) **DOIT** être rejetée immédiatement si `DebtCents > 0`, indépendamment du solde `BalanceCents`.
 7. **Debt Sweep Prioritaire** : Lors de tout crédit (`CreditWithDebtSweep`), le montant est d'abord appliqué à la réduction de `DebtCents`. Seul le reliquat est ajouté à `BalanceCents`. Ce comportement s'applique uniformément aux ventes, aux libérations d'escrow, aux gains de litiges et aux redistributions de tontine.
 8. **Pas de solde négatif caché** : Si un débit (ex: commission, clawback) rend le solde inférieur à `MaxNegativeBalanceCents`, l'opération échoue ou déclenche un gel (`Freeze`), mais ne doit jamais créer de dette silencieuse hors du champ `DebtCents`.
@@ -45,7 +45,7 @@ Ce document définit les **règles non négociables (invariants)** qui régissen
 15. **Atomicité de la libération** : La libération d'escrow doit atomiquement :
     - Changer le statut de l'escrow en `released`.
     - Créditer le wallet du marchand (avec Debt Sweep).
-    - Créer les lignes de ledger (`sale_credit`, `debt_sweep` si applicable).
+    - Créer une écriture de crédit canonique avec montant brut et net, y compris si le net est nul après absorption de dette. Ne pas débiter deux fois le wallet au titre du sweep.
     - Créditer la commission plateforme (si configuré).
 
 ---
@@ -62,10 +62,7 @@ Ce document définit les **règles non négociables (invariants)** qui régissen
 ## ⚖️ 6. Litiges (Disputes) & Clawback
 
 20. **Résolution unique** : Un litige ne peut être résolu (`customer_wins` ou `merchant_wins`) qu'**une seule fois**.
-21. **Clawback en deux temps** : En cas de `customer_wins` sur un escrow déjà libéré :
-    - Le système tente d'abord de débiter le `BalanceCents` disponible.
-    - Si le solde est insuffisant, le montant manquant est ajouté à `DebtCents` via une écriture `debt_add`.
-    - Le portefeuille n'est **PAS** gelé automatiquement par le clawback (le gel est géré par le Freeze Job si la dette persiste au-delà de la période de grâce).
+21. **Décision client et financement vérifié** : L'ancienne résolution directe `customer_wins` est bloquée pour tous les prestataires. Le litige reste ouvert et passe par l'adjudication et le dossier de remboursement durables ; aucune sortie d'argent directe. Lorsque la faute du marchand est établie, le client doit recevoir l'intégralité du principal approuvé et le marchand fautif supporte les frais initiaux non restitués, les frais sortants et la commission GoShop (préservée). Toute responsabilité non établie reste en revue manuelle. Les réservations et répétitions de règlement sandbox ne constituent ni un payout ni une autorisation de règlement réel.
 
 ---
 
@@ -80,14 +77,14 @@ Ce document définit les **règles non négociables (invariants)** qui régissen
 
 ## 🧪 8. Vérification et Preuves (Tests E2E)
 
-Ces invariants ne sont pas théoriques. Ils sont validés en continu par la suite de tests E2E suivante :
+Les scripts historiques ci-dessous constituent des références de regression, pas une preuve de validation du candidat consolidé. Les scripts qui attendent un remboursement direct ou un dépôt direct doivent être adaptés et ne doivent pas être lancés sur des fonds réels. La CI doit vérifier la version consolidée, les migrations et les tests Go.
 
 | Invariant testé | Script de preuve E2E |
 | :--- | :--- |
 | Idempotence Webhooks & Atomicité | `e2e-yengapay-full-flow.ps1` |
 | Retrait échoué -> Compensation -> Reverse réussi | `e2e-withdrawal-compensation-pending.ps1` |
 | Job de reprise de compensation (Retry) | `e2e-compensation-pending-job.ps1` |
-| Clawback post-release + Debt Sweep | `e2e-clawback-debt-sweep-chain.ps1` |
+| Réservation post-release, adjudication et blocage de la voie directe | `tests/integration/refund_payin_verification_test.go`, `tests/integration/refund_dispute_adjudication_test.go` |
 | Blocage retrait si dette > 0 | `e2e-debt-sweep-fraud.ps1` |
 | Freeze Job : Pagination, Idempotence, Notifications | `e2e-wallet-grace-expiry-job.ps1` |
 | Isolation Multi-tenant (IDOR) | Tests unitaires `TestTenantResolver_AccessDenied` |

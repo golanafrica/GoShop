@@ -57,6 +57,30 @@ func TestWithdrawalFlowE2E(t *testing.T) {
 
 	client.SetDefaultHeader("X-Shop-Slug", actualSlug)
 
+	// Regression: the consolidated router must not expose old direct wallet mutations.
+	var ledgerBefore, ledgerAfter int
+	if err := server.DB.QueryRow("SELECT count(*) FROM wallet_transactions WHERE shop_id = $1", shopID).Scan(&ledgerBefore); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/wallet/deposit", "/api/wallet/withdraw", "/api/wallet/unfreeze"} {
+		blocked := client.MustDoRequest(t, "POST", path, map[string]interface{}{"amount_cents": 10000, "status": "success"})
+		testutils.AssertStatus(t, blocked, http.StatusForbidden)
+		blocked.Body.Close()
+	}
+	if err := server.DB.QueryRow("SELECT count(*) FROM wallet_transactions WHERE shop_id = $1", shopID).Scan(&ledgerAfter); err != nil {
+		t.Fatal(err)
+	}
+	if ledgerAfter != ledgerBefore {
+		t.Fatalf("legacy wallet routes changed ledger: before=%d after=%d", ledgerBefore, ledgerAfter)
+	}
+	resp = client.MustDoRequest(t, "GET", "/api/wallet", nil)
+	testutils.AssertStatus(t, resp, http.StatusOK)
+	var walletResp map[string]interface{}
+	testutils.ParseJSONBody(t, resp, &walletResp)
+	if reserved, ok := walletResp["refund_reserved_cents"]; !ok || reserved != float64(0) {
+		t.Fatalf("missing or invalid refund reservation on new shop wallet: %v", reserved)
+	}
+
 	// =========================================================================
 	// ÉTAPE 1 : Tentative de retrait sans KYC (Doit échouer avec 400)
 	// =========================================================================

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -173,46 +174,25 @@ func (h *WebhookHandler) handlePayoutWebhook(
 		return err
 	}
 
+	// Verify the HMAC over the raw body before using any of its fields.
 	event, err := providerInstance.ValidateWebhook(ctx, payload, signature)
 	if err != nil {
-		logger.Error().Err(err).Msg("Invalid payout webhook signature")
-		return err
+		logger.Warn().Err(err).Msg("Invalid payout webhook")
+		return fmt.Errorf("%w: invalid payout webhook", paymentusecase.ErrWebhookValidation)
+	}
+	if event == nil {
+		return fmt.Errorf("%w: missing validated webhook", paymentusecase.ErrWebhookValidation)
 	}
 
-	// Fusionner le JSON brut dans Metadata pour garantir operatorTransId, id, etc.
-	rawMeta := map[string]interface{}{}
-	if err := json.Unmarshal(payload, &rawMeta); err != nil {
-		logger.Warn().Err(err).Msg("Failed to unmarshal payout payload into map (continuing with event.Metadata)")
+	providerRef, signedPayload, err := parseSignedPayoutPayload(payload, eventType)
+	if err != nil {
+		return fmt.Errorf("%w: %v", paymentusecase.ErrWebhookValidation, err)
+	}
+	if h.processPayoutUC == nil {
+		return fmt.Errorf("payout webhook processor not configured")
 	}
 
-	merged := map[string]interface{}{}
-	if event.Metadata != nil {
-		for k, v := range event.Metadata {
-			merged[k] = v
-		}
-	}
-	for k, v := range rawMeta {
-		merged[k] = v
-	}
-
-	providerRef := event.ProviderRef
-	if providerRef == "" {
-		if id, ok := merged["id"].(string); ok && id != "" {
-			providerRef = id
-		}
-	}
-	if providerRef == "" {
-		if tid, ok := merged["transId"].(string); ok && tid != "" {
-			providerRef = tid
-		}
-	}
-
-	if providerRef == "" {
-		logger.Warn().Msg("Missing provider reference in payout webhook")
-		return nil
-	}
-
-	err = h.processPayoutUC.Execute(ctx, providerRef, eventType, merged)
+	err = h.processPayoutUC.Execute(ctx, providerRef, eventType, signedPayload)
 	if err != nil {
 		logger.Error().Err(err).Str("provider_ref", providerRef).Msg("Failed to process payout webhook")
 		return err // Cette erreur sera catchée par HandleWebhook et retournera un 500
@@ -223,4 +203,40 @@ func (h *WebhookHandler) handlePayoutWebhook(
 		Str("event_type", eventType).
 		Msg("Payout webhook processed successfully")
 	return nil
+}
+
+// parseSignedPayoutPayload is called only after HMAC verification. The header
+// is not covered by that HMAC, so its claimed outcome must agree with status
+// in the signed JSON. A withdrawal stores the cash-out response's id; do not
+// substitute a payment intent ID or an unrelated operator transaction ID.
+func parseSignedPayoutPayload(payload []byte, eventType string) (string, map[string]interface{}, error) {
+	var body map[string]interface{}
+	if err := json.Unmarshal(payload, &body); err != nil {
+		return "", nil, fmt.Errorf("invalid payout JSON: %w", err)
+	}
+	for _, key := range []string{"paymentStatus", "paymentIntentId"} {
+		if value, exists := body[key]; exists && value != nil {
+			if str, ok := value.(string); !ok || str != "" {
+				return "", nil, fmt.Errorf("incoming payment fields in payout webhook")
+			}
+		}
+	}
+	status, _ := body["status"].(string)
+	switch eventType {
+	case "payout.success":
+		if status != "SUCCESS" {
+			return "", nil, fmt.Errorf("payout event does not match signed SUCCESS status")
+		}
+	case "payout.failed":
+		if status != "FAILED" {
+			return "", nil, fmt.Errorf("payout event does not match signed FAILED status")
+		}
+	default:
+		return "", nil, fmt.Errorf("unsupported payout event type")
+	}
+	id, _ := body["id"].(string)
+	if id == "" || strings.TrimSpace(id) != id {
+		return "", nil, fmt.Errorf("missing or invalid signed payout id")
+	}
+	return id, body, nil
 }

@@ -11,7 +11,6 @@ import (
 	"Goshop/domain/tenant"
 	disputeinfra "Goshop/infrastructure/postgres/dispute"
 	escrowinfra "Goshop/infrastructure/postgres/escrow"
-	walletinfra "Goshop/infrastructure/postgres/wallet"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -193,9 +192,7 @@ func TestRefundPayinVerification_LegacyYengaDisputeFailsClosed(t *testing.T) {
 	uc := disputeusecase.NewResolveDisputeUsecase(
 		disputeinfra.NewDisputeRepositoryPostgres(sharedDB),
 		escrowinfra.NewEscrowAccountRepositoryInfrastructure(sharedDB),
-		walletinfra.NewMerchantWalletRepositoryInfrastructure(sharedDB),
-		walletinfra.NewWalletTransactionRepositoryInfrastructure(sharedDB),
-		f.manager, f.repo, nil, nil, nil,
+		nil, f.manager, nil, nil, f.repo,
 	)
 	// A nil registry is deliberate: the old flow must stop before consulting
 	// a provider, not merely rely on the provider implementation declining.

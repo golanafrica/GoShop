@@ -2,13 +2,17 @@ package disputeusecase
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	"Goshop/domain/tenant"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"github.com/rs/zerolog"
 )
 
@@ -20,9 +24,11 @@ import (
 // Chemins :
 //  1. escrow funds_held  → Create(dispute) + escrow.Dispute() (bloque auto-release)
 //  2. escrow released    → Create(dispute) SEULEMENT (fonds déjà chez le marchand ;
-//                         resolve customer_wins fera refund + clawback)
+//                         remboursement post-release soumis au flux vérifié)
 //  Autres statuts (refunded, disputed, partial…) → refus
 // ============================================================
+
+var ErrActiveDispute = errors.New("an active dispute already exists for this order")
 
 type OpenDisputeUsecase struct {
 	disputeRepo repository.DisputeRepository
@@ -53,61 +59,79 @@ type OpenDisputeRequest struct {
 	Reason        string
 }
 
-func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeRequest) (*entity.Dispute, error) {
+func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeRequest) (_ *entity.Dispute, err error) {
 	logger := zerolog.Ctx(ctx)
-
+	if req == nil {
+		return nil, errors.New("open dispute request required")
+	}
+	shop, err := tenant.FromContext(ctx)
+	if err != nil || shop.ID != req.ShopID {
+		return nil, errors.New("dispute shop does not match tenant")
+	}
 	orderUUID, err := uuid.Parse(req.OrderID)
 	if err != nil {
 		return nil, fmt.Errorf("invalid order_id: %w", err)
 	}
 
-	// 1. Vérifier la commande (lecture hors TX — fail-fast)
 	order, err := uc.orderRepo.FindByID(ctx, req.OrderID)
 	if err != nil {
-		return nil, fmt.Errorf("order not found: %w", err)
+		return nil, fmt.Errorf("order lookup: %w", err)
 	}
-
-	validStatuses := map[string]bool{
-		string(entity.OrderStatusConfirmed):      true,
-		string(entity.OrderStatusOutForDelivery): true,
-		string(entity.OrderStatusDelivered):      true,
+	if order == nil || order.ShopID != req.ShopID.String() {
+		return nil, errors.New("dispute order does not belong to shop")
 	}
-	if !validStatuses[order.Status] {
+	switch entity.OrderStatus(order.Status) {
+	case entity.OrderStatusConfirmed, entity.OrderStatusOutForDelivery, entity.OrderStatusDelivered:
+	default:
 		return nil, fmt.Errorf("cannot open dispute for order status: %s", order.Status)
 	}
 
-	// 2. Escrow : funds_held (classique) OU released (post-libération → clawback possible)
+	// Locate escrow, then lock and re-read within the transaction. Never use
+	// the old status to overwrite a release performed by another worker.
 	escrow, err := uc.escrowRepo.FindByOrderID(ctx, req.OrderID)
 	if err != nil {
-		return nil, fmt.Errorf("escrow not found for this order: %w", err)
+		return nil, fmt.Errorf("escrow lookup: %w", err)
+	}
+	if escrow == nil {
+		return nil, errors.New("escrow not found for this order")
+	}
+
+	tx, err := uc.txManager.BeginTx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin open dispute transaction: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+				err = errors.Join(err, fmt.Errorf("rollback open dispute transaction: %w", rollbackErr))
+			}
+		}
+	}()
+
+	disputeRepoTx := uc.disputeRepo.WithTX(tx)
+	escrowRepoTx := uc.escrowRepo.WithTX(tx)
+	escrow, err = escrowRepoTx.FindByIDForUpdate(ctx, escrow.ID)
+	if err != nil {
+		return nil, fmt.Errorf("lock escrow: %w", err)
+	}
+	if escrow == nil || escrow.OrderID == nil || *escrow.OrderID != orderUUID.String() {
+		return nil, errors.New("escrow order mismatch")
+	}
+	active, err := disputeRepoTx.ExistsByOrderID(ctx, orderUUID)
+	if err != nil {
+		return nil, fmt.Errorf("check active dispute: %w", err)
+	}
+	if active {
+		return nil, ErrActiveDispute
 	}
 
 	switch escrow.Status {
 	case entity.EscrowAccountFundsHeld, entity.EscrowAccountFullyReleased:
-		// OK
 	default:
 		return nil, fmt.Errorf("cannot open dispute: escrow is already %s", escrow.Status)
 	}
-
 	postRelease := escrow.Status == entity.EscrowAccountFullyReleased
-
-	// 3. Pas de litige pending déjà ouvert
-	existingDispute, _ := uc.disputeRepo.FindByOrderID(ctx, orderUUID)
-	if existingDispute != nil &&
-		(existingDispute.Status == entity.DisputeStatusPending ||
-			existingDispute.Status == entity.DisputeStatusUnderReview) {
-		return nil, fmt.Errorf("a pending dispute already exists for this order")
-	}
-
-	// 4. Transaction atomique
-	tx, err := uc.txManager.BeginTx(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	disputeRepoTx := uc.disputeRepo.WithTX(tx)
-	escrowRepoTx := uc.escrowRepo.WithTX(tx)
 
 	now := time.Now().UTC()
 	newDispute := &entity.Dispute{
@@ -123,31 +147,30 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 	}
 
 	if err := disputeRepoTx.Create(ctx, newDispute); err != nil {
-		return nil, fmt.Errorf("failed to create dispute: %w", err)
+		var pgErr *pq.Error
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.Constraint == "uq_disputes_one_active_order" {
+			return nil, ErrActiveDispute
+		}
+		return nil, fmt.Errorf("create dispute: %w", err)
 	}
-
 	if !postRelease {
-		// funds_held → disputed (bloque le scheduler auto-release)
 		if err := escrow.Dispute(); err != nil {
-			return nil, fmt.Errorf("failed to mark escrow as disputed: %w", err)
+			return nil, fmt.Errorf("mark escrow disputed: %w", err)
 		}
 		if err := escrowRepoTx.Update(ctx, escrow); err != nil {
-			return nil, fmt.Errorf("failed to update escrow status: %w", err)
+			return nil, fmt.Errorf("update escrow status: %w", err)
 		}
 	}
-	// postRelease : on laisse status=released ; resolve customer_wins fera clawback
-
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("failed to commit open dispute: %w", err)
+		return nil, fmt.Errorf("commit open dispute: %w", err)
 	}
+	committed = true
 
 	logger.Info().
 		Str("dispute_id", newDispute.ID.String()).
 		Str("order_id", req.OrderID).
 		Str("escrow_status", string(escrow.Status)).
 		Bool("post_release", postRelease).
-		Str("initiator_role", string(req.InitiatorRole)).
-		Msg("Dispute opened successfully (atomic)")
-
+		Msg("Dispute opened atomically")
 	return newDispute, nil
 }

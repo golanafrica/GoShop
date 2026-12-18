@@ -100,7 +100,7 @@ Deux situations doivent être distinguées :
 | Dispute `merchant_wins`       | crédit + sweep                     | `resolve_dispute.go`                          |
 | Installment release           | `ReleaseHeld` → commission → sweep | `installment_usecase/release_escrow_funds.go` |
 | Tontine redeem / release held | `ReleaseHeld` → sweep              | `wallet_usecase/release_held_wallet.go`       |
-| Dépôt manuel                  | crédit + sweep                     | `wallet_handler` / credit deposit             |
+| Dépôt vérifié                 | crédit + sweep                     | usecase interne ; route dépôt manuel désactivée |
 
 **Ledger :** `amount_cents` représente exclusivement la variation effective de `balance_cents`.
 

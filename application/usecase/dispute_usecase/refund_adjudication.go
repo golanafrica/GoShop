@@ -24,6 +24,9 @@ func (uc *ResolveDisputeUsecase) AdjudicateMerchantFaultRefund(ctx context.Conte
 		strings.TrimSpace(input.FeeBasis) == "" || len(input.FeeBasis) > 1000 {
 		return nil, repository.ErrRefundResponsibilityReview
 	}
+	if uc.paymentRepo == nil || uc.txManager == nil {
+		return nil, fmt.Errorf("refund adjudication repository or transaction manager unavailable")
+	}
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin refund adjudication: %w", err)

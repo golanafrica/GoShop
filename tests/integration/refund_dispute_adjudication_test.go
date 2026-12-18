@@ -12,7 +12,6 @@ import (
 	"Goshop/domain/repository"
 	disputeinfra "Goshop/infrastructure/postgres/dispute"
 	escrowinfra "Goshop/infrastructure/postgres/escrow"
-	walletinfra "Goshop/infrastructure/postgres/wallet"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -63,9 +62,7 @@ func setupAdjudication(t *testing.T, postRelease bool) (protectedRefundFixture, 
 	uc := disputeusecase.NewResolveDisputeUsecase(
 		disputeinfra.NewDisputeRepositoryPostgres(sharedDB),
 		escrowinfra.NewEscrowAccountRepositoryInfrastructure(sharedDB),
-		walletinfra.NewMerchantWalletRepositoryInfrastructure(sharedDB),
-		walletinfra.NewWalletTransactionRepositoryInfrastructure(sharedDB),
-		f.manager, f.repo, nil, nil, nil,
+		nil, f.manager, nil, nil, f.repo,
 	)
 	return f, uc, repository.RefundDisputeAdjudicationInput{
 		DisputeID: disputeID, ActorID: adminID, AmountCents: 50000, OutgoingFeeCap: 200,
