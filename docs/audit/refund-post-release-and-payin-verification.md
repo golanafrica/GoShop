@@ -35,10 +35,9 @@ A single read-only GET uses bounded response size and timeout, rejects
 redirects and duplicate top-level keys. No retry or live call is introduced
 in existing routes. The internal usecase rechecks its local snapshot after
 the network read to catch cancellation/change, without holding locks across
-the network. The returned observation remains ephemeral, not durable evidence
-and not dispatch permission. It must be persisted/revalidated atomically in a
-future dispatch-claim PR; successful readback alone does not prove beneficiary
-ownership or project liquidity.
+the network. PR177 supersedes the ephemeral observation: canonical facts and successful
+observations are now persisted atomically after the read. They remain historical
+observations, never dispatch permission. See refund-durable-payin-evidence.md.
 
 The public documentation provides payout POST net amount and return fields
 amount, fees, totalDebited and status, plus final webhook and possible later

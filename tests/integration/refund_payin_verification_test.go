@@ -39,7 +39,11 @@ func TestRefundPayinVerification_PostReleaseAndCancellationDuringRead(t *testing
 	id, owner := requestPrincipalFixture(t, f, 0)
 	t.Cleanup(func() {
 		require.NoError(t, f.uc.CancelRefundRequest(f.ctx, f.paymentID, id))
-		_, err := sharedDB.Exec("DELETE FROM refund_payout_identities WHERE refund_id = $1", id)
+		_, err := sharedDB.Exec("DELETE FROM refund_payin_observations WHERE refund_id = $1", id)
+		require.NoError(t, err)
+		_, err = sharedDB.Exec("DELETE FROM refund_payin_evidence WHERE refund_id = $1", id)
+		require.NoError(t, err)
+		_, err = sharedDB.Exec("DELETE FROM refund_payout_identities WHERE refund_id = $1", id)
 		require.NoError(t, err)
 	})
 	_, err = sharedDB.Exec("INSERT INTO merchant_wallets (shop_id,balance_cents) VALUES ($1, 50200)", f.shopID)
@@ -54,7 +58,7 @@ func TestRefundPayinVerification_PostReleaseAndCancellationDuringRead(t *testing
 		require.Equal(t, int64(50000), x.GrossCents)
 		require.Equal(t, int64(1000), x.OriginalFeesCents)
 		require.Equal(t, payinRef, x.Identity.OriginalPayinRef)
-		return &entity.RefundPayinEvidence{RefundID: id, PaymentID: f.paymentID, TransactionID: "YP-test-1",
+		return &entity.RefundPayinEvidence{RefundID: id, PaymentID: f.paymentID, TransactionID: "YP-" + f.paymentID.String(),
 			PaymentIntentID: payinRef, Environment: "sandbox", OrganizationID: "test-org",
 			PayinProjectID: "test-payin", NetCents: 49000, FeesCents: 1000, GrossCents: 50000, ObservedAt: time.Now().UTC()}, nil
 	}
@@ -80,6 +84,78 @@ func TestRefundPayinVerification_PostReleaseAndCancellationDuringRead(t *testing
 	require.NoError(t, err)
 	require.Equal(t, int64(50000), got.GrossCents)
 	require.Equal(t, 1, calls)
+	require.False(t, got.RecordedAt.IsZero())
+	var proofCount, observationCount int
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM refund_payin_evidence WHERE refund_id = $1", id).Scan(&proofCount))
+	require.Equal(t, 1, proofCount)
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM refund_payin_observations WHERE refund_id = $1", id).Scan(&observationCount))
+	require.Equal(t, 1, observationCount)
+	var recorded time.Time
+	require.NoError(t, sharedDB.QueryRow("SELECT recorded_at FROM refund_payin_observations WHERE refund_id = $1 AND observed_at = $2", id, got.ObservedAt).Scan(&recorded))
+	require.True(t, recorded.Equal(got.RecordedAt))
+
+	// A retry of the same successful observation is an idempotent readback.
+	replayed := *got
+	replayed.RecordedAt = time.Time{}
+	retry, err := f.uc.VerifyRefundPayinByOwner(f.ctx, f.paymentID, id, owner, refundPayinReaderFunc(func(context.Context, entity.RefundPayinExpectation) (*entity.RefundPayinEvidence, error) {
+		return &replayed, nil
+	}))
+	require.NoError(t, err)
+	require.True(t, got.RecordedAt.Equal(retry.RecordedAt))
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM refund_payin_observations WHERE refund_id = $1", id).Scan(&observationCount))
+	require.Equal(t, 1, observationCount)
+
+	// An observation recorded inside a rolled-back transaction must not survive.
+	expectation, err := f.repo.(repository.RefundPayinVerificationRepository).LoadRefundPayinExpectation(f.ctx, f.paymentID, id, owner)
+	require.NoError(t, err)
+	tx, err := f.manager.BeginTx(f.ctx)
+	require.NoError(t, err)
+	newProof, err := proof(f.ctx, *expectation)
+	require.NoError(t, err)
+	writer := f.repo.WithTX(tx).(repository.RefundPayinEvidenceRepository)
+	_, err = writer.RecordRefundPayinEvidence(f.ctx, *expectation, owner, *newProof)
+	require.NoError(t, err)
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM refund_payin_observations WHERE refund_id = $1", id).Scan(&observationCount))
+	require.Equal(t, 1, observationCount)
+
+	// A fresh, matching verification appends a new observation, not a new proof.
+	_, err = f.uc.VerifyRefundPayinByOwner(f.ctx, f.paymentID, id, owner, refundPayinReaderFunc(proof))
+	require.NoError(t, err)
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM refund_payin_observations WHERE refund_id = $1", id).Scan(&observationCount))
+	require.Equal(t, 2, observationCount)
+	_, err = sharedDB.Exec("UPDATE refund_payin_evidence SET transaction_id = 'YP-tampered' WHERE refund_id = $1", id)
+	require.ErrorContains(t, err, "immutable")
+	_, err = sharedDB.Exec("DELETE FROM refund_payin_observations WHERE refund_id = $1", id)
+	require.ErrorContains(t, err, "cannot be deleted")
+	_, err = sharedDB.Exec("INSERT INTO refund_payin_observations (refund_id, observed_at) VALUES ($1, NOW() + interval '1 hour')", id)
+	require.ErrorContains(t, err, "future dated")
+
+	// A different canonical transaction, even with the original intent ID,
+	// must not be accepted as a second proof.
+	_, err = f.uc.VerifyRefundPayinByOwner(f.ctx, f.paymentID, id, owner, refundPayinReaderFunc(func(ctx context.Context, x entity.RefundPayinExpectation) (*entity.RefundPayinEvidence, error) {
+		p, err := proof(ctx, x)
+		p.TransactionID = "YP-conflict"
+		return p, err
+	}))
+	require.ErrorIs(t, err, repository.ErrRefundPayinEvidenceReview)
+
+	// A frozen wallet during the network read invalidates earlier funding.
+	_, err = f.uc.VerifyRefundPayinByOwner(f.ctx, f.paymentID, id, owner, refundPayinReaderFunc(func(ctx context.Context, x entity.RefundPayinExpectation) (*entity.RefundPayinEvidence, error) {
+		_, err := sharedDB.Exec("UPDATE merchant_wallets SET is_frozen = TRUE WHERE shop_id = $1", f.shopID)
+		require.NoError(t, err)
+		return proof(ctx, x)
+	}))
+	require.ErrorIs(t, err, repository.ErrRefundPayinEvidenceReview)
+	_, err = sharedDB.Exec("UPDATE merchant_wallets SET is_frozen = FALSE WHERE shop_id = $1", f.shopID)
+	require.NoError(t, err)
+	// A stale provider observation must not be accepted.
+	_, err = f.uc.VerifyRefundPayinByOwner(f.ctx, f.paymentID, id, owner, refundPayinReaderFunc(func(ctx context.Context, x entity.RefundPayinExpectation) (*entity.RefundPayinEvidence, error) {
+		p, err := proof(ctx, x)
+		p.ObservedAt = time.Now().Add(-time.Hour)
+		return p, err
+	}))
+	require.ErrorIs(t, err, repository.ErrRefundPayinEvidenceReview)
 	// A conflicting observation is never accepted.
 	_, err = f.uc.VerifyRefundPayinByOwner(f.ctx, f.paymentID, id, owner, refundPayinReaderFunc(func(ctx context.Context, x entity.RefundPayinExpectation) (*entity.RefundPayinEvidence, error) {
 		p, err := proof(ctx, x)
@@ -94,6 +170,11 @@ func TestRefundPayinVerification_PostReleaseAndCancellationDuringRead(t *testing
 	}))
 	require.ErrorIs(t, err, repository.ErrRefundPayinEvidenceReview)
 	require.Nil(t, got)
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM refund_payin_observations WHERE refund_id = $1", id).Scan(&observationCount))
+	require.Equal(t, 2, observationCount)
+	// Cancellation invalidates eligibility, but does not erase the historical evidence.
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM refund_payin_evidence WHERE refund_id = $1", id).Scan(&proofCount))
+	require.Equal(t, 1, proofCount)
 	assertPrincipalWallet(t, f.shopID, 50200, 0, 0, 0)
 	var n int
 	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM wallet_transactions WHERE shop_id = $1", f.shopID).Scan(&n))

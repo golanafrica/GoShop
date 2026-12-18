@@ -2,6 +2,8 @@ package entity
 
 import (
 	"errors"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,7 +19,8 @@ type RefundPayinExpectation struct {
 }
 
 // RefundPayinEvidence proves only the observed original pay-in. It is not a
-// persisted claim, payout fee quote, beneficiary KYC, or authority to send.
+// payout fee quote, beneficiary KYC, or authority to send. RecordedAt is
+// populated only by the database after durable capture.
 type RefundPayinEvidence struct {
 	RefundID       uuid.UUID
 	PaymentID      uuid.UUID
@@ -30,6 +33,7 @@ type RefundPayinEvidence struct {
 	FeesCents      int64
 	GrossCents     int64
 	ObservedAt     time.Time
+	RecordedAt     time.Time
 }
 
 func (x RefundPayinExpectation) Validate() error {
@@ -64,4 +68,29 @@ func RefundPayinPayoutMethod(source string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// A captured observation must have the same strict identity and monetary
+// semantics as the trusted reader, including freshness at write time.
+var refundPayinObservedRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$`)
+
+func (x RefundPayinExpectation) ValidateObservation(got RefundPayinEvidence, now time.Time) error {
+	i := x.Identity
+	method, ok := RefundPayinPayoutMethod(i.PayinSource)
+	if x.Validate() != nil || i.AmountCents != x.GrossCents || !ok || method != i.Scope.PaymentMethod ||
+		got.PaymentID != i.PaymentID || got.RefundID != i.RefundID ||
+		got.GrossCents != x.GrossCents || got.FeesCents != x.OriginalFeesCents ||
+		got.NetCents != x.GrossCents-x.OriginalFeesCents ||
+		got.Environment != i.Scope.Environment || got.OrganizationID != i.Scope.OrganizationID ||
+		!refundPayoutScopeID.MatchString(got.PayinProjectID) || got.PayinProjectID == i.Scope.ProjectID ||
+		!strings.HasPrefix(got.TransactionID, "YP") || !refundPayinObservedRef.MatchString(got.TransactionID) ||
+		!refundPayinObservedRef.MatchString(got.PaymentIntentID) ||
+		!ValidOriginalRefundPayinRef(got.TransactionID) || !ValidOriginalRefundPayinRef(got.PaymentIntentID) ||
+		got.TransactionID == got.PaymentIntentID ||
+		(got.TransactionID != i.OriginalPayinRef && got.PaymentIntentID != i.OriginalPayinRef) ||
+		got.ObservedAt.IsZero() || got.ObservedAt.Before(now.Add(-2*time.Minute)) ||
+		got.ObservedAt.After(now.Add(5*time.Second)) || !got.RecordedAt.IsZero() {
+		return errors.New("invalid or stale original pay-in observation")
+	}
+	return nil
 }

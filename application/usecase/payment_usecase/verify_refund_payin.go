@@ -2,7 +2,10 @@ package paymentusecase
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"time"
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
@@ -12,10 +15,10 @@ import (
 )
 
 // VerifyRefundPayinByOwner observes the original incoming payment using a
-// trusted read-only PSP reader. This is internal and intentionally neither
-// holds DB locks across the network nor returns any dispatch permission.
-// A second snapshot catches local cancellation or mutation during the read.
-func (uc *RefundPaymentUsecase) VerifyRefundPayinByOwner(ctx context.Context, paymentID, refundID, ownerID uuid.UUID, reader repository.RefundPayinEvidenceReader) (*entity.RefundPayinEvidence, error) {
+// trusted read-only PSP reader, then records the normalized proof and fresh
+// observation under database locks. Never hold DB locks across network I/O.
+// There is still no payout permission or change to the refund state.
+func (uc *RefundPaymentUsecase) VerifyRefundPayinByOwner(ctx context.Context, paymentID, refundID, ownerID uuid.UUID, reader repository.RefundPayinEvidenceReader) (out *entity.RefundPayinEvidence, err error) {
 	if _, err := tenant.FromContext(ctx); err != nil {
 		return nil, fmt.Errorf("multi-tenant: %w", err)
 	}
@@ -36,27 +39,39 @@ func (uc *RefundPaymentUsecase) VerifyRefundPayinByOwner(ctx context.Context, pa
 	if before == nil || before.Validate() != nil {
 		return nil, repository.ErrRefundPayinEvidenceReview
 	}
+	started := time.Now().UTC()
 	got, err := reader.VerifyPayin(ctx, *before)
 	if err != nil {
 		return nil, err
 	}
-	if got == nil || got.PaymentID != paymentID || got.RefundID != refundID ||
-		got.GrossCents != before.GrossCents || got.FeesCents != before.OriginalFeesCents ||
-		got.NetCents != before.GrossCents-before.OriginalFeesCents ||
-		got.Environment != before.Identity.Scope.Environment ||
-		got.OrganizationID != before.Identity.Scope.OrganizationID ||
-		got.PayinProjectID == "" || got.PayinProjectID == before.Identity.Scope.ProjectID ||
-		!entity.ValidOriginalRefundPayinRef(got.TransactionID) || !entity.ValidOriginalRefundPayinRef(got.PaymentIntentID) ||
-		(got.TransactionID != before.Identity.OriginalPayinRef && got.PaymentIntentID != before.Identity.OriginalPayinRef) ||
-		got.ObservedAt.IsZero() {
+	if got == nil || before.ValidateObservation(*got, time.Now().UTC()) != nil ||
+		got.ObservedAt.Before(started.Add(-5*time.Second)) {
 		return nil, repository.ErrRefundPayinEvidenceReview
 	}
-	after, err := repo.LoadRefundPayinExpectation(ctx, paymentID, refundID, ownerID)
+
+	tx, err := uc.txManager.BeginTx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin refund pay-in capture: %w", err)
+	}
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			out = nil
+			err = errors.Join(err, fmt.Errorf("rollback refund pay-in capture: %w", rbErr))
+		}
+	}()
+	writer, ok := uc.paymentRepo.WithTX(tx).(repository.RefundPayinEvidenceRepository)
+	if !ok {
+		return nil, repository.ErrRefundPayinEvidenceReview
+	}
+	out, err = writer.RecordRefundPayinEvidence(ctx, *before, ownerID, *got)
 	if err != nil {
 		return nil, err
 	}
-	if after == nil || *before != *after {
-		return nil, repository.ErrRefundPayinEvidenceReview
+	if out == nil || out.RecordedAt.IsZero() {
+		return nil, fmt.Errorf("missing durable refund pay-in observation")
 	}
-	return got, nil
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit refund pay-in capture: %w", err)
+	}
+	return out, nil
 }
