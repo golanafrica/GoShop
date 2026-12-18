@@ -32,3 +32,7 @@ Le [diagnostic YengaPay](refund-yengapay-indicative-funding-2026-12-18.md) utili
 ## PR188 — préparation du contrôle de règlement
 
 Le [rapprochement 094](refund-treasury-readiness.md) compare chaque mouvement sandbox aux projections et à un éventuel relevé payout indépendant hypothétique, centralise les blocages et ne déduit aucune finalité ou autorisation de production.
+
+## PR189 — dossier documentaire de revue externe
+
+Le [protocole 095](refund-external-review.md) conserve uniquement les références et empreintes de pièces archivées, au périmètre d'un claim sandbox incertain. Les corrections rendent les anciens snapshots historiques. Ni la présence de toutes les catégories, ni les empreintes ne constituent une preuve authentifiée, une approbation ou une permission financière.

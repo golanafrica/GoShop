@@ -115,6 +115,8 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 	})
 	_,err=f.uc.InspectRefundTreasuryStatement(f.ctx,f.paymentID,id,claim.ID,noStatementRead)
 	require.ErrorIs(t,err,repository.ErrRefundTreasuryReadinessReview)
+	_,err=f.uc.InspectRefundExternalReview(f.ctx,f.paymentID,id,claim.ID)
+	require.ErrorIs(t,err,repository.ErrRefundExternalReview)
 	noRead := refundOutcomeReaderFunc(func(context.Context,entity.RefundPayoutOutcomeExpectation)(*entity.RefundPayoutOutcomeObservation,error){
 		t.Error("reader reached without a committed, matching uncertain claim")
 		return nil,repository.ErrRefundPayoutOutcomeReview
@@ -492,6 +494,7 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 	require.True(t,badStatement.ObservedAmountsAvailable)
 	require.Equal(t,int64(50200),badStatement.ObservedDebitCents)
 	require.Equal(t,"statement_amount_mismatch_review_required",badStatement.Status)
+	evidenceDigest := collectUnverifiedRefundEvidence(t,uc,f.ctx,foreign,f.paymentID,id,claim.ID)
 
 	// A correction can arrive without independently verified project credit.
 	// Both terminal states survive, and a subsequent SUCCESS replay cannot
@@ -513,6 +516,7 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 	require.Equal(t,"local_evidence_changed_review_required",changed.Status)
 	require.False(t,changed.StatementMatches)
 	require.False(t,changed.Local.StatementContextReady)
+	assertExternalEvidenceStaleAfterCorrection(t,uc,f.ctx,f.paymentID,id,claim.ID,evidenceDigest)
 	require.Equal(t,entity.RefundPayoutOutcomeConflict,review.Status)
 	require.Equal(t,int64(2),review.FactCount)
 	require.False(t,review.FullRecreditObserved)
