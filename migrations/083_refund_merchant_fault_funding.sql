@@ -232,7 +232,7 @@ $$;
 
 -- Bind the adjudicated amount/identity before reservation as well.
 CREATE OR REPLACE FUNCTION protect_adjudicated_refund()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF EXISTS (SELECT 1 FROM refund_merchant_fault_decisions WHERE refund_id = OLD.id) THEN
     IF (NEW.id, NEW.payment_id, NEW.shop_id, NEW.amount_cents, NEW.funding_status, NEW.protected_escrow_cents)
@@ -243,7 +243,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS trg_z_adjudicated_refund ON payment_refunds;
 CREATE TRIGGER trg_z_adjudicated_refund BEFORE UPDATE ON payment_refunds
   FOR EACH ROW EXECUTE FUNCTION protect_adjudicated_refund();
