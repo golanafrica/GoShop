@@ -82,6 +82,21 @@ func (r *PaymentRepositoryPostgres) ReserveRefundPrincipal(ctx context.Context, 
 		return nil, repository.ErrRefundRequestConflict
 	}
 
+	// Lock the matching open dispute before using its immutable fault decision.
+	var disputeID uuid.UUID
+	err = r.queryRowContext(ctx, `
+		SELECT d.id FROM refund_merchant_fault_decisions fd JOIN disputes d ON d.id = fd.dispute_id
+		WHERE fd.refund_id = $1 AND fd.payment_id = $2 AND fd.shop_id = $3
+		  AND d.order_id = $4 AND d.payment_id = $2 AND d.shop_id = $3
+		  AND d.status IN ('pending','under_review') FOR SHARE OF d, fd NOWAIT
+	`, refundID, paymentID, shopID, orderID.String).Scan(&disputeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, repository.ErrRefundResponsibilityReview
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock merchant fault decision: %w", err)
+	}
+
 	// Escrow settlement may already lock the escrow before its order trigger.
 	// NOWAIT fails closed instead of waiting in the reverse lock order.
 	rows, err := r.queryContext(ctx, `
@@ -123,19 +138,19 @@ func (r *PaymentRepositoryPostgres) ReserveRefundPrincipal(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	if s == nil || !s.MatchedOrder || !s.OwnHold || s.PaidPaymentCount != 1 || s.EscrowCount != 1 ||
+	if s == nil || !s.FaultApproved || !s.MatchedOrder || !s.OwnHold || s.PaidPaymentCount != 1 || s.EscrowCount != 1 ||
 		!s.StoredFeeAndCommission || s.PaymentStatus != entity.PaymentStatusSuccess ||
 		s.PreviouslyRefunded != 0 || s.Gross <= 0 || s.ProviderFees < 0 || s.ProviderFees > s.Gross ||
 		s.EscrowTotal != s.Gross-s.ProviderFees || s.EscrowCommission != s.PaymentCommission ||
 		s.EscrowCommission < 0 || s.EscrowCommission > s.EscrowTotal ||
-		s.EscrowStatus != entity.EscrowAccountFundsHeld || s.EscrowReleased != 0 ||
+		(s.EscrowStatus != entity.EscrowAccountFundsHeld && s.EscrowStatus != entity.EscrowAccountDisputed) || s.EscrowReleased != 0 ||
 		s.Refund.Status != entity.PaymentRefundRequested ||
 		s.Refund.FundingStatus != entity.RefundFundingEscrowProtected ||
 		s.Refund.ProtectedEscrowCents != s.EscrowTotal {
 		return nil, repository.ErrRefundPrincipalReview
 	}
 	available := entity.RefundMerchantAvailable(s.MerchantBalance, s.MerchantHeld, s.MerchantDebt, s.MerchantFrozen)
-	quote, err := entity.QuoteFirstOrderRefund(s.Gross, s.ProviderFees, s.EscrowCommission, s.Refund.AmountCents, available, false)
+	quote, err := entity.QuoteMerchantFaultRefund(s.Gross, s.ProviderFees, s.EscrowCommission, s.Refund.AmountCents, available, s.FaultOutgoingFeeCap, false)
 	if err != nil || quote.PlatformContributionCents != 0 {
 		return nil, repository.ErrRefundPrincipalReview
 	}
@@ -147,6 +162,7 @@ func (r *PaymentRepositoryPostgres) ReserveRefundPrincipal(ctx context.Context, 
 		RefundID: refundID, PaymentID: paymentID, OrderID: oID, EscrowID: escrowID,
 		ShopID: s.Refund.ShopID, PrincipalCents: quote.CustomerRefundCents,
 		EscrowContributionCents: quote.EscrowContributionCents, MerchantHoldCents: quote.MerchantWalletContributionCents,
+		MerchantFeeHoldCents: s.FaultOutgoingFeeCap, FaultDecisionID: uuid.NullUUID{UUID: refundID, Valid: true},
 		GrossCents: s.Gross, OriginalFeesCents: s.ProviderFees, OriginalCommissionCents: s.EscrowCommission,
 		CommissionReversalCents: quote.CommissionReversalCents, Status: "reserved", ReservedBy: ownerID,
 	}
@@ -154,18 +170,21 @@ func (r *PaymentRepositoryPostgres) ReserveRefundPrincipal(ctx context.Context, 
 	err = r.queryRowContext(ctx, `
 		SELECT refund_id, payment_id, order_id, escrow_id, shop_id, principal_cents,
 		       escrow_contribution_cents, merchant_hold_cents, gross_cents, original_fees_cents,
-		       original_commission_cents, commission_reversal_cents, status, reserved_by, reserved_at
+		       original_commission_cents, commission_reversal_cents, status, reserved_by, reserved_at,
+		       merchant_fee_hold_cents, fault_decision_id
 		FROM refund_principal_reservations WHERE refund_id = $1
 	`, refundID).Scan(&existing.RefundID, &existing.PaymentID, &existing.OrderID, &existing.EscrowID,
 		&existing.ShopID, &existing.PrincipalCents, &existing.EscrowContributionCents, &existing.MerchantHoldCents,
 		&existing.GrossCents, &existing.OriginalFeesCents, &existing.OriginalCommissionCents,
-		&existing.CommissionReversalCents, &existing.Status, &existing.ReservedBy, &existing.ReservedAt)
+		&existing.CommissionReversalCents, &existing.Status, &existing.ReservedBy, &existing.ReservedAt,
+		&existing.MerchantFeeHoldCents, &existing.FaultDecisionID)
 	if err == nil {
 		if existing.Status != "reserved" || existing.PaymentID != expected.PaymentID ||
 			existing.OrderID != expected.OrderID || existing.EscrowID != expected.EscrowID ||
 			existing.ShopID != expected.ShopID || existing.PrincipalCents != expected.PrincipalCents ||
 			existing.EscrowContributionCents != expected.EscrowContributionCents ||
 			existing.MerchantHoldCents != expected.MerchantHoldCents ||
+			existing.MerchantFeeHoldCents != expected.MerchantFeeHoldCents || existing.FaultDecisionID != expected.FaultDecisionID ||
 			existing.GrossCents != expected.GrossCents || existing.OriginalFeesCents != expected.OriginalFeesCents ||
 			existing.OriginalCommissionCents != expected.OriginalCommissionCents ||
 			existing.CommissionReversalCents != expected.CommissionReversalCents {
@@ -185,12 +204,13 @@ func (r *PaymentRepositoryPostgres) ReserveRefundPrincipal(ctx context.Context, 
 		INSERT INTO refund_principal_reservations (
 		  refund_id, payment_id, order_id, escrow_id, shop_id, principal_cents,
 		  escrow_contribution_cents, merchant_hold_cents, gross_cents, original_fees_cents,
-		  original_commission_cents, commission_reversal_cents, status, reserved_by
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'reserved',$13)
+		  original_commission_cents, commission_reversal_cents, status, reserved_by,
+		  merchant_fee_hold_cents, fault_decision_id
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'reserved',$13,$14,$15)
 		RETURNING reserved_at
 	`, expected.RefundID, expected.PaymentID, expected.OrderID, expected.EscrowID, expected.ShopID,
 		expected.PrincipalCents, expected.EscrowContributionCents, expected.MerchantHoldCents, expected.GrossCents,
-		expected.OriginalFeesCents, expected.OriginalCommissionCents, expected.CommissionReversalCents, ownerID).Scan(&expected.ReservedAt)
+		expected.OriginalFeesCents, expected.OriginalCommissionCents, expected.CommissionReversalCents, ownerID, expected.MerchantFeeHoldCents, refundID).Scan(&expected.ReservedAt)
 	if err != nil {
 		return nil, fmt.Errorf("insert refund principal reservation: %w", err)
 	}

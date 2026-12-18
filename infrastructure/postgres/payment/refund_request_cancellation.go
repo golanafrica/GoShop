@@ -78,6 +78,17 @@ func (r *PaymentRepositoryPostgres) CancelUnsubmittedRefundRequest(ctx context.C
 	if status != entity.PaymentRefundRequested {
 		return repository.ErrRefundRequestConflict
 	}
+	if ownerID != nil {
+		var faultDecided bool
+		if err := r.queryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM refund_merchant_fault_decisions WHERE refund_id = $1)
+		`, refundID).Scan(&faultDecided); err != nil {
+			return fmt.Errorf("check refund fault decision before cancellation: %w", err)
+		}
+		if faultDecided {
+			return repository.ErrRefundResponsibilityReview
+		}
+	}
 	// Release only this refund's dedicated merchant principal hold. The
 	// reservation trigger updates the wallet in the same transaction.
 	if _, err := r.execContext(ctx, `

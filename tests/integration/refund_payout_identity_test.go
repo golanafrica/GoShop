@@ -123,8 +123,8 @@ func TestRefundPayoutIdentity_PreparationIsDurableButNeverDispatchable(t *testin
 
 	// Cancellation retains audit identity, releases the principal and
 	// remains idempotent; a cancelled intent cannot be prepared again.
-	require.NoError(t, f.uc.CancelRefundRequestByOwner(f.ctx, f.paymentID, id, owner))
-	require.NoError(t, f.uc.CancelRefundRequestByOwner(f.ctx, f.paymentID, id, owner))
+	require.NoError(t, f.uc.CancelRefundRequest(f.ctx, f.paymentID, id))
+	require.NoError(t, f.uc.CancelRefundRequest(f.ctx, f.paymentID, id))
 	view, err = f.uc.GetRefundRequest(f.ctx, f.paymentID, id, owner)
 	require.NoError(t, err)
 	require.Equal(t, entity.PaymentRefundCancelled, view.Status)

@@ -6,9 +6,9 @@ import (
 )
 
 // RefundFundingQuote is an accounting estimate, never proof of cash
-// availability, a reservation, or permission to dispatch. GoShop returns the
-// gross requested amount, reverses commission proportionally, and the merchant
-// bears non-returned original PSP fees. Outgoing PSP fees are still unquoted.
+// availability, a reservation, or permission to dispatch. The old proportional quote
+// remains for historical calculations only. New merchant-fault refunds use
+// QuoteMerchantFaultRefund after a recorded administrative decision.
 type RefundFundingQuote struct {
 	CustomerRefundCents int64 `json:"customer_refund_cents"`
 	OriginalProviderFeesCents int64 `json:"original_provider_fees_cents"`
@@ -22,6 +22,8 @@ type RefundFundingQuote struct {
 	OriginalFeePolicy string `json:"original_fee_policy"`
 	CommissionPolicy string `json:"commission_policy"`
 	OutgoingFeesUnquoted bool `json:"outgoing_fees_unquoted"`
+	OutgoingFeeCapCents *int64 `json:"outgoing_fee_cap_cents,omitempty"`
+	MerchantTotalRequiredCents int64 `json:"merchant_total_required_cents,omitempty"`
 	DispatchAllowed bool `json:"dispatch_allowed"`
 }
 
@@ -40,7 +42,8 @@ func RefundCommissionDelta(gross, commission, previous, requested int64) (int64,
 	return proRata(previous+requested) - proRata(previous), nil
 }
 
-// QuoteFirstOrderRefund models the first refund only, using immutable original
+// QuoteFirstOrderRefund is the prior proportional calculation; it must not
+// be used to fund a new refund. It models the first refund only, using immutable original
 // gross, fee and commission values plus a matched escrow. Previously refunded
 // payments need a reconciled history before deriving the current funding split.
 func QuoteFirstOrderRefund(gross, fees, commission, requested, merchantAvailable int64, released bool) (*RefundFundingQuote, error) {

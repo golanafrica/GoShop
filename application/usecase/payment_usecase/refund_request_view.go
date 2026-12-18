@@ -41,6 +41,12 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 	if r.Status != entity.PaymentRefundRequested {
 		return resp, nil
 	}
+	if !s.FaultApproved {
+		resp.FundingBlocker = "responsibility_review_required"
+		resp.PayoutLocalReference = ""
+		return resp, nil
+	}
+	resp.MerchantFaultConfirmed = true
 	resp.FundingBlocker = "reconciliation_required"
 	// Fail closed for historic partial refunds, missing/duplicate escrow,
 	// incorrect commission snapshot, unsupported reference or missing hold.
@@ -63,15 +69,16 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 			return resp, nil
 		}
 	}
-	// A principal-only reservation is not a quote, and its own hold must
+	// An internal reservation is not a quote, and its own hold must
 	// not be counted as a new merchant shortfall. No fee/dispatch claim.
 	if s.PrincipalReserved > 0 {
-		if released || s.EscrowStatus != entity.EscrowAccountFundsHeld ||
+		if released || !s.PrincipalFaultApproved || s.PrincipalFeeReserved != s.FaultOutgoingFeeCap ||
 			s.PrincipalReserved != r.AmountCents || s.PrincipalMerchantReserved < 0 ||
 			s.PrincipalMerchantReserved > s.PrincipalReserved ||
 			s.PrincipalEscrowReserved != s.PrincipalReserved-s.PrincipalMerchantReserved {
 			return resp, nil
 		}
+		resp.OutgoingFeeReservedCents = s.PrincipalFeeReserved
 		resp.PrincipalReservedCents = s.PrincipalReserved
 		resp.PrincipalEscrowReservedCents = s.PrincipalEscrowReserved
 		resp.PrincipalMerchantReservedCents = s.PrincipalMerchantReserved
@@ -82,7 +89,7 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 		return resp, nil
 	}
 	available := entity.RefundMerchantAvailable(s.MerchantBalance, s.MerchantHeld, s.MerchantDebt, s.MerchantFrozen)
-	q, err := entity.QuoteFirstOrderRefund(s.Gross, s.ProviderFees, s.EscrowCommission, r.AmountCents, available, released)
+	q, err := entity.QuoteMerchantFaultRefund(s.Gross, s.ProviderFees, s.EscrowCommission, r.AmountCents, available, s.FaultOutgoingFeeCap, released)
 	if err != nil {
 		return resp, nil
 	}

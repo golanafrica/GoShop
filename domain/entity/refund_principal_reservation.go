@@ -6,8 +6,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// A principal-only internal hold. Neither fee coverage nor external project
-// liquidity is established, and dispatch is forbidden.
+// Internal principal and approved outgoing fee ceiling hold. Actual provider
+// fees and external liquidity are not established; dispatch is forbidden.
 type RefundPrincipalReservation struct {
 	RefundID                uuid.UUID
 	PaymentID               uuid.UUID
@@ -17,6 +17,8 @@ type RefundPrincipalReservation struct {
 	PrincipalCents          int64
 	EscrowContributionCents int64
 	MerchantHoldCents       int64
+	MerchantFeeHoldCents    int64
+	FaultDecisionID          uuid.NullUUID
 	GrossCents              int64
 	OriginalFeesCents       int64
 	OriginalCommissionCents int64

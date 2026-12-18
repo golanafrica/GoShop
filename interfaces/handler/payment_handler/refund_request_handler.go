@@ -45,6 +45,8 @@ func refundManagementError(ctx context.Context, err error) error {
 		return utils.NewAppError("SHOP_OWNER_REQUIRED", "Shop owner permission required", http.StatusForbidden)
 	case errors.Is(err, repository.ErrPaymentNotFound), errors.Is(err, repository.ErrRefundRequestNotFound):
 		return utils.NewAppError("REFUND_REQUEST_NOT_FOUND", "Refund request not found", http.StatusNotFound)
+	case errors.Is(err, repository.ErrRefundResponsibilityReview):
+		return utils.NewAppError("REFUND_RESPONSIBILITY_REVIEW", "Refund requires administrative review", http.StatusConflict)
 	case errors.Is(err, repository.ErrRefundRequestConflict):
 		return utils.NewAppError("REFUND_REQUEST_CONFLICT", "Only an unsubmitted refund request may be cancelled", http.StatusConflict)
 	default:
