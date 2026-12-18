@@ -290,6 +290,11 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 	_,err = consumptionReader.LoadRefundEscrowConsumptionRehearsal(f.ctx,f.paymentID,id,debit.ID)
 	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
 
+	commissionReader,commissionReaderOK := f.repo.(repository.RefundCommissionReconciliationReader)
+	require.True(t,commissionReaderOK)
+	_,err = commissionReader.LoadRefundCommissionReconciliation(f.ctx,f.paymentID,id,debit.ID)
+	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
+
 	// Rehearsal is separately atomic and can never consume the real hold.
 	_,err=uc.RecordRefundSettlementRehearsal(foreign,f.paymentID,id,debit.ID)
 	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
@@ -566,4 +571,5 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 	require.Equal(t,id,holdID)
 	require.NoError(t,sharedDB.QueryRow("SELECT count(*) FROM refund_escrow_consumption_rehearsal WHERE refund_id=$1",id).Scan(&n))
 	require.Equal(t,2,n)
+	assertRefundCommissionReconciliation(t,f,id,debit.ID,reversal.ID,escrowStatus,walletBalance)
 }

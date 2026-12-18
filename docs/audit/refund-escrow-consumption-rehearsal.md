@@ -66,3 +66,7 @@ le rapprochement du ledger et de la trésorerie réels et la reconnaissance de
 la commission constituent toujours des barrières avant tout règlement
 production. La projection sandbox ne pourra jamais être convertie en un
 règlement réel sans un nouveau protocole indépendant de preuve et de contrôle.
+
+## PR #187 — Commission
+
+La [migration 093](refund-commission-reconciliation.md) distingue le maintien économique de la commission d'une écriture locale effectivement concordante ; la preuve de trésorerie et les autorisations restent absentes.
