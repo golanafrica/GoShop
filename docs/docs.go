@@ -6795,50 +6795,24 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Crédite manuellement le portefeuille de la boutique d'un montant spécifié.",
-                "consumes": [
-                    "application/json"
-                ],
+                "description": "Un dépôt doit provenir d'un paiement vérifié. Cette route ne crédite jamais le portefeuille.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "Merchant Wallet"
                 ],
-                "summary": "Effectuer un dépôt manuel dans le wallet",
-                "parameters": [
-                    {
-                        "description": "Montant du dépôt et description optionnelle",
-                        "name": "request",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/wallet_handler.DepositRequest"
-                        }
-                    }
-                ],
+                "summary": "Dépôt manuel désactivé",
+                "deprecated": true,
                 "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": true
-                        }
-                    },
-                    "400": {
-                        "description": "Montant invalide ou payload incorrect",
-                        "schema": {
-                            "$ref": "#/definitions/utils.AppError"
-                        }
-                    },
                     "401": {
                         "description": "Contexte multi-tenant requis",
                         "schema": {
                             "$ref": "#/definitions/utils.AppError"
                         }
                     },
-                    "500": {
-                        "description": "Erreur interne du serveur",
+                    "403": {
+                        "description": "Opération directe désactivée",
                         "schema": {
                             "$ref": "#/definitions/utils.AppError"
                         }
@@ -6893,50 +6867,24 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Lève le gel du portefeuille après régularisation de la situation (paiement, annulation ou escalade).",
-                "consumes": [
-                    "application/json"
-                ],
+                "description": "La régularisation nécessite un paiement vérifié ou une décision administrative autorisée.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "Merchant Wallet"
                 ],
-                "summary": "Dégeler un compte marchand",
-                "parameters": [
-                    {
-                        "description": "Montant de régularisation et type de résolution (paid, waived, escalated)",
-                        "name": "request",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/wallet_handler.UnfreezeRequest"
-                        }
-                    }
-                ],
+                "summary": "Dégel marchand direct désactivé",
+                "deprecated": true,
                 "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": true
-                        }
-                    },
-                    "400": {
-                        "description": "Résolution invalide ou payload incorrect",
-                        "schema": {
-                            "$ref": "#/definitions/utils.AppError"
-                        }
-                    },
                     "401": {
                         "description": "Contexte multi-tenant requis",
                         "schema": {
                             "$ref": "#/definitions/utils.AppError"
                         }
                     },
-                    "500": {
-                        "description": "Erreur interne du serveur",
+                    "403": {
+                        "description": "Opération directe désactivée",
                         "schema": {
                             "$ref": "#/definitions/utils.AppError"
                         }
@@ -6951,50 +6899,24 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Débite le portefeuille de la boutique pour initier un virement vers un compte bancaire ou Mobile Money.",
-                "consumes": [
-                    "application/json"
-                ],
+                "description": "Utiliser POST /api/withdrawals pour un retrait Mobile Money.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "Merchant Wallet"
                 ],
-                "summary": "Effectuer un retrait depuis le wallet",
-                "parameters": [
-                    {
-                        "description": "Montant du retrait et description optionnelle",
-                        "name": "request",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/wallet_handler.WithdrawRequest"
-                        }
-                    }
-                ],
+                "summary": "Retrait wallet direct désactivé",
+                "deprecated": true,
                 "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": true
-                        }
-                    },
-                    "400": {
-                        "description": "Montant invalide, solde insuffisant ou payload incorrect",
-                        "schema": {
-                            "$ref": "#/definitions/utils.AppError"
-                        }
-                    },
                     "401": {
                         "description": "Contexte multi-tenant requis",
                         "schema": {
                             "$ref": "#/definitions/utils.AppError"
                         }
                     },
-                    "500": {
-                        "description": "Erreur interne du serveur",
+                    "403": {
+                        "description": "Opération directe désactivée",
                         "schema": {
                             "$ref": "#/definitions/utils.AppError"
                         }
@@ -11065,17 +10987,6 @@ const docTemplate = `{
                 }
             }
         },
-        "wallet_handler.DepositRequest": {
-            "type": "object",
-            "properties": {
-                "amount_cents": {
-                    "type": "integer"
-                },
-                "description": {
-                    "type": "string"
-                }
-            }
-        },
         "wallet_handler.FreezeStatusResponse": {
             "type": "object",
             "properties": {
@@ -11099,18 +11010,6 @@ const docTemplate = `{
                 },
                 "is_frozen": {
                     "type": "boolean"
-                }
-            }
-        },
-        "wallet_handler.UnfreezeRequest": {
-            "type": "object",
-            "properties": {
-                "deposit_amount_cents": {
-                    "type": "integer"
-                },
-                "resolution": {
-                    "description": "\"paid\", \"waived\", \"escalated\"",
-                    "type": "string"
                 }
             }
         },
@@ -11147,17 +11046,6 @@ const docTemplate = `{
                 },
                 "total_sales_cents": {
                     "type": "integer"
-                }
-            }
-        },
-        "wallet_handler.WithdrawRequest": {
-            "type": "object",
-            "properties": {
-                "amount_cents": {
-                    "type": "integer"
-                },
-                "description": {
-                    "type": "string"
                 }
             }
         },

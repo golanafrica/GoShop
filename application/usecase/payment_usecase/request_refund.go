@@ -1,0 +1,122 @@
+package paymentusecase
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	paymentdto "Goshop/application/dto/payment_dto"
+	"Goshop/domain/entity"
+	"Goshop/domain/repository"
+	"Goshop/domain/tenant"
+
+	"github.com/google/uuid"
+)
+
+// Execute records an unsubmitted refund intent. A future settlement worker
+// must validate funding allocation and provider evidence before dispatch
+// or finalization. Never treat the existence of an intent as refunded money.
+func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.RefundPaymentRequest) (resp *paymentdto.PaymentResponse, err error) {
+	shop, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("multi-tenant: %w", err)
+	}
+	if req == nil {
+		return nil, fmt.Errorf("invalid request")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid request: %w", err)
+	}
+	paymentID, err := uuid.Parse(req.PaymentID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid payment_id: %w", err)
+	}
+	p, err := uc.paymentRepo.FindByID(ctx, paymentID)
+	if err != nil {
+		return nil, fmt.Errorf("payment lookup: %w", err)
+	}
+	if p == nil || p.ShopID != shop.ID {
+		return nil, repository.ErrPaymentNotFound
+	}
+
+	replay := func(existing *entity.PaymentRefund) (*paymentdto.PaymentResponse, error) {
+		// Do not reinterpret historical completed/pending rows or silently
+		// change the amount/reason of the original intent.
+		if existing == nil || existing.Status != entity.PaymentRefundRequested ||
+			existing.PaymentID != paymentID || existing.ShopID != shop.ID ||
+			existing.RequestedFull != (req.AmountCents == 0) ||
+			(req.AmountCents > 0 && existing.AmountCents != req.AmountCents) ||
+			existing.Reason != req.Reason {
+			return nil, repository.ErrRefundRequestConflict
+		}
+		return refundRequestResponse(p, existing), nil
+	}
+
+	tx, err := uc.txManager.BeginTx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin refund request: %w", err)
+	}
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			resp = nil
+			err = errors.Join(err, fmt.Errorf("rollback refund request: %w", rbErr))
+		}
+	}()
+	txRepo := uc.paymentRepo.WithTX(tx)
+	existing, err := txRepo.FindPaymentRefundByIdempotency(ctx, shop.ID, req.IdempotencyKey)
+	if err != nil {
+		return nil, fmt.Errorf("lookup refund request: %w", err)
+	}
+	if existing != nil {
+		return replay(existing)
+	}
+
+	if (p.Status != entity.PaymentStatusSuccess && p.Status != entity.PaymentStatusPartiallyRefunded) ||
+		p.RefundedAmountCents < 0 || p.RefundedAmountCents >= p.AmountCents {
+		return nil, repository.ErrRefundRequestConflict
+	}
+	amount := req.AmountCents
+	if amount == 0 {
+		amount = p.AmountCents - p.RefundedAmountCents
+	}
+	if amount <= 0 || amount > p.AmountCents-p.RefundedAmountCents {
+		return nil, repository.ErrRefundRequestConflict
+	}
+	row := &entity.PaymentRefund{
+		ID: uuid.New(),
+		PaymentID: paymentID,
+		ShopID: shop.ID,
+		AmountCents: amount,
+		Status: entity.PaymentRefundRequested,
+		Reason: req.Reason,
+		IdempotencyKey: req.IdempotencyKey,
+		RequestedFull: req.AmountCents == 0,
+	}
+	if err := txRepo.CreatePaymentRefund(ctx, row); err != nil {
+		if !errors.Is(err, repository.ErrRefundRequestConflict) {
+			return nil, fmt.Errorf("create refund request: %w", err)
+		}
+		// A concurrent winner can be visible in this READ COMMITTED
+		// transaction after ON CONFLICT DO NOTHING. No provider call occurs.
+		winner, lookupErr := txRepo.FindPaymentRefundByIdempotency(ctx, shop.ID, req.IdempotencyKey)
+		if lookupErr != nil {
+			return nil, fmt.Errorf("lookup concurrent refund request: %w", lookupErr)
+		}
+		return replay(winner)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit refund request: %w", err)
+	}
+	return refundRequestResponse(p, row), nil
+}
+
+func refundRequestResponse(p *entity.Payment, row *entity.PaymentRefund) *paymentdto.PaymentResponse {
+	resp := mapPaymentToResponse(p)
+	resp.RefundRequestID = row.ID.String()
+	resp.RefundRequestStatus = row.Status
+	resp.RefundRequestAmountCents = row.AmountCents
+	resp.RefundFundingStatus = row.FundingStatus
+	resp.RefundProtectedEscrowCents = row.ProtectedEscrowCents
+	return resp
+}

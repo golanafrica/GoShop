@@ -135,8 +135,13 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 				wallet.BalanceCents, commissionCents,
 			)
 		}
-		wallet.BalanceCents -= commissionCents
-		wallet.TotalCommissionsCents += commissionCents
+		covered, err := wallet.DebitCommission(commissionCents)
+		if err != nil {
+			return nil, fmt.Errorf("commission: %w", err)
+		}
+		if !covered {
+			return nil, fmt.Errorf("solde non réservé insuffisant pour commission")
+		}
 	}
 
 	// 7. Debt sweep sur le disponible (après commission)

@@ -38,12 +38,13 @@ func (uc *ReconciliationUsecase) CheckShop(ctx context.Context, shopID string) (
 	}
 
 	resp := &reconciliation_dto.ShopReconciliationResponse{
-		ShopID:        shopID,
-		WalletBalance: snapshot.WalletBalance,
-		LedgerBalance: snapshot.LedgerNet,
-		BalanceDiff:   snapshot.WalletBalance - snapshot.LedgerNet,
-		WalletHeld:    snapshot.WalletHeld,
-		LastCheckedAt: time.Now().UTC().Format(time.RFC3339),
+		ShopID:               shopID,
+		WalletBalance:        snapshot.WalletBalance,
+		LedgerBalance:        snapshot.LedgerNet,
+		BalanceDiff:          snapshot.WalletBalance - snapshot.LedgerNet,
+		WalletHeld:           snapshot.WalletHeld,
+		WalletRefundReserved: snapshot.WalletRefundReserved,
+		LastCheckedAt:        time.Now().UTC().Format(time.RFC3339),
 	}
 
 	// Analyse des écarts

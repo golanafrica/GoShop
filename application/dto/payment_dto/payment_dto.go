@@ -2,6 +2,7 @@ package paymentdto
 
 import (
 	"errors"
+	"strings"
 
 	"Goshop/domain/entity"
 )
@@ -119,6 +120,11 @@ type PaymentResponse struct {
 	InitiatedAt   string                 `json:"initiated_at,omitempty"`
 	CompletedAt   string                 `json:"completed_at,omitempty"`
 	CreatedAt     string                 `json:"created_at"`
+	RefundRequestID     string                     `json:"refund_request_id,omitempty"`
+	RefundRequestStatus entity.PaymentRefundStatus `json:"refund_request_status,omitempty"`
+	RefundRequestAmountCents int64 `json:"refund_request_amount_cents,omitempty"`
+	RefundFundingStatus string `json:"refund_funding_status,omitempty"`
+	RefundProtectedEscrowCents int64 `json:"refund_protected_escrow_cents,omitempty"`
 }
 
 // RefundPaymentRequest représente la requête de remboursement
@@ -139,8 +145,11 @@ func (r *RefundPaymentRequest) Validate() error {
 	}
 	// 🆕 PR-6 FIX : Rendre la clé d'idempotence obligatoire pour éviter les doubles remboursements
 	// en cas de retry réseau. Le client DOIT fournir une clé unique pour chaque intention de remboursement.
-	if r.IdempotencyKey == "" {
+	if strings.TrimSpace(r.IdempotencyKey) == "" {
 		return errors.New("idempotency_key is required to prevent duplicate refunds")
+	}
+	if len(r.IdempotencyKey) > 128 {
+		return errors.New("idempotency_key must not exceed 128 bytes")
 	}
 	return nil
 }

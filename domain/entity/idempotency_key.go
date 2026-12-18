@@ -7,6 +7,9 @@ import (
 	"time"
 )
 
+// IdempotencyPendingStatus reserves a key before the handler runs.
+const IdempotencyPendingStatus = 0
+
 // IdempotencyKey représente une clé d'idempotence pour prévenir les requêtes dupliquées
 type IdempotencyKey struct {
 	IdempotencyKey  string                 `json:"idempotency_key" db:"idempotency_key"`
@@ -22,7 +25,7 @@ type IdempotencyKey struct {
 
 // IsExpired vérifie si la clé d'idempotence a expiré
 func (ik *IdempotencyKey) IsExpired() bool {
-	return time.Now().After(ik.ExpiresAt)
+	return !time.Now().Before(ik.ExpiresAt)
 }
 
 // IsSameRequest vérifie si le hash de la requête correspond
@@ -55,7 +58,7 @@ func NewIdempotencyKey(key, userID, endpoint string, requestBody []byte, ttl tim
 		UserID:          userID,
 		Endpoint:        endpoint,
 		RequestHash:     HashRequestBody(requestBody),
-		ResponseStatus:  0, // Sera rempli après exécution
+		ResponseStatus:  IdempotencyPendingStatus,
 		ResponseHeaders: make(map[string]string),
 		ResponseBody:    make(map[string]interface{}),
 		CreatedAt:       time.Now(),

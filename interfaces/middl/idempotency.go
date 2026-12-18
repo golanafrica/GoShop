@@ -2,234 +2,260 @@ package middl
 
 import (
 	"bytes"
-	"encoding/json"
+	"context"
+	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"time"
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	"Goshop/domain/tenant"
 	"Goshop/interfaces/utils"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 )
 
 const (
-	// IdempotencyKeyHeader est le nom du header pour la clé d'idempotence
 	IdempotencyKeyHeader = "Idempotency-Key"
-
-	// DefaultTTL est la durée de vie par défaut des clés (24h)
-	DefaultTTL = 24 * time.Hour
+	DefaultTTL           = 24 * time.Hour
+	maxIdempotencyKey    = 128
+	maxIdempotencyBody   = 1 << 20
 )
 
-// IdempotencyConfig configuration du middleware
 type IdempotencyConfig struct {
 	IdempotencyRepo repository.IdempotencyRepository
-	TTL             time.Duration // Optionnel, défaut 24h
+	TTL             time.Duration
 }
 
-// responseRecorder capture la réponse HTTP pour la stocker
+// responseRecorder buffers a bounded JSON API response until the durable
+// reservation is finalized. It is not a streaming/websocket writer.
 type responseRecorder struct {
-	http.ResponseWriter
+	header     http.Header
 	statusCode int
-	body       *bytes.Buffer
-	headers    map[string]string
+	body       bytes.Buffer
+	overflow   bool
 }
 
 func newResponseRecorder(w http.ResponseWriter) *responseRecorder {
-	return &responseRecorder{
-		ResponseWriter: w,
-		statusCode:     http.StatusOK,
-		body:           bytes.NewBuffer(nil),
-		headers:        make(map[string]string),
-	}
+	return &responseRecorder{header: w.Header().Clone()}
 }
 
+func (r *responseRecorder) Header() http.Header { return r.header }
+
 func (r *responseRecorder) WriteHeader(statusCode int) {
-	r.statusCode = statusCode
-	r.ResponseWriter.WriteHeader(statusCode)
+	if r.statusCode == 0 {
+		r.statusCode = statusCode
+	}
 }
 
 func (r *responseRecorder) Write(b []byte) (int, error) {
-	r.body.Write(b)
-	return r.ResponseWriter.Write(b)
+	if r.statusCode == 0 {
+		r.WriteHeader(http.StatusOK)
+	}
+	if r.overflow || len(b) > maxIdempotencyBody-r.body.Len() {
+		r.overflow = true
+		return 0, errors.New("idempotency response exceeds storage limit")
+	}
+	return r.body.Write(b)
 }
 
-func (r *responseRecorder) Header() http.Header {
-	return r.ResponseWriter.Header()
+func (r *responseRecorder) status() int {
+	if r.statusCode == 0 {
+		return http.StatusOK
+	}
+	return r.statusCode
 }
 
-// IdempotencyMiddleware crée un middleware d'idempotence pour les requêtes POST
+func (r *responseRecorder) send(w http.ResponseWriter) {
+	for name := range w.Header() {
+		w.Header().Del(name)
+	}
+	for name, values := range r.header {
+		w.Header()[name] = append([]string(nil), values...)
+	}
+	w.WriteHeader(r.status())
+	_, _ = w.Write(r.body.Bytes())
+}
+
+func idempotencyError(w http.ResponseWriter, code, message string, status int) {
+	utils.WriteAppError(w, utils.NewAppError(code, message, status))
+}
+
+func idempotencyUnavailable(w http.ResponseWriter) {
+	idempotencyError(w, "IDEMPOTENCY_STORAGE_UNAVAILABLE", "Idempotency storage unavailable; do not retry with a different key until the operation is verified", http.StatusServiceUnavailable)
+}
+
+// validIdempotencyKey accepts a single printable ASCII token, not whitespace
+// or a comma-separated list. Use a new random key for each intentional action.
+func validIdempotencyKey(key string) bool {
+	if len(key) == 0 || len(key) > maxIdempotencyKey {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] < 33 || key[i] > 126 || key[i] == ',' {
+			return false
+		}
+	}
+	return true
+}
+
+// IdempotencyMiddleware must be attached to opted-in tenant mutation routes
+// AFTER authentication, tenant resolution and the route's permission guard.
 func IdempotencyMiddleware(config IdempotencyConfig) func(http.Handler) http.Handler {
-	if config.TTL == 0 {
+	if config.TTL <= 0 {
 		config.TTL = DefaultTTL
 	}
-
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			logger := zerolog.Ctx(r.Context())
-
-			// 1. Extraire la clé d'idempotence du header
-			idempotencyKey := r.Header.Get(IdempotencyKeyHeader)
-			if idempotencyKey == "" {
-				// Pas de clé = pas d'idempotence, continuer normalement
+			if r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch && r.Method != http.MethodDelete {
 				next.ServeHTTP(w, r)
 				return
 			}
-
-			// 2. Extraire l'ID utilisateur du contexte (doit être authentifié)
-			userID, ok := utils.GetUserID(r.Context())
+			keys := r.Header.Values(IdempotencyKeyHeader)
+			if len(keys) == 0 {
+				// Existing clients remain compatible. Business idempotency remains
+				// mandatory independently of this optional HTTP retry protection.
+				next.ServeHTTP(w, r)
+				return
+			}
+			if len(keys) != 1 || !validIdempotencyKey(keys[0]) {
+				idempotencyError(w, "INVALID_IDEMPOTENCY_KEY", "Provide a single Idempotency-Key of 1 to 128 printable ASCII characters", http.StatusBadRequest)
+				return
+			}
+			key := keys[0]
+			ctx := r.Context()
+			logger := zerolog.Ctx(ctx)
+			userID, ok := utils.GetUserID(ctx)
 			if !ok || userID == "" {
-				logger.Warn().
-					Str("idempotency_key", idempotencyKey).
-					Msg("⚠️ Idempotency key fournie mais utilisateur non authentifié")
-				utils.WriteAppError(w, utils.NewAppError(
-					"IDEMPOTENCY_UNAUTHORIZED",
-					"Idempotency-Key header requires authentication",
-					http.StatusUnauthorized,
-				))
+				idempotencyError(w, "IDEMPOTENCY_UNAUTHORIZED", "Authentication required", http.StatusUnauthorized)
+				return
+			}
+			shop, err := tenant.FromContext(ctx)
+			if err != nil || shop.ID == uuid.Nil {
+				idempotencyError(w, "IDEMPOTENCY_TENANT_REQUIRED", "Resolved shop required", http.StatusForbidden)
+				return
+			}
+			if config.IdempotencyRepo == nil {
+				idempotencyUnavailable(w)
 				return
 			}
 
-			// 3. Lire le body de la requête pour calculer le hash
-			bodyBytes, err := io.ReadAll(r.Body)
-			if err != nil {
-				logger.Error().Err(err).Msg("❌ Impossible de lire le body de la requête")
-				utils.WriteAppError(w, utils.ErrInternalServer)
-				return
-			}
-			// Restaurer le body pour les handlers suivants
-			r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
-
-			endpoint := r.Method + " " + r.URL.Path
-
-			// 4. Vérifier si la clé existe déjà
-			existingKey, err := config.IdempotencyRepo.FindByKey(r.Context(), idempotencyKey)
-			if err != nil {
-				logger.Error().Err(err).Msg("❌ Erreur critique lors de la recherche de la clé d'idempotence")
-				utils.WriteAppError(w, utils.NewAppError(
-					"IDEMPOTENCY_STORAGE_ERROR",
-					"Impossible de vérifier l'état d'idempotence. Veuillez réessayer.",
-					http.StatusServiceUnavailable,
-				))
-				return
-			}
-
-			// 5. Cas : Clé existe déjà
-			if existingKey != nil {
-				if existingKey.IsExpired() {
-					// 🛡️ P1 Fix : Clé expirée, on la supprime et on force la création d'une nouvelle clé protégée.
-					// (L'ancien code sautait directement au handler, laissant la requête sans protection).
-					_ = config.IdempotencyRepo.DeleteByKey(r.Context(), idempotencyKey)
-					existingKey = nil // Force le flux à tomber dans l'étape 6 pour créer une nouvelle clé
-				} else {
-					// 🛡️ P1 Fix : Vérifications de sécurité strictes pour éviter le cache poisoning
-					if existingKey.UserID != userID {
-						logger.Warn().
-							Str("idempotency_key", idempotencyKey).
-							Str("expected_user_id", existingKey.UserID).
-							Str("actual_user_id", userID).
-							Msg("⚠️ Sécurité : Tentative de réutilisation de clé d'idempotence par un autre utilisateur")
-						utils.WriteAppError(w, utils.NewAppError(
-							"IDEMPOTENCY_UNAUTHORIZED",
-							"Idempotency-Key belongs to another user",
-							http.StatusForbidden,
-						))
-						return
+			var body []byte
+			if r.Body != nil {
+				limited := http.MaxBytesReader(w, r.Body, maxIdempotencyBody)
+				defer limited.Close()
+				body, err = io.ReadAll(limited)
+				if err != nil {
+					var tooLarge *http.MaxBytesError
+					if errors.As(err, &tooLarge) {
+						idempotencyError(w, "IDEMPOTENCY_BODY_TOO_LARGE", "Request body too large", http.StatusRequestEntityTooLarge)
+					} else {
+						idempotencyError(w, "IDEMPOTENCY_BODY_READ_ERROR", "Could not read request body", http.StatusBadRequest)
 					}
-
-					if existingKey.Endpoint != endpoint {
-						logger.Warn().
-							Str("idempotency_key", idempotencyKey).
-							Str("expected_endpoint", existingKey.Endpoint).
-							Str("actual_endpoint", endpoint).
-							Msg("⚠️ Sécurité : Tentative de réutilisation de clé d'idempotence sur un endpoint différent")
-						utils.WriteAppError(w, utils.NewAppError(
-							"IDEMPOTENCY_CONFLICT",
-							"Idempotency-Key belongs to a different endpoint",
-							http.StatusConflict,
-						))
-						return
-					}
-
-					if !existingKey.IsSameRequest(bodyBytes) {
-						logger.Warn().
-							Str("idempotency_key", idempotencyKey).
-							Str("user_id", userID).
-							Msg("⚠️ Conflit d'idempotence : même clé, requête différente")
-						utils.WriteAppError(w, utils.NewAppError(
-							"IDEMPOTENCY_CONFLICT",
-							"Idempotency-Key already used with different request body. Use a new key.",
-							http.StatusConflict,
-						))
-						return
-					}
-
-					// Même requête = renvoyer la réponse cachée
-					logger.Info().
-						Str("idempotency_key", idempotencyKey).
-						Int("cached_status", existingKey.ResponseStatus).
-						Msg("✅ Réponse cachée renvoyée (idempotence)")
-
-					for k, v := range existingKey.ResponseHeaders {
-						w.Header().Set(k, v)
-					}
-					w.Header().Set("Content-Type", "application/json")
-					w.Header().Set("X-Idempotent-Replayed", "true")
-					w.WriteHeader(existingKey.ResponseStatus)
-
-					responseBody, _ := json.Marshal(existingKey.ResponseBody)
-
-					// 🛡️ CORRECTION ERRCHECK : Ignorer explicitement les deux valeurs de retour (int, error)
-					_, _ = w.Write(responseBody)
 					return
 				}
 			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
 
-			// 6. Cas : Nouvelle clé (ou clé expirée qui vient d'être supprimée ci-dessus)
-			if existingKey == nil {
-				newKey := entity.NewIdempotencyKey(idempotencyKey, userID, endpoint, bodyBytes, config.TTL)
-				if err := config.IdempotencyRepo.Create(r.Context(), newKey); err != nil {
-					// 🛡️ CORRECTION P1 : FAIL-FAST
-					logger.Error().Err(err).Msg("❌ Échec critique de la création de la clé d'idempotence")
-					utils.WriteAppError(w, utils.NewAppError(
-						"IDEMPOTENCY_STORAGE_UNAVAILABLE",
-						"Impossible de garantir l'idempotence de la requête pour des raisons techniques. Veuillez réessayer plus tard.",
-						http.StatusServiceUnavailable,
-					))
+			// Keep the DB's global unique key as an additional collision guard:
+			// same token + different user/shop/target/body = conflict, never replay.
+			// Hash query and content type rather than store raw query parameters.
+			targetHash := entity.HashRequestBody([]byte(r.URL.RawQuery + "\x00" + r.Header.Get("Content-Type")))
+			endpoint := "v2:" + shop.ID.String() + ":" + r.Method + ":" + r.URL.EscapedPath() + ":" + targetHash
+			reservation := entity.NewIdempotencyKey(key, userID, endpoint, body, config.TTL)
+
+			// Atomic INSERT ON CONFLICT; only the successful creator executes.
+			err = config.IdempotencyRepo.Create(ctx, reservation)
+			if errors.Is(err, repository.ErrIdempotencyKeyExists) {
+				existing, lookupErr := config.IdempotencyRepo.FindByKey(ctx, key)
+				if lookupErr != nil || existing == nil {
+					logger.Error().Err(lookupErr).Msg("Idempotency conflict lookup failed")
+					idempotencyUnavailable(w)
 					return
 				}
+				replayIdempotencyResponse(w, existing, reservation)
+				return
+			}
+			if err != nil {
+				logger.Error().Err(err).Msg("Idempotency reservation failed")
+				idempotencyUnavailable(w)
+				return
 			}
 
-			// 7. Capturer la réponse du handler
 			recorder := newResponseRecorder(w)
 			next.ServeHTTP(recorder, r)
+			status := recorder.status()
 
-			// 8. Stocker la réponse pour les futures requêtes
-			responseHeaders := make(map[string]string)
-			for k := range recorder.Header() {
-				responseHeaders[k] = recorder.Header().Get(k)
+			// An uncertain operation stays permanently reserved, even after TTL.
+			// The handler may have committed a write before a 5xx or a crash.
+			if recorder.overflow || status < 200 || status > 599 {
+				idempotencyUnavailable(w)
+				return
+			}
+			if status >= 500 {
+				recorder.send(w)
+				return
 			}
 
-			var responseBody map[string]interface{}
-			if err := json.Unmarshal(recorder.body.Bytes(), &responseBody); err != nil {
-				responseBody = make(map[string]interface{})
+			// Store raw bytes (not decoded JSON numbers/maps) and only an allowlist
+			// of response headers. Never persist cookies or auth headers.
+			headers := make(map[string]string)
+			for _, name := range []string{"Content-Type", "Location"} {
+				if value := recorder.header.Get(name); value != "" {
+					headers[name] = value
+				}
 			}
-
-			if err := config.IdempotencyRepo.UpdateResponse(
-				r.Context(),
-				idempotencyKey,
-				recorder.statusCode,
-				responseHeaders,
-				responseBody,
-			); err != nil {
-				logger.Warn().Err(err).Msg("⚠️ Impossible de stocker la réponse (idempotence dégradée pour les futurs replays)")
+			responseBody := map[string]interface{}{
+				"raw_base64": base64.StdEncoding.EncodeToString(recorder.body.Bytes()),
 			}
-
-			logger.Debug().
-				Str("idempotency_key", idempotencyKey).
-				Int("status", recorder.statusCode).
-				Msg("✅ Clé d'idempotence créée/mise à jour et réponse stockée")
+			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := config.IdempotencyRepo.UpdateResponse(persistCtx, key, status, headers, responseBody); err != nil {
+				logger.Error().Err(err).Msg("Idempotency response finalization failed; reservation retained")
+				idempotencyUnavailable(w)
+				return
+			}
+			recorder.send(w)
 		})
 	}
+}
+
+func replayIdempotencyResponse(w http.ResponseWriter, existing, request *entity.IdempotencyKey) {
+	if existing.UserID != request.UserID {
+		idempotencyError(w, "IDEMPOTENCY_UNAUTHORIZED", "Key belongs to another user", http.StatusForbidden)
+		return
+	}
+	if existing.Endpoint != request.Endpoint || existing.RequestHash != request.RequestHash {
+		idempotencyError(w, "IDEMPOTENCY_CONFLICT", "Key was previously used for a different request or shop", http.StatusConflict)
+		return
+	}
+	if existing.ResponseStatus == entity.IdempotencyPendingStatus {
+		idempotencyError(w, "IDEMPOTENCY_PENDING", "Operation is in progress or requires reconciliation; do not submit it with a new key", http.StatusConflict)
+		return
+	}
+	if existing.IsExpired() {
+		idempotencyError(w, "IDEMPOTENCY_EXPIRED", "Replay window expired; verify the original operation before submitting a new one", http.StatusConflict)
+		return
+	}
+	encoded, ok := existing.ResponseBody["raw_base64"].(string)
+	if !ok || existing.ResponseStatus < 200 || existing.ResponseStatus >= 500 {
+		idempotencyUnavailable(w)
+		return
+	}
+	body, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(body) > maxIdempotencyBody {
+		idempotencyUnavailable(w)
+		return
+	}
+	for _, name := range []string{"Content-Type", "Location"} {
+		if value := existing.ResponseHeaders[name]; value != "" {
+			w.Header().Set(name, value)
+		}
+	}
+	w.Header().Set("X-Idempotent-Replayed", "true")
+	w.WriteHeader(existing.ResponseStatus)
+	_, _ = w.Write(body)
 }

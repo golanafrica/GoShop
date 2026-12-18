@@ -3,13 +3,10 @@ package testutils
 
 import (
 	"database/sql"
-	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
-	"sync"
 	"testing"
 	"time" // 🆕 Ajouté pour le time.Sleep de sécurité
 
@@ -21,10 +18,6 @@ import (
 	"Goshop/infrastructure/postgres"
 	"Goshop/internal/app"
 )
-
-// 🆕 sync.Once garantit que les migrations ne s'exécutent QU'UNE SEULE FOIS
-// même si plusieurs tests s'exécutent en parallèle
-var migrationOnce sync.Once
 
 // getProjectRoot retourne le chemin racine du projet
 func getProjectRoot() string {
@@ -60,13 +53,12 @@ func NewTestServer(t *testing.T) *TestServer {
 		t.Fatalf("❌ Connexion à la base de test échouée: %v", err)
 	}
 
-	// 🆕 Utiliser sync.Once pour éviter les deadlocks lors des migrations parallèles
-	migrationOnce.Do(func() {
-		migrationDir := filepath.Join(projectRoot, "migrations")
-		if err := RunMigrationsFromDir(db, migrationDir); err != nil {
-			t.Fatalf("❌ Échec des migrations: %v", err)
-		}
-	})
+	// The canonical runner must have completed before an application/test
+	// server starts. Replaying SQL here would duplicate non-idempotent seeds.
+	if err := VerifyMigrationsFromDir(db, filepath.Join(projectRoot, "migrations")); err != nil {
+		_ = db.Close()
+		t.Fatalf("❌ Schéma de test incomplet: %v", err)
+	}
 
 	logger := setupLogging.NewLogger(setupLogging.Config{
 		Environment: cfg.Environment,
@@ -105,30 +97,6 @@ func NewTestServer(t *testing.T) *TestServer {
 		Srv: server,
 		App: appInstance, // 🆕 On garde une référence pour le cleanup
 	}
-}
-
-// RunMigrationsFromDir applique les migrations depuis un répertoire spécifique
-func RunMigrationsFromDir(db *sql.DB, migrationDir string) error {
-	files, err := filepath.Glob(filepath.Join(migrationDir, "*.sql"))
-	if err != nil {
-		return fmt.Errorf("lecture répertoire migrations: %w", err)
-	}
-
-	sort.Strings(files)
-
-	for _, file := range files {
-		migrationSQL, err := os.ReadFile(file)
-		if err != nil {
-			return fmt.Errorf("lecture migration: %w", err)
-		}
-
-		_, err = db.Exec(string(migrationSQL))
-		if err != nil {
-			return fmt.Errorf("exécution migration %s: %w", file, err)
-		}
-	}
-
-	return nil
 }
 
 // truncateTables vide toutes les tables (ordre inverse des dépendances)

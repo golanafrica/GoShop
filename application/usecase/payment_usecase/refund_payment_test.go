@@ -83,7 +83,7 @@ func setupRefundTest(t *testing.T) (*mockrepo.MockPaymentRepository, *mockusecas
 
 func TestRefundPaymentUsecase_Validation_InvalidPaymentID(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	req := &paymentdto.RefundPaymentRequest{
 		PaymentID:      "invalid-uuid",
@@ -98,7 +98,7 @@ func TestRefundPaymentUsecase_Validation_InvalidPaymentID(t *testing.T) {
 
 func TestRefundPaymentUsecase_MultiTenantError(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := context.Background()
 	req := createValidRefundRequest(uuid.New().String())
 	_, err := uc.Execute(ctx, req)
@@ -112,7 +112,7 @@ func TestRefundPaymentUsecase_MultiTenantError(t *testing.T) {
 
 func TestRefundPaymentUsecase_PaymentNotFound(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	paymentID := uuid.New()
 	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), paymentID).Return(nil, errors.New("payment not found"))
@@ -124,7 +124,7 @@ func TestRefundPaymentUsecase_PaymentNotFound(t *testing.T) {
 
 func TestRefundPaymentUsecase_PaymentNotBelongToShop(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	wrongShopPayment := createSuccessfulPayment(uuid.New(), 50000)
 	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), wrongShopPayment.ID).Return(wrongShopPayment, nil)
@@ -136,7 +136,7 @@ func TestRefundPaymentUsecase_PaymentNotBelongToShop(t *testing.T) {
 
 func TestRefundPaymentUsecase_PaymentNotRefundable(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 	pendingPayment, _ := entity.NewPayment(shop.ID, uuid.New(), entity.ProviderYengaPay, 50000)
@@ -149,7 +149,7 @@ func TestRefundPaymentUsecase_PaymentNotRefundable(t *testing.T) {
 
 func TestRefundPaymentUsecase_AlreadyFullyRefunded(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 	refundedPayment := createSuccessfulPayment(shop.ID, 50000)
@@ -163,7 +163,7 @@ func TestRefundPaymentUsecase_AlreadyFullyRefunded(t *testing.T) {
 
 func TestRefundPaymentUsecase_RefundAmountExceedsRemaining(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 
@@ -187,7 +187,7 @@ func TestRefundPaymentUsecase_RefundAmountExceedsRemaining(t *testing.T) {
 
 func TestRefundPaymentUsecase_ProviderNotFound(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 	successPayment := createSuccessfulPayment(shop.ID, 50000)
@@ -222,7 +222,7 @@ func TestRefundPaymentUsecase_ProviderNotFound(t *testing.T) {
 func TestRefundPaymentUsecase_ProviderRefundFailed(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
 	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 	successPayment := createSuccessfulPayment(shop.ID, 50000)
@@ -261,7 +261,7 @@ func TestRefundPaymentUsecase_ProviderRefundFailed(t *testing.T) {
 func TestRefundPaymentUsecase_ProviderRefundUncertain_KeepsReservation(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
 	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 	successPayment := createSuccessfulPayment(shop.ID, 50000)
@@ -300,7 +300,7 @@ func TestRefundPaymentUsecase_ProviderRefundUncertain_KeepsReservation(t *testin
 func TestRefundPaymentUsecase_Success_FullRefund(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
 	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 	successPayment := createSuccessfulPayment(shop.ID, 50000)
@@ -341,7 +341,7 @@ func TestRefundPaymentUsecase_Success_FullRefund(t *testing.T) {
 func TestRefundPaymentUsecase_Success_PartialRefund(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
 	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 	successPayment := createSuccessfulPayment(shop.ID, 50000)
@@ -391,7 +391,7 @@ func TestRefundPaymentUsecase_Success_PartialRefund(t *testing.T) {
 func TestRefundPaymentUsecase_Success_MultiplePartialRefunds(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
 	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 
@@ -442,7 +442,7 @@ func TestRefundPaymentUsecase_Success_MultiplePartialRefunds(t *testing.T) {
 func TestRefundPaymentUsecase_Success_FinalPartialRefundBecomesFull(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
 	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 
@@ -493,7 +493,7 @@ func TestRefundPaymentUsecase_Success_FinalPartialRefundBecomesFull(t *testing.T
 func TestRefundPaymentUsecase_Success_WithMetadata(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
 	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 	successPayment := createSuccessfulPayment(shop.ID, 50000)
@@ -538,7 +538,7 @@ func TestRefundPaymentUsecase_Success_WithMetadata(t *testing.T) {
 
 func TestRefundPaymentUsecase_ConcurrentReservationRejected(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 	successPayment := createSuccessfulPayment(shop.ID, 50000)
@@ -563,7 +563,7 @@ func TestRefundPaymentUsecase_ConcurrentReservationRejected(t *testing.T) {
 
 func TestRefundPaymentUsecase_IdempotencyUniqueViolation_Recovery(t *testing.T) {
 	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry, mockTxManager)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 

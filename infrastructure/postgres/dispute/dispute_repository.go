@@ -101,6 +101,8 @@ func (r *DisputeRepositoryPostgres) FindByOrderID(ctx context.Context, orderID u
 		       reason, status, resolution_notes, created_at, updated_at
 		FROM disputes
 		WHERE order_id = $1
+		ORDER BY (status IN ('pending', 'under_review')) DESC NULLS LAST, created_at DESC, id DESC
+		LIMIT 1
 	`
 	return r.scanDispute(r.queryRowContext(ctx, query, orderID))
 }
@@ -140,7 +142,7 @@ func (r *DisputeRepositoryPostgres) Update(ctx context.Context, dispute *entity.
 			status = $1,
 			resolution_notes = $2,
 			updated_at = $3
-		WHERE id = $4
+		WHERE id = $4 AND status IN ('pending', 'under_review')
 	`
 
 	result, err := r.execContext(ctx, query,
@@ -153,9 +155,12 @@ func (r *DisputeRepositoryPostgres) Update(ctx context.Context, dispute *entity.
 		return fmt.Errorf("update dispute: %w", err)
 	}
 
-	rows, _ := result.RowsAffected()
-	if rows == 0 {
-		return fmt.Errorf("dispute not found or access denied")
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("dispute update row count: %w", err)
+	}
+	if rows != 1 {
+		return fmt.Errorf("dispute not found or no longer active")
 	}
 
 	return nil

@@ -1,0 +1,26 @@
+# Refund accounting policy and operational guard
+
+## Current confirmed rules (supersedes the former proportional commission policy)
+
+For a merchant-at-fault finding:
+- Pay the complete adjudicated customer principal, i.e. verified gross charge for a full refund.
+- The merchant bears original YengaPay fees not returned and outgoing refund fees.
+- Preserve the full original GoShop commission. No platform contribution or advance.
+- Without an explicit matching admin finding, stop for manual review.
+- Reserve the approved outgoing fee ceiling explicitly; it is not an actual provider quote.
+
+## Funding estimates vs reservations (no money moved)
+
+Original gross G, original PSP fee F, original commission C, agreed refund R, approved outgoing fee ceiling K.
+
+Before release, merchant-funded escrow contributes min(R, G-F-C); the merchant wallet reserves R minus that escrow contribution plus K. After a matched full release, escrow contributes zero and the merchant wallet reserves the entire R+K. Never charge the already reflected initial fee a second time. No commission reversal. Available wallet excludes held funds, debt and existing refund reservations. Missing/insufficient wallet coverage blocks preparation. Prior partial refunds and ambiguous escrow histories remain review-only.
+
+Merchant owners can inspect an intent or cancel an unadjudicated unsent request; an adjudicated intent cannot be cancelled by the owner. Internal cancellation of never-submitted requests releases the corresponding local holds and clears the marker atomically. No provider submission is enabled.
+
+## External evidence
+
+The read-only merchant-payment lookup must correlate the original YengaPay pay-in to the local payment, approved refund, tenant, environment, project, currency, original payer, method, net amount and fees. If the provider's verified charge differs from stored gross, stop; never silently overwrite a historical ledger. Missing or conflicting response fields also require review.
+
+See refund-merchant-fault-funding.md for PR174, refund-post-release-and-payin-verification.md for PR175. No actual refund can be dispatched until authoritative outgoing-fee and liquidity safeguards, a durable dispatch claim and verified binding/settlement are implemented.
+
+PR178 adds a read-only preflight diagnostic and a strict future-provider guarantee contract (see refund-payout-preflight.md). It does not grant dispatch permission; no verified YengaPay fee/liquidity guarantee API has been integrated.

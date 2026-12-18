@@ -11,6 +11,7 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
+	"Goshop/interfaces/middl"
 	"Goshop/interfaces/utils"
 
 	"github.com/go-chi/chi/v5"
@@ -930,15 +931,15 @@ func formatNumber(n int64) string {
 // ROUTER SETUP
 // ============================================================
 
-func (h *CODHandler) RegisterRoutes(r chi.Router) {
-	r.Get("/proof/{order_id}", h.GetCODProof)
-	r.Get("/proofs", h.ListCODProofsByShop)
-	r.Get("/due", h.ListDueCommissions)
-	r.Get("/stats", h.GetCommissionStats)
+func (h *CODHandler) RegisterRoutes(r chi.Router, collabRepo repository.ShopCollaboratorRepository, idempotency func(http.Handler) http.Handler) {
+	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionViewPayments)).Get("/proof/{order_id}", h.GetCODProof)
+	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionViewPayments)).Get("/proofs", h.ListCODProofsByShop)
+	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionViewPayments)).Get("/due", h.ListDueCommissions)
+	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionViewPayments)).Get("/stats", h.GetCommissionStats)
 
-	r.Post("/client-proof", h.SubmitClientProof)
-	r.Post("/merchant-proof", h.SubmitMerchantProof)
+	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionManageOrders), idempotency).Post("/client-proof", h.SubmitClientProof)
+	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionManageOrders), idempotency).Post("/merchant-proof", h.SubmitMerchantProof)
 
-	r.Post("/collect", h.CollectCommission)
-	r.Post("/retry/{order_id}", h.RetryCommission)
+	r.With(middl.RequireShopOwner(), idempotency).Post("/collect", h.CollectCommission)
+	r.With(middl.RequireShopOwner(), idempotency).Post("/retry/{order_id}", h.RetryCommission)
 }

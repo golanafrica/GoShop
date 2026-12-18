@@ -3,6 +3,7 @@ package entity
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -127,15 +128,17 @@ const (
 //
 // balance_cents = ledger disponible (peut être 0 après clawback)
 // held_cents    = gelé (tontine, etc.)
+// refund_reserved_cents = principal réservé aux remboursements (pool séparé)
 // debt_cents    = dû plateforme (clawback partiel) — toujours >= 0
-// available     = max(0, balance - held - debt)
+// available     = max(0, balance - held - refund_reserved - debt)
 
 type MerchantWallet struct {
 	ShopID string `json:"shop_id" db:"shop_id"`
 
-	BalanceCents int64 `json:"balance_cents" db:"balance_cents"`
-	HeldCents    int64 `json:"held_cents" db:"held_cents"`
-	DebtCents    int64 `json:"debt_cents" db:"debt_cents"`
+	BalanceCents        int64 `json:"balance_cents" db:"balance_cents"`
+	HeldCents           int64 `json:"held_cents" db:"held_cents"`
+	RefundReservedCents int64 `json:"refund_reserved_cents" db:"refund_reserved_cents"`
+	DebtCents           int64 `json:"debt_cents" db:"debt_cents"`
 
 	IsFrozen     bool       `json:"is_frozen" db:"is_frozen"`
 	FrozenAt     *time.Time `json:"frozen_at,omitempty" db:"frozen_at"`
@@ -169,15 +172,38 @@ func NewMerchantWallet(shopID string) *MerchantWallet {
 // AVAILABLE / HELD / DEBT
 // ============================================================
 
+// unreservedCents excludes both independent hold pools, without underflow.
+// Debt is excluded separately when estimating spendable funds.
+func (w *MerchantWallet) unreservedCents() int64 {
+	if w == nil || w.HeldCents < 0 || w.RefundReservedCents < 0 || w.BalanceCents <= w.HeldCents {
+		return 0
+	}
+	unheld := w.BalanceCents - w.HeldCents
+	if unheld <= w.RefundReservedCents {
+		return 0
+	}
+	return unheld - w.RefundReservedCents
+}
+
 func (w *MerchantWallet) AvailableCents() int64 {
-	if w == nil {
+	if w == nil || w.DebtCents < 0 {
 		return 0
 	}
-	avail := w.BalanceCents - w.HeldCents - w.DebtCents
-	if avail < 0 {
+	unreserved := w.unreservedCents()
+	if unreserved <= w.DebtCents {
 		return 0
 	}
-	return avail
+	return unreserved - w.DebtCents
+}
+
+// Ordinary debits may use the permitted overdraft only when no funds are
+// held. Never consume another order's hold or a refund principal reservation.
+func (w *MerchantWallet) canDebitWithoutConsumingHolds(amountCents int64) bool {
+	if w == nil || amountCents <= 0 || w.HeldCents < 0 || w.RefundReservedCents < 0 ||
+		w.BalanceCents < math.MinInt64+amountCents {
+		return false
+	}
+	return (w.HeldCents == 0 && w.RefundReservedCents == 0) || amountCents <= w.unreservedCents()
 }
 
 func (w *MerchantWallet) Hold(amountCents int64) error {
@@ -275,6 +301,9 @@ func (w *MerchantWallet) Debit(amountCents int64) error {
 	if amountCents <= 0 {
 		return errors.New("amount must be positive")
 	}
+	if !w.canDebitWithoutConsumingHolds(amountCents) {
+		return errors.New("insufficient unreserved balance: debit would consume held or refund-reserved funds")
+	}
 	newBalance := w.BalanceCents - amountCents
 	if newBalance < w.MaxNegativeBalanceCents {
 		return fmt.Errorf("debit would exceed max negative balance: %d < %d",
@@ -289,7 +318,16 @@ func (w *MerchantWallet) ApplyClawback(amountCents int64) error {
 	if amountCents <= 0 {
 		return errors.New("clawback amount must be positive")
 	}
+	if w == nil || w.HeldCents < 0 || w.RefundReservedCents < 0 || w.DebtCents < 0 {
+		return errors.New("invalid wallet")
+	}
+	if w.BalanceCents < math.MinInt64+amountCents {
+		return errors.New("clawback balance underflow")
+	}
 	newBalance := w.BalanceCents - amountCents
+	if !w.canDebitWithoutConsumingHolds(amountCents) {
+		return errors.New("clawback would consume held or refund-reserved funds")
+	}
 	if newBalance < w.MaxNegativeBalanceCents {
 		return fmt.Errorf(
 			"clawback would exceed max negative balance: new=%d min=%d",
@@ -308,15 +346,19 @@ func (w *MerchantWallet) ApplyClawbackToDebt(amountCents int64) (fromBalance int
 	if amountCents <= 0 {
 		return 0, 0, errors.New("clawback amount must be positive")
 	}
-	available := w.BalanceCents
-	if available < 0 {
-		available = 0
+	if w.HeldCents < 0 || w.RefundReservedCents < 0 || w.DebtCents < 0 {
+		return 0, 0, errors.New("invalid wallet held, refund reserve or debt amount")
 	}
+	// Do not consume either hold pool or funds committed to existing debt.
+	available := w.AvailableCents()
 	fromBalance = amountCents
 	if fromBalance > available {
 		fromBalance = available
 	}
 	toDebt = amountCents - fromBalance
+	if toDebt > math.MaxInt64-w.DebtCents {
+		return 0, 0, errors.New("clawback debt overflow")
+	}
 	w.BalanceCents -= fromBalance
 	if toDebt > 0 {
 		w.DebtCents += toDebt
@@ -340,9 +382,8 @@ func (w *MerchantWallet) DebitCommission(commissionCents int64) (bool, error) {
 	if commissionCents <= 0 {
 		return false, errors.New("commission must be positive")
 	}
-	newBalance := w.BalanceCents - commissionCents
-	if newBalance >= w.MaxNegativeBalanceCents {
-		w.BalanceCents = newBalance
+	if w.CanCoverCommission(commissionCents) {
+		w.BalanceCents -= commissionCents
 		w.TotalCommissionsCents += commissionCents
 		w.UpdatedAt = time.Now().UTC()
 		return true, nil
@@ -361,8 +402,8 @@ func (w *MerchantWallet) RequestPayout(amountCents int64) error {
 		return fmt.Errorf("cannot withdraw while debt outstanding: debt_cents=%d", w.DebtCents)
 	}
 	if amountCents > w.AvailableCents() {
-		return fmt.Errorf("insufficient available balance: requested=%d available=%d (held=%d debt=%d)",
-			amountCents, w.AvailableCents(), w.HeldCents, w.DebtCents)
+		return fmt.Errorf("insufficient available balance: requested=%d available=%d (held=%d refund_reserved=%d debt=%d)",
+			amountCents, w.AvailableCents(), w.HeldCents, w.RefundReservedCents, w.DebtCents)
 	}
 	w.BalanceCents -= amountCents
 	w.TotalPayoutsCents += amountCents
@@ -448,7 +489,8 @@ func (w *MerchantWallet) GetDebt() int64 {
 }
 
 func (w *MerchantWallet) CanCoverCommission(commissionCents int64) bool {
-	return (w.BalanceCents - commissionCents) >= w.MaxNegativeBalanceCents
+	return w.canDebitWithoutConsumingHolds(commissionCents) &&
+		(w.BalanceCents - commissionCents) >= w.MaxNegativeBalanceCents
 }
 
 func (w *MerchantWallet) GracePeriodExpired() bool {
@@ -499,6 +541,13 @@ func (w *MerchantWallet) Validate() error {
 	}
 	if w.HeldCents < 0 {
 		return errors.New("held_cents cannot be negative")
+	}
+	if w.RefundReservedCents < 0 {
+		return errors.New("refund_reserved_cents cannot be negative")
+	}
+	if w.RefundReservedCents > 0 &&
+		(w.BalanceCents < w.HeldCents || w.BalanceCents-w.HeldCents < w.RefundReservedCents) {
+		return errors.New("balance does not cover refund and ordinary holds")
 	}
 	if w.DebtCents < 0 {
 		return errors.New("debt_cents cannot be negative")

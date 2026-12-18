@@ -33,13 +33,14 @@ func (r *ReleaseHeldWalletRequest) Validate() error {
 }
 
 type ReleaseHeldWalletResponse struct {
-	ShopID         string `json:"shop_id"`
-	BalanceCents   int64  `json:"balance_cents"`
-	HeldCents      int64  `json:"held_cents"`
-	AvailableCents int64  `json:"available_cents"`
-	ReleasedCents  int64  `json:"released_cents"`
-	SweptCents     int64  `json:"swept_cents,omitempty"`
-	DebtCents      int64  `json:"debt_cents,omitempty"`
+	ShopID              string `json:"shop_id"`
+	BalanceCents        int64  `json:"balance_cents"`
+	HeldCents           int64  `json:"held_cents"`
+	RefundReservedCents int64 `json:"refund_reserved_cents"`
+	AvailableCents      int64  `json:"available_cents"`
+	ReleasedCents       int64  `json:"released_cents"`
+	SweptCents          int64  `json:"swept_cents,omitempty"`
+	DebtCents           int64  `json:"debt_cents,omitempty"`
 }
 
 type ReleaseHeldWalletUsecase struct {
@@ -197,12 +198,13 @@ func (uc *ReleaseHeldWalletUsecase) ExecuteWithTx(
 	}
 
 	return &ReleaseHeldWalletResponse{
-		ShopID:         wallet.ShopID,
-		BalanceCents:   wallet.BalanceCents,
-		HeldCents:      wallet.HeldCents,
-		AvailableCents: wallet.AvailableCents(),
-		ReleasedCents:  req.AmountCents,
-		SweptCents:     swept,
-		DebtCents:      wallet.DebtCents,
+		ShopID:              wallet.ShopID,
+		BalanceCents:        wallet.BalanceCents,
+		HeldCents:           wallet.HeldCents,
+		RefundReservedCents: wallet.RefundReservedCents,
+		AvailableCents:      wallet.AvailableCents(),
+		ReleasedCents:       req.AmountCents,
+		SweptCents:          swept,
+		DebtCents:           wallet.DebtCents,
 	}, nil
 }

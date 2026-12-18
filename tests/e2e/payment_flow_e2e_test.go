@@ -258,32 +258,59 @@ func testPaymentFlow(t *testing.T, client *testutils.HTTPClient, orderID string,
 	}
 	t.Logf("  ✅ Commande passée à %s après paiement", orderStatus)
 
-	t.Log("  🔸 Test du remboursement")
-	// 🆕 PR-6 FIX : Ajout de la clé d'idempotence obligatoire pour le remboursement
+	t.Log("  🔸 Test de la demande de remboursement non soumise")
 	refundReq := map[string]interface{}{
 		"reason":          "Test refund for E2E",
 		"idempotency_key": "e2e-refund-" + uuid.New().String(),
 	}
 	resp = client.MustDoRequest(t, "POST", "/api/payments/"+paymentInit.PaymentID+"/refund", refundReq)
-	testutils.AssertStatus(t, resp, http.StatusOK)
-
+	testutils.AssertStatus(t, resp, http.StatusAccepted)
 	var refundResp map[string]interface{}
 	testutils.ParseJSONBody(t, resp, &refundResp)
 	resp.Body.Close()
 
-	if refundResp["status"] != "refunded" {
-		t.Fatalf("❌ Paiement devrait être 'refunded', obtenu: %v", refundResp["status"])
+	refundID, _ := refundResp["refund_request_id"].(string)
+	if refundID == "" || refundResp["refund_request_status"] != "requested" || refundResp["status"] != "success" {
+		t.Fatalf("expected unsubmitted intent and unchanged successful payment: %v", refundResp)
 	}
-	t.Log("  ✅ Paiement remboursé avec succès")
 
-	t.Log("  🔸 Vérification rejet double remboursement")
-	// La même requête (avec la même idempotency_key) doit être rejetée
-	resp, _ = client.DoRequest("POST", "/api/payments/"+paymentInit.PaymentID+"/refund", refundReq)
-	if resp.StatusCode == http.StatusOK {
-		t.Fatal("❌ Double remboursement devrait être rejeté")
-	}
+	resp = client.MustDoRequest(t, "POST", "/api/payments/"+paymentInit.PaymentID+"/refund", refundReq)
+	testutils.AssertStatus(t, resp, http.StatusAccepted)
+	var replay map[string]interface{}
+	testutils.ParseJSONBody(t, resp, &replay)
 	resp.Body.Close()
-	t.Logf("  ✅ Double remboursement correctement rejeté (HTTP %d)", resp.StatusCode)
+	if replay["refund_request_id"] != refundID {
+		t.Fatalf("idempotent replay returned another refund: %v", replay)
+	}
+
+	refundReq["idempotency_key"] = "e2e-refund-conflict-" + uuid.New().String()
+	resp = client.MustDoRequest(t, "POST", "/api/payments/"+paymentInit.PaymentID+"/refund", refundReq)
+	testutils.AssertStatus(t, resp, http.StatusConflict)
+	resp.Body.Close()
+
+	refundPath := "/api/payments/" + paymentInit.PaymentID + "/refunds/" + refundID
+	resp = client.MustDoRequest(t, "GET", refundPath, nil)
+	testutils.AssertStatus(t, resp, http.StatusOK)
+	var intent map[string]interface{}
+	testutils.ParseJSONBody(t, resp, &intent)
+	resp.Body.Close()
+	if intent["id"] != refundID || intent["status"] != "requested" {
+		t.Fatalf("unexpected refund intent: %v", intent)
+	}
+	resp = client.MustDoRequest(t, "POST", refundPath+"/cancel", nil)
+	testutils.AssertStatus(t, resp, http.StatusNoContent)
+	resp.Body.Close()
+	resp = client.MustDoRequest(t, "POST", refundPath+"/cancel", nil)
+	testutils.AssertStatus(t, resp, http.StatusNoContent)
+	resp.Body.Close()
+	resp = client.MustDoRequest(t, "GET", refundPath, nil)
+	testutils.AssertStatus(t, resp, http.StatusOK)
+	var cancelled map[string]interface{}
+	testutils.ParseJSONBody(t, resp, &cancelled)
+	resp.Body.Close()
+	if cancelled["status"] != "cancelled" || cancelled["cancelled_by"] == nil || cancelled["cancelled_at"] == nil {
+		t.Fatalf("refund cancellation audit missing: %v", cancelled)
+	}
 
 	t.Logf("  🎉 Flux %s complet validé", provider)
 }

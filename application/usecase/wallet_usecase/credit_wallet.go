@@ -35,18 +35,19 @@ type CreditWalletRequest struct {
 
 // CreditWalletResponse représente la réponse après crédit
 type CreditWalletResponse struct {
-	ShopID            string                       `json:"shop_id"`
-	BalanceCents      int64                        `json:"balance_cents"`
-	HeldCents         int64                        `json:"held_cents"`
-	AvailableCents    int64                        `json:"available_cents"`
-	PreviousBalance   int64                        `json:"previous_balance"`
-	IsFrozen          bool                         `json:"is_frozen"`
-	TransactionID     string                       `json:"transaction_id"`
-	TransactionType   entity.WalletTransactionType `json:"transaction_type"`
-	AmountCents       int64                        `json:"amount_cents"`
-	BalanceAfterCents int64                        `json:"balance_after_cents"`
-	Held              bool                         `json:"held"`
-	SweptCents        int64                        `json:"swept_cents,omitempty"`
+	ShopID              string                       `json:"shop_id"`
+	BalanceCents        int64                        `json:"balance_cents"`
+	HeldCents           int64                        `json:"held_cents"`
+	RefundReservedCents int64                      `json:"refund_reserved_cents"`
+	AvailableCents      int64                        `json:"available_cents"`
+	PreviousBalance     int64                        `json:"previous_balance"`
+	IsFrozen            bool                         `json:"is_frozen"`
+	TransactionID       string                       `json:"transaction_id"`
+	TransactionType     entity.WalletTransactionType `json:"transaction_type"`
+	AmountCents         int64                        `json:"amount_cents"`
+	BalanceAfterCents   int64                        `json:"balance_after_cents"`
+	Held                bool                         `json:"held"`
+	SweptCents          int64                        `json:"swept_cents,omitempty"`
 }
 
 func (r *CreditWalletRequest) Validate() error {
@@ -224,18 +225,19 @@ func (uc *CreditWalletUsecase) ProcessCreditWithinTx(ctx context.Context, tx rep
 			// Succès idempotent. Le caller (scheduler ou Execute) fera le Commit de sa propre TX
 			// ou retournera simplement la réponse sans nouvelle mutation.
 			return &CreditWalletResponse{
-				ShopID:            existing.ShopID,
-				BalanceCents:      wallet.BalanceCents, // Balance actuelle réelle du wallet
-				HeldCents:         wallet.HeldCents,
-				AvailableCents:    wallet.AvailableCents(),
-				PreviousBalance:   previousBalance,
-				IsFrozen:          wallet.IsFrozen,
-				TransactionID:     existing.ID,
-				TransactionType:   existing.TransactionType,
-				AmountCents:       existing.AmountCents,
-				BalanceAfterCents: existing.BalanceAfterCents,
-				Held:              existing.Description != nil && strings.Contains(*existing.Description, "(held until proof/redeem)"),
-				SweptCents:        sweptCents,
+				ShopID:              existing.ShopID,
+				BalanceCents:        wallet.BalanceCents, // Balance actuelle réelle du wallet
+				HeldCents:           wallet.HeldCents,
+				RefundReservedCents: wallet.RefundReservedCents,
+				AvailableCents:      wallet.AvailableCents(),
+				PreviousBalance:     previousBalance,
+				IsFrozen:            wallet.IsFrozen,
+				TransactionID:       existing.ID,
+				TransactionType:     existing.TransactionType,
+				AmountCents:         existing.AmountCents,
+				BalanceAfterCents:   existing.BalanceAfterCents,
+				Held:                existing.Description != nil && strings.Contains(*existing.Description, "(held until proof/redeem)"),
+				SweptCents:          sweptCents,
 			}, nil
 		}
 	}
@@ -322,18 +324,19 @@ func (uc *CreditWalletUsecase) ProcessCreditWithinTx(ctx context.Context, tx rep
 		Msg("Wallet credit logic processed successfully within transaction")
 
 	return &CreditWalletResponse{
-		ShopID:            wallet.ShopID,
-		BalanceCents:      wallet.BalanceCents,
-		HeldCents:         wallet.HeldCents,
-		AvailableCents:    wallet.AvailableCents(),
-		PreviousBalance:   previousBalance,
-		IsFrozen:          wallet.IsFrozen,
-		TransactionID:     txnID,
-		TransactionType:   req.TransactionType,
-		AmountCents:       netToBalance,
-		BalanceAfterCents: wallet.BalanceCents,
-		Held:              req.HoldAfterCredit,
-		SweptCents:        swept,
+		ShopID:              wallet.ShopID,
+		BalanceCents:        wallet.BalanceCents,
+		HeldCents:           wallet.HeldCents,
+		RefundReservedCents: wallet.RefundReservedCents,
+		AvailableCents:      wallet.AvailableCents(),
+		PreviousBalance:     previousBalance,
+		IsFrozen:            wallet.IsFrozen,
+		TransactionID:       txnID,
+		TransactionType:     req.TransactionType,
+		AmountCents:         netToBalance,
+		BalanceAfterCents:   wallet.BalanceCents,
+		Held:                req.HoldAfterCredit,
+		SweptCents:          swept,
 	}, nil
 }
 
