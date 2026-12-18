@@ -83,7 +83,7 @@ BEGIN
     AND (rf.provider_ref IS NULL OR rf.provider_ref = '' OR rf.provider_ref = p.provider_ref)
     AND p.order_id = o.id AND o.refund_hold_id = rf.id
     AND esc.source_type = 'order' AND esc.status = 'funds_held' AND esc.released_amount_cents = 0
-    AND sh.is_active AND sh.owner_id = NEW.prepared_by
+    AND sh.is_active AND sh.owner_id = NEW.prepared_by::text
     AND COALESCE(p.metadata->>'seed_fallback', 'false') = 'false'
     AND p.metadata->>'payment_source' = NEW.payin_source
     AND p.customer_phone = NEW.dest_number
