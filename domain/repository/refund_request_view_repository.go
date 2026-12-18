@@ -35,6 +35,7 @@ type RefundRequestSnapshot struct {
 	PayoutLocalFundingCovered bool
 	PayoutPayinEvidenceStatus string
 	PayoutDispatchClaimStatus string
+	PayoutOutcomeReview entity.RefundPayoutOutcomeReview
 }
 
 type RefundRequestViewRepository interface {

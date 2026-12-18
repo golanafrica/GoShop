@@ -26,7 +26,7 @@ type protectedRefundFixture struct {
 	uc *paymentusecase.RefundPaymentUsecase
 }
 
-func setupProtectedRefund(t *testing.T) protectedRefundFixture {
+func setupProtectedRefund(t *testing.T, retainUncertain ...bool) protectedRefundFixture {
 	t.Helper()
 	f := protectedRefundFixture{
 		shopID: uuid.MustParse(createTestShop(t)),
@@ -54,6 +54,12 @@ func setupProtectedRefund(t *testing.T) protectedRefundFixture {
 	`, f.escrowID, f.orderID)
 	require.NoError(t, err)
 	t.Cleanup(func() {
+		// Explicit opt-in for a committed, deliberately irreversible sandbox
+		// claim. Never disable production SQL guards for test cleanup.
+		if len(retainUncertain) > 0 && retainUncertain[0] && hasUncertainRefundFixture(t, f.paymentID) {
+			t.Logf("retaining isolated sandbox uncertainty fixture %s", f.paymentID)
+			return
+		}
 		// Each test owns this fixture. Remove its test-only unsent intent
 		// through the production cancellation capability before deletion.
 		var refundID uuid.UUID

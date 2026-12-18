@@ -39,6 +39,9 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 		PayoutLocalReference: s.PayoutLocalReference,
 		PayoutDispatchClaimStatus: s.PayoutDispatchClaimStatus,
 	}
+	if s.PayoutDispatchClaimStatus == entity.RefundPayoutClaimUncertain && s.PayoutOutcomeReview.Status != "" {
+		resp.PayoutOutcomeReview = &s.PayoutOutcomeReview
+	}
 	if r.Status != entity.PaymentRefundRequested {
 		return resp, nil
 	}
@@ -52,6 +55,9 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 		defer func() {
 			if s.PayoutDispatchClaimStatus == entity.RefundPayoutClaimUncertain {
 				resp.FundingBlocker = "payout_submission_uncertain_reconciliation_required"
+				if s.PayoutOutcomeReview.Status == entity.RefundPayoutOutcomeConflict {
+					resp.FundingBlocker = "payout_conflicting_terminal_outcomes_review_required"
+				}
 			} else {
 				resp.FundingBlocker = "payout_dispatch_claim_prepared"
 			}

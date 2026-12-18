@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func requestPrincipalFixture(t *testing.T, f protectedRefundFixture, amount int64) (uuid.UUID, uuid.UUID) {
+func requestPrincipalFixture(t *testing.T, f protectedRefundFixture, amount int64, retainUncertain ...bool) (uuid.UUID, uuid.UUID) {
 	t.Helper()
 	_, err := sharedDB.Exec("UPDATE payments SET commission_cents = 1000 WHERE id = $1", f.paymentID)
 	require.NoError(t, err)
@@ -28,6 +28,9 @@ func requestPrincipalFixture(t *testing.T, f protectedRefundFixture, amount int6
 	id := uuid.MustParse(resp.RefundRequestID)
 	adminID, disputeID := uuid.New(), uuid.New()
 	t.Cleanup(func() {
+		if len(retainUncertain) > 0 && retainUncertain[0] && hasUncertainRefundFixture(t, f.paymentID) {
+			return
+		}
 		var status string
 		require.NoError(t, sharedDB.QueryRow("SELECT status FROM payment_refunds WHERE id = $1", id).Scan(&status))
 		if status == "requested" {

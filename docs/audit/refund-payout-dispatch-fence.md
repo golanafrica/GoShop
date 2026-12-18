@@ -35,3 +35,7 @@ rejection within a transaction, rolls back, and tests safe unsent cancellation.
 A real committed uncertain payout recovery, signed outcome settlement, and
 late SUCCESS-to-FAILED correction require a separate reconciliation design.
 No migration backfill or production execution is part of this change.
+
+## Follow-up
+
+[Migration 089 outcome evidence](refund-payout-outcome-evidence.md) rehearses committed uncertainty and records immutable terminal observations without settling funds.
