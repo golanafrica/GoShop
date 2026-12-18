@@ -127,11 +127,19 @@ jobs:
           PGPASSWORD: root
         run: |
           set -euo pipefail
-          until pg_isready -h localhost -p 5432 -U postgres; do sleep 1; done
-          for f in $(ls migrations/*.sql | sort); do
-            echo ">>> $f"
-            psql -h localhost -U postgres -d goshop_test -v ON_ERROR_STOP=1 -f "$f"
-          done
+          MIGRATIONS_DIR="$PWD/migrations" sh tests/loadtest/scripts/migrate.sh
+          # Exercise the same real runner again against the populated schema.
+          # A repeated 056 must not fabricate a new guarantee or revenue account.
+          MIGRATIONS_DIR="$PWD/migrations" sh tests/loadtest/scripts/migrate.sh
+          expected=$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l | tr -d ' ')
+          actual=$(psql -X -h localhost -U postgres -d goshop_test -At -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM schema_migrations WHERE checksum_sha256 IS NOT NULL")
+          test "$actual" = "$expected"
+          test "$(psql -X -h localhost -U postgres -d goshop_test -At -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM platform_revenue_accounts')" = 1
+          test "$(psql -X -h localhost -U postgres -d goshop_test -At -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM platform_guarantee_funds')" = 1
+      - name: Test migration rollback and history guards
+        env:
+          GOSHOP_MIGRATION_RUNNER_TEST: '1'
+        run: sh tests/loadtest/scripts/test_migrate.sh
       - run: go mod download
       - name: Run integration tests
         run: |
@@ -227,11 +235,7 @@ jobs:
           PGPASSWORD: root
         run: |
           set -euo pipefail
-          until pg_isready -h localhost -p 5432 -U postgres; do sleep 1; done
-          for f in $(ls migrations/*.sql | sort); do
-            echo ">>> $f"
-            psql -h localhost -U postgres -d goshop_test -v ON_ERROR_STOP=1 -f "$f"
-          done
+          MIGRATIONS_DIR="$PWD/migrations" sh tests/loadtest/scripts/migrate.sh
       - run: go mod download
       - name: Run E2E tests
         run: |

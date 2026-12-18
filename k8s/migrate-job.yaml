@@ -1,3 +1,4 @@
+# Uses the same complete release ConfigMap and advisory lock as the initContainer.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -8,25 +9,31 @@ spec:
     spec:
       containers:
       - name: migrate
-        image: goshop:latest
-        imagePullPolicy: Never
-        command: ["/app/goshop-api"]
-        args: ["--migrate"]
+        image: postgres:16-alpine
+        command: ["/bin/sh", "/migrations/migrate.sh"]
         env:
-        - name: APP_ENV
-          value: "production"
         - name: DB_HOST
           value: "postgres"
+        - name: DB_PORT
+          value: "5432"
         - name: DB_USER
           value: "postgres"
+        - name: DB_NAME
+          value: "goshop"
+        - name: MIGRATIONS_DIR
+          value: "/migrations"
         - name: DB_PASSWORD
           valueFrom:
             secretKeyRef:
               name: goshop-db
               key: DB_PASSWORD
-        - name: DB_NAME
-          value: "goshop"
-        - name: DB_PORT
-          value: "5432"
+        volumeMounts:
+        - name: migrations
+          mountPath: /migrations
+          readOnly: true
+      volumes:
+      - name: migrations
+        configMap:
+          name: goshop-migrations
       restartPolicy: Never
   backoffLimit: 2
