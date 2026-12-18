@@ -33,6 +33,7 @@ func (r *PaymentRepositoryPostgres) LoadRefundPayoutPreflightSnapshot(ctx contex
 		FROM refund_payout_preflight_context
 		WHERE refund_id = $1 AND payment_id = $2 AND shop_id = $3 AND current_owner = $4
 		  AND payin_status = 'fresh'
+		  AND NOT EXISTS (SELECT 1 FROM refund_payout_dispatch_claims c WHERE c.refund_id = refund_payout_preflight_context.refund_id)
 	`, refundID, paymentID, shopID, ownerID).Scan(
 		&i.RefundID, &i.PaymentID, &i.ShopID, &i.LocalReference, &i.Scope.Environment, &i.Scope.OrganizationID,
 		&i.Scope.ProjectID, &i.Scope.PaymentMethod, &i.AmountCents, &i.Currency, &i.OriginalPayinRef, &i.PayinSource,

@@ -89,6 +89,35 @@ func (r *PaymentRepositoryPostgres) CancelUnsubmittedRefundRequest(ctx context.C
 			return repository.ErrRefundResponsibilityReview
 		}
 	}
+	// The refund row is already locked. A durable uncertainty marker is
+	// not evidence that submission failed, even after a restart or expiry.
+	var claimStatus string
+	err = r.queryRowContext(ctx, `
+		SELECT status FROM refund_payout_dispatch_claims
+		WHERE refund_id = $1 AND payment_id = $2 AND shop_id = $3 FOR UPDATE
+	`, refundID, paymentID, shopID).Scan(&claimStatus)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("lock refund payout claim: %w", err)
+	}
+	if err == nil {
+		if claimStatus == entity.RefundPayoutClaimUncertain {
+			return repository.ErrRefundDispatchUncertain
+		}
+		if claimStatus != entity.RefundPayoutClaimPrepared {
+			return repository.ErrRefundDispatchClaimReview
+		}
+		result, err := r.execContext(ctx, `
+			UPDATE refund_payout_dispatch_claims SET status = 'cancelled_unsubmitted'
+			WHERE refund_id = $1 AND payment_id = $2 AND shop_id = $3 AND status = 'prepared'
+		`, refundID, paymentID, shopID)
+		if err != nil {
+			return refundDispatchClaimError(err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil || n != 1 {
+			return repository.ErrRefundDispatchClaimReview
+		}
+	}
 	// Release only this refund's dedicated merchant principal hold. The
 	// reservation trigger updates the wallet in the same transaction.
 	if _, err := r.execContext(ctx, `

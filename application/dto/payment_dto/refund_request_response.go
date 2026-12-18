@@ -27,6 +27,7 @@ type RefundRequestResponse struct {
 	FundingBlocker string `json:"funding_blocker,omitempty"`
 	PayoutReadiness *entity.RefundPayoutReadiness `json:"payout_readiness,omitempty"`
 	DispatchAllowed bool `json:"dispatch_allowed"`
+	PayoutDispatchClaimStatus string `json:"payout_dispatch_claim_status,omitempty"`
 	PayoutLocalReference string `json:"payout_local_reference,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

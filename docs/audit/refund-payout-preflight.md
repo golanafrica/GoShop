@@ -37,3 +37,7 @@ strict revalidation and safe reconciliation after ambiguous network outcomes.
 
 No real provider keys or transfers are exercised. Production payout remains
 blocked until these external prerequisites and settlement are established.
+
+## Follow-up
+
+The internal sandbox-only one-shot fence is described in [refund-payout-dispatch-fence.md](refund-payout-dispatch-fence.md). No live payout integration is enabled.

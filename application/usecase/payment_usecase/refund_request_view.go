@@ -37,6 +37,7 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 		CancelledAt: r.CancelledAt, CancelledBy: r.CancelledBy,
 		PayoutLocalReference: s.PayoutLocalReference,
+		PayoutDispatchClaimStatus: s.PayoutDispatchClaimStatus,
 	}
 	if r.Status != entity.PaymentRefundRequested {
 		return resp, nil
@@ -45,6 +46,18 @@ func (uc *RefundPaymentUsecase) GetRefundRequest(ctx context.Context, paymentID,
 	// network call or permission to dispatch is exposed by this GET.
 	readiness := entity.NewRefundPayoutReadiness(s.PayoutLocalFundingCovered, s.PayoutPayinEvidenceStatus, r.AmountCents, s.PrincipalFeeReserved)
 	resp.PayoutReadiness = &readiness
+	// The claim state dominates provisional funding diagnostics even if
+	// other evidence has subsequently become stale.
+	if s.PayoutDispatchClaimStatus == entity.RefundPayoutClaimPrepared || s.PayoutDispatchClaimStatus == entity.RefundPayoutClaimUncertain {
+		defer func() {
+			if s.PayoutDispatchClaimStatus == entity.RefundPayoutClaimUncertain {
+				resp.FundingBlocker = "payout_submission_uncertain_reconciliation_required"
+			} else {
+				resp.FundingBlocker = "payout_dispatch_claim_prepared"
+			}
+			readiness.Blockers = append(readiness.Blockers, resp.FundingBlocker)
+		}()
+	}
 	if !s.FaultApproved {
 		resp.FundingBlocker = "responsibility_review_required"
 		resp.PayoutLocalReference = ""
