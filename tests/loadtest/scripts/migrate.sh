@@ -135,7 +135,7 @@ ALTER TABLE public.schema_migrations ADD COLUMN IF NOT EXISTS checksum_sha256 te
 EOF
 
 cat >> "$plan" <<'EOF'
-DO $$
+DO $migration_guard$
 DECLARE
   problem text;
   last_applied integer;
@@ -193,12 +193,12 @@ BEGIN
     END IF;
   END IF;
 END
-$;
+$migration_guard$;
 COMMIT;
 EOF
 cat "$actions" >> "$plan"
 cat >> "$plan" <<'EOF'
-DO $
+DO $migration_guard$
 BEGIN
   -- 056 had a historical non-idempotent random-ID seed. Ambiguity must
   -- be reviewed, never repaired by selecting/deleting arbitrary accounts.
@@ -213,7 +213,7 @@ BEGIN
     END IF;
   END IF;
 END
-$;
+$migration_guard$;
 EOF
 printf 'SELECT pg_advisory_unlock(%s);\n' "$LOCK_ID" >> "$plan"
 
