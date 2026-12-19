@@ -187,6 +187,23 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 		return o,nil
 	}))
 	require.ErrorIs(t,err,repository.ErrRefundPayoutOutcomeReview)
+	// A transport failure or a response arriving after cancellation must
+	// not create evidence or clear the committed uncertainty fence. A
+	// fresh use case can safely resume the read against the same claim.
+	_,err = uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,claim.ID,refundOutcomeReaderFunc(func(context.Context,entity.RefundPayoutOutcomeExpectation)(*entity.RefundPayoutOutcomeObservation,error){
+		return nil,errors.New("simulated provider read interruption")
+	}))
+	require.ErrorIs(t,err,repository.ErrRefundPayoutOutcomeReview)
+	cancelledCtx,cancelRead:=context.WithCancel(f.ctx)
+	_,err = uc.ReconcileRefundPayoutOutcome(cancelledCtx,f.paymentID,id,claim.ID,refundOutcomeReaderFunc(func(_ context.Context,x entity.RefundPayoutOutcomeExpectation)(*entity.RefundPayoutOutcomeObservation,error){
+		cancelRead()
+		return makeObservation(x,"SUCCESS"),nil
+	}))
+	cancelRead()
+	require.ErrorIs(t,err,context.Canceled)
+	require.ErrorIs(t,uc.CancelRefundRequest(f.ctx,f.paymentID,id),repository.ErrRefundDispatchUncertain)
+	assertPrincipalWallet(t,f.shopID,walletBalance,0,0,walletBalance)
+
 	var n int
 	require.NoError(t,sharedDB.QueryRow("SELECT count(*) FROM refund_payout_outcome_bindings WHERE refund_id = $1",id).Scan(&n))
 	require.Zero(t,n)
@@ -194,6 +211,7 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 	success:=refundOutcomeReaderFunc(func(_ context.Context,x entity.RefundPayoutOutcomeExpectation)(*entity.RefundPayoutOutcomeObservation,error){
 		return makeObservation(x,"SUCCESS"),nil
 	})
+	uc = paymentusecase.NewRefundPaymentUsecase(paymentpostgres.NewPaymentRepositoryPostgres(sharedDB),nil,txmanager.NewTxManagerPostgresInfra(sharedDB))
 	review,err:=uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,claim.ID,success)
 	require.NoError(t,err)
 	require.Equal(t,entity.RefundPayoutOutcomeSuccess,review.Status)
