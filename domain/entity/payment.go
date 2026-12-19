@@ -2,6 +2,7 @@ package entity
 
 import (
 	"errors"
+"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -192,25 +193,40 @@ func (p *Payment) MarkFailed(reason string) error {
 
 // MarkPartiallyRefunded marque le paiement comme partiellement remboursé
 func (p *Payment) MarkPartiallyRefunded(amountCents int64) error {
+	if amountCents <= 0 {
+		return fmt.Errorf("%w: partial refund amount must be positive", ErrInvalidAmount)
+	}
 	if !p.IsValidStatusTransition(PaymentStatusPartiallyRefunded) {
-		return errors.New("invalid status transition for partial refund from " + string(p.Status))
+		return fmt.Errorf("%w: invalid status transition for partial refund from %s", ErrInvalidStatus, p.Status)
+	}
+	if p.RefundedAmountCents < 0 || amountCents > p.AmountCents-p.RefundedAmountCents {
+		return fmt.Errorf("%w: refund amount %d exceeds remaining refundable amount", ErrInvalidAmount, amountCents)
 	}
 	now := time.Now().UTC()
-	p.Status = PaymentStatusPartiallyRefunded
 	p.RefundedAmountCents += amountCents
+	if p.RefundedAmountCents == p.AmountCents {
+		p.Status = PaymentStatusRefunded
+		if p.CompletedAt == nil {
+			p.CompletedAt = &now
+		}
+	} else {
+		p.Status = PaymentStatusPartiallyRefunded
+	}
 	p.UpdatedAt = now
 	return nil
 }
 
 // MarkRefunded marque le paiement comme totalement remboursé
 func (p *Payment) MarkRefunded() error {
-	if p.Status != PaymentStatusSuccess && p.Status != PaymentStatusPartiallyRefunded {
-		return errors.New("invalid status transition to refunded from " + string(p.Status))
+	if !p.IsValidStatusTransition(PaymentStatusRefunded) {
+		return fmt.Errorf("%w: invalid status transition to refunded from %s", ErrInvalidStatus, p.Status)
 	}
 	now := time.Now().UTC()
 	p.Status = PaymentStatusRefunded
 	p.RefundedAmountCents = p.AmountCents // Garantir que le total est marqué comme remboursé
-	p.CompletedAt = &now
+	if p.CompletedAt == nil {
+		p.CompletedAt = &now
+	}
 	p.UpdatedAt = now
 	return nil
 }
