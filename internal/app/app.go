@@ -61,7 +61,6 @@ import (
 	"Goshop/config"
 
 	paymentinfra "Goshop/infrastructure/payment"
-	"Goshop/infrastructure/payment/mock"
 	"Goshop/infrastructure/postgres/collaborator"
 	paymentpostgres "Goshop/infrastructure/postgres/payment"
 	ratelimit "Goshop/infrastructure/rate_limit"
@@ -295,7 +294,7 @@ func (a *App) setupRouter() {
 	a.Logger.Info().Msg("✅ v5.2.0 repositories initialized (customer_reliability_scores)")
 
 	yengaWebhookSecret := os.Getenv("YENGA_PAY_WEBHOOK_SECRET")
-	appEnv := os.Getenv("APP_ENV")
+	appEnv := strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
 
 	if yengaWebhookSecret == "" && (appEnv == "production" || appEnv == "prod") {
 		a.Logger.Fatal().Msg("❌ FATAL: YENGA_PAY_WEBHOOK_SECRET is required in production to verify webhook signatures.")
@@ -324,22 +323,18 @@ func (a *App) setupRouter() {
 		a.Logger.Warn().Msg("⚠️ Yenga Pay provider not configured globally (missing YENGA_PAY_API_KEY)")
 	}
 
-	if appEnv == "production" {
-		a.Logger.Info().Msg("✅ Production environment: Mock payment providers are DISABLED")
-	} else {
-		orangeMoneyProvider := mock.NewOrangeMoneyProvider(mock.DefaultOrangeMoneyConfig())
-		if err := paymentRegistry.Register(orangeMoneyProvider); err != nil {
-			a.Logger.Error().Err(err).Msg("Failed to register Mock Orange Money provider")
-		} else {
-			a.Logger.Info().Msg("⚠️ Mock Orange Money provider registered (DEV/TEST ONLY)")
-		}
-
-		moovMoneyProvider := mock.NewMoovMoneyProvider(mock.DefaultMoovMoneyConfig())
-		if err := paymentRegistry.Register(moovMoneyProvider); err != nil {
-			a.Logger.Error().Err(err).Msg("Failed to register Mock Moov Money provider")
-		} else {
-			a.Logger.Info().Msg("⚠️ Mock Moov Money provider registered (DEV/TEST ONLY)")
-		}
+	simulationPlan, err := registerDevelopmentPaymentProviders(paymentRegistry, appEnv, os.Getenv("ORANGE_MONEY_MODE"))
+	if err != nil {
+		a.Logger.Fatal().Err(err).Msg("Unsafe or unqualified payment provider configuration")
+	}
+	if simulationPlan.orangeMock {
+		a.Logger.Info().Msg("Mock Orange Money provider registered (DEV/TEST ONLY)")
+	}
+	if simulationPlan.moovMock {
+		a.Logger.Info().Msg("Mock Moov Money provider registered (DEV/TEST ONLY)")
+	}
+	if !simulationPlan.orangeMock && !simulationPlan.moovMock {
+		a.Logger.Info().Msg("Mock payment providers disabled")
 	}
 
 	emailConfig := config.LoadEmailConfig()

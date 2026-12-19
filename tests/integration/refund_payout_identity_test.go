@@ -41,6 +41,22 @@ func TestRefundPayoutIdentity_PreparationIsDurableButNeverDispatchable(t *testin
 	_, err = f.uc.PrepareRefundPayoutIdentityByOwner(foreign, f.paymentID, id, owner, scope)
 	require.Error(t, err)
 
+	// Even a direct Orange payment carrying Yenga-looking references and
+	// metadata cannot enter the persisted Yenga evidence protocol. Restore
+	// the original provider only for the independent positive fixture.
+	_, err = sharedDB.Exec("UPDATE payments SET provider = 'orange_money' WHERE id = $1", f.paymentID)
+	require.NoError(t, err)
+	blocked, err := f.uc.PrepareRefundPayoutIdentityByOwner(f.ctx, f.paymentID, id, owner, scope)
+	require.ErrorIs(t, err, repository.ErrRefundPayoutIdentityReview)
+	require.Nil(t, blocked)
+	var blockedCount int
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM refund_payout_identities WHERE refund_id = $1", id).Scan(&blockedCount))
+	require.Zero(t, blockedCount)
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM wallet_transactions WHERE shop_id = $1", f.shopID).Scan(&blockedCount))
+	require.Zero(t, blockedCount)
+	_, err = sharedDB.Exec("UPDATE payments SET provider = 'yenga_pay' WHERE id = $1", f.paymentID)
+	require.NoError(t, err)
+
 	// Missing original beneficiary must fail closed, not use customer_phone
 	// or a fallback number. Restore the evidence for the positive case.
 	_, err = sharedDB.Exec("UPDATE payments SET metadata = metadata - 'customer_number' WHERE id = $1", f.paymentID)

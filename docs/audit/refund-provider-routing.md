@@ -25,3 +25,5 @@ The generic binding has independent slots so existing use cases can consume expl
 Before direct Orange Money can be enabled, establish its official country-specific contract and test credentials, distinct provider identity and protocol, original payment/refund linkage, beneficiary and fee guarantees, outcome mapping, treasury proof and stable idempotency/uncertainty recovery. Add provider-aware durable identity and forward migrations as required. Never reinterpret YengaPay references (YP/YPPO), scopes or evidence as Orange Money evidence. Until then, fail closed rather than routing via YengaPay or legacy cash-out.
 
 Tests exercise exact route isolation, absent capabilities, wrong original project, independent HTTP read adapters via local fixtures, and the existing database-backed pay-in, payout outcome and shadow journal flows using the bridge. No real payment or payout is attempted. Existing migrations remain unmodified.
+
+See [Orange Money Burkina Faso preparation](refund-orange-money-bf-preparation.md) for the explicit disabled direct boundary, mock isolation and qualification checklist.
