@@ -130,6 +130,12 @@ func optionalPayoutScopeMatches(raw json.RawMessage, expected string) bool {
 }
 
 func parseRefundPayoutConfigs(body []byte, expected entity.RefundPayoutPreflightSnapshot) (*entity.RefundPayoutIndicativeFunding, error) {
+	return parseRefundPayoutConfigsForScope(body, expected.Identity.Scope, expected.Identity.LocalReference, expected.Identity.AmountCents, expected.FeeCapCents)
+}
+
+// Shared parser for the operational preflight and standalone sandbox contract
+// qualification. The latter does not manufacture a local funding snapshot.
+func parseRefundPayoutConfigsForScope(body []byte, scope entity.RefundPayoutScope, localReference string, principal, feeCap int64) (*entity.RefundPayoutIndicativeFunding, error) {
 	if err := checkRefundDiagnosticJSON(body); err != nil {
 		return nil, err
 	}
@@ -153,7 +159,6 @@ func parseRefundPayoutConfigs(body []byte, expected entity.RefundPayoutPreflight
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, payoutEvidenceError("invalid payout configurations")
 	}
-	scope := expected.Identity.Scope
 	if payload.ProjectID != scope.ProjectID || !optionalPayoutScopeMatches(payload.GroupID, scope.OrganizationID) ||
 		!optionalPayoutScopeMatches(payload.Currency, "XOF") {
 		return nil, payoutEvidenceError("payout configurations scope mismatch")
@@ -188,8 +193,8 @@ func parseRefundPayoutConfigs(body []byte, expected entity.RefundPayoutPreflight
 		return nil, payoutEvidenceError("payout maximum invalid")
 	}
 	return &entity.RefundPayoutIndicativeFunding{
-		Scope: scope, LocalReference: expected.Identity.LocalReference,
-		PrincipalCents: expected.Identity.AmountCents, ApprovedFeeCapCents: expected.FeeCapCents,
+		Scope: scope, LocalReference: localReference,
+		PrincipalCents: principal, ApprovedFeeCapCents: feeCap,
 		OperatorActive: *matched.Active, PublishedFeeBasisPoints: bps,
 		MinimumCents: minimum, MaximumCents: maximum,
 	}, nil
@@ -243,7 +248,13 @@ func (r *YengaPayoutReader) VerifyRefundReportedCost(ctx context.Context, expect
 	if err != nil {
 		return nil, err
 	}
-	if o.Status != YengaPayoutSuccess || o.OperatorWithdrawalFeesCents == nil ||
+	return refundReportedCostFromEvidence(o, expected, approvedFeeCapCents)
+}
+
+// Evaluate the very same GET observation rather than reading status and cost
+// in separate requests that could straddle a late outcome correction.
+func refundReportedCostFromEvidence(o *YengaPayoutEvidence, expected YengaPayoutExpectation, approvedFeeCapCents int64) (*YengaRefundReportedCost, error) {
+	if o == nil || o.Status != YengaPayoutSuccess || o.OperatorWithdrawalFeesCents == nil ||
 		*o.OperatorWithdrawalFeesCents != 0 || o.TotalDebitedCents == nil ||
 		o.FeesCents < 0 || o.FeesCents%100 != 0 || o.FeesCents > approvedFeeCapCents ||
 		*o.TotalDebitedCents != expected.AmountCents+o.FeesCents {

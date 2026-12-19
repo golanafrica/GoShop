@@ -52,3 +52,7 @@ Migration 098 : vérification Ed25519 d'un manifeste interne signé par un dépo
 ### PR193 — Privilèges de base de données
 
 Migration 099 : les tables documentaires protégées ne sont plus modifiables directement par le login API restreint; le runtime utilise des routines contrôlées, un opérateur de confiance différent provisionne les clés/managers et un auditeur en lecture seule consulte les traces. Voir [procédure de déploiement](refund-db-privileges.md). Le service Go reste l'autorité cryptographique; aucune mutation ni autorisation réelle de règlement.
+
+### PR194 — Qualification en lecture seule
+
+Le [protocole sandbox](refund-yengapay-sandbox-qualification.md) permet à un opérateur de qualifier des transactions préexistantes avec les lecteurs stricts et des clés dédiées de lecture. Le lecteur pay-in respecte l'hôte de l'environnement explicite; les observations de détail/coût partagent une seule réponse GET. Les diagnostics ne démontrent ni binding GoShop, ni garanties, ni mouvement indépendant, ni finalité. Toutes les permissions financières restent fausses. Aucun accès réel, aucun paiement ni migration ajouté.

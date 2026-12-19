@@ -38,14 +38,18 @@ type YengaRefundPayinReader struct {
 }
 
 func NewYengaRefundPayinReader(cfg YengaRefundPayinReadConfig) (*YengaRefundPayinReader, error) {
-	if cfg.APIKey == "" || !refundPayinScope.MatchString(cfg.OrganizationID) ||
+	if strings.TrimSpace(cfg.APIKey) == "" || strings.TrimSpace(cfg.APIKey) != cfg.APIKey || !refundPayinScope.MatchString(cfg.OrganizationID) ||
 		!refundPayinScope.MatchString(cfg.ProjectID) ||
 		(cfg.Environment != "sandbox" && cfg.Environment != "production") {
 		return nil, repository.ErrRefundPayinEvidenceReview
 	}
+	baseURL := "https://api.yengapay.com/api/v1"
+	if cfg.Environment == "sandbox" {
+		baseURL = "https://api.sandbox.yengapay.com/api/v1"
+	}
 	return &YengaRefundPayinReader{
 		cfg: cfg,
-		baseURL: "https://api.yengapay.com/api/v1",
+		baseURL: baseURL,
 		httpClient: &http.Client{
 			Timeout: 15 * time.Second,
 			// Never carry API credentials to a redirected destination.
