@@ -10,6 +10,7 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
+	paymentinfra "Goshop/infrastructure/payment"
 	paymentpostgres "Goshop/infrastructure/postgres/payment"
 	txmanager "Goshop/infrastructure/postgres/tx_manager"
 
@@ -212,13 +213,29 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 		return makeObservation(x,"SUCCESS"),nil
 	})
 	uc = paymentusecase.NewRefundPaymentUsecase(paymentpostgres.NewPaymentRepositoryPostgres(sharedDB),nil,txmanager.NewTxManagerPostgresInfra(sharedDB))
-	review,err:=uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,claim.ID,success)
+	binding:=paymentinfra.RefundEvidenceBinding{
+		Route:entity.LegacyYengaRefundEvidenceRoute(scope,entity.CurrencyXOF),
+		PayinProjectID:"test-payin",PayoutOutcome:success,TreasuryMovement:treasury,
+	}
+	registry,err:=paymentinfra.NewRefundEvidenceRegistry(binding)
+	require.NoError(t,err)
+	wrong:=binding
+	wrong.Route.Scope.ProjectID="other-payout"
+	wrong.PayoutOutcome=noRead
+	wrongRegistry,err:=paymentinfra.NewRefundEvidenceRegistry(wrong)
+	require.NoError(t,err)
+	_,err=uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,claim.ID,wrongRegistry.LegacyYengaReader())
+	require.ErrorIs(t,err,repository.ErrRefundPayoutOutcomeReview)
+	require.NoError(t,sharedDB.QueryRow("SELECT count(*) FROM refund_payout_outcome_bindings WHERE refund_id = $1",id).Scan(&n))
+	require.Zero(t,n)
+	reader:=registry.LegacyYengaReader()
+	review,err:=uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,claim.ID,reader)
 	require.NoError(t,err)
 	require.Equal(t,entity.RefundPayoutOutcomeSuccess,review.Status)
 	require.Equal(t,int64(1),review.FactCount)
 	require.False(t,review.SettlementAllowed)
 	require.False(t,review.RetryAllowed)
-	review,err=uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,claim.ID,success)
+	review,err=uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,claim.ID,reader)
 	require.NoError(t,err)
 	require.Equal(t,int64(1),review.FactCount)
 	_,err=uc.ReconcileRefundPayoutOutcome(f.ctx,f.paymentID,id,claim.ID,refundOutcomeReaderFunc(func(_ context.Context,x entity.RefundPayoutOutcomeExpectation)(*entity.RefundPayoutOutcomeObservation,error){
@@ -556,7 +573,7 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 		return p,nil
 	}))
 	require.ErrorIs(t,err,repository.ErrRefundShadowJournalReview)
-	reversal,err:=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowRecredit,treasury)
+	reversal,err:=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowRecredit,reader)
 	require.NoError(t,err)
 	_,err=consumptionReader.LoadRefundEscrowConsumptionRehearsal(f.ctx,f.paymentID,id,reversal.ID)
 	require.ErrorIs(t,err,repository.ErrRefundSettlementRehearsalReview)
