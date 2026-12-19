@@ -153,3 +153,22 @@ func TestYengaRefundPayinReader_RejectsDuplicateTrailingAndOversized(t *testing.
 		require.Nil(t, got)
 	}
 }
+
+func TestYengaRefundPayinReader_EnvironmentHost(t *testing.T) {
+	for env, want := range map[string]string{
+		"sandbox": "https://api.sandbox.yengapay.com/api/v1",
+		"production": "https://api.yengapay.com/api/v1",
+	} {
+		r, err := NewYengaRefundPayinReader(YengaRefundPayinReadConfig{
+			APIKey: "synthetic-read-key", OrganizationID: "org", ProjectID: "payin", Environment: env,
+		})
+		require.NoError(t, err)
+		require.Equal(t, want, r.baseURL)
+	}
+	for _, key := range []string{"", " ", " synthetic-read-key "} {
+		_, err := NewYengaRefundPayinReader(YengaRefundPayinReadConfig{
+			APIKey: key, OrganizationID: "org", ProjectID: "payin", Environment: "sandbox",
+		})
+		require.Error(t, err)
+	}
+}

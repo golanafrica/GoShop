@@ -89,3 +89,8 @@ postman/collections/New*/
 *.csv
 platform_commissions.csv
 merchant_statement.csv
+
+# Local sandbox qualification inputs/reports (never commit real test identities)
+qualification-local.json
+qualification-report.json
+/yengapay-refund-qualification
