@@ -9,6 +9,7 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
+	paymentinfra "Goshop/infrastructure/payment"
 	disputeinfra "Goshop/infrastructure/postgres/dispute"
 	escrowinfra "Goshop/infrastructure/postgres/escrow"
 
@@ -79,7 +80,26 @@ func TestRefundPayinVerification_PostReleaseAndCancellationDuringRead(t *testing
 	require.Error(t, err)
 	require.Zero(t, calls)
 
-	got, err := f.uc.VerifyRefundPayinByOwner(f.ctx, f.paymentID, id, owner, refundPayinReaderFunc(proof))
+	// Route the persisted Yenga identity through the read-only registry. A
+	// competing scope must not reach even the injected proof reader.
+	binding := paymentinfra.RefundEvidenceBinding{
+		Route: entity.LegacyYengaRefundEvidenceRoute(scope, entity.CurrencyXOF),
+		PayinProjectID: "test-payin", OriginalPayin: refundPayinReaderFunc(proof),
+	}
+	registry, err := paymentinfra.NewRefundEvidenceRegistry(binding)
+	require.NoError(t, err)
+	wrong := binding
+	wrong.Route.Scope.ProjectID = "other-payout"
+	wrongRegistry, err := paymentinfra.NewRefundEvidenceRegistry(wrong)
+	require.NoError(t, err)
+	_, err = f.uc.VerifyRefundPayinByOwner(f.ctx, f.paymentID, id, owner, wrongRegistry.LegacyYengaReader())
+	require.Error(t, err)
+	require.Zero(t, calls)
+	var before int
+	require.NoError(t, sharedDB.QueryRow("SELECT count(*) FROM refund_payin_evidence WHERE refund_id = $1", id).Scan(&before))
+	require.Zero(t, before)
+
+	got, err := f.uc.VerifyRefundPayinByOwner(f.ctx, f.paymentID, id, owner, registry.LegacyYengaReader())
 	require.NoError(t, err)
 	require.Equal(t, int64(50000), got.GrossCents)
 	require.Equal(t, 1, calls)

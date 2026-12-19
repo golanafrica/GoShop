@@ -15,6 +15,8 @@ var refundPayinSource = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 var refundBFPhone = regexp.MustCompile(`^\+226[0-9]{8}$`)
 
 // Scope is supplied only by internal code, never by a merchant HTTP body.
+// Existing persisted 082-094 identities use the YengaPay evidence protocol;
+// the method is not the PSP identifier. See RefundEvidenceRoute.
 // PaymentMethod is a proposed PAYOUT method, not a verified provider mapping.
 type RefundPayoutScope struct {
 	Environment    string
