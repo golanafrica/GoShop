@@ -39,6 +39,8 @@ func (h *AdminRefundFinancialReviewHandler) RegisterRoutes(r chi.Router) {
 		r.Get("/evidence",h.list)
 		r.Post("/evidence",h.collect)
 		r.Post("/evidence/{evidence_id}/decision",h.decide)
+		r.Post("/evidence/{evidence_id}/archive-provenance",h.verifyArchive)
+		r.Get("/evidence/{evidence_id}/archive-provenance/{attestation_id}",h.archiveProvenance)
 	})
 }
 
@@ -190,4 +192,38 @@ func (h *AdminRefundFinancialReviewHandler) changeGrant(w http.ResponseWriter,r 
 	revision,err:=h.uc.ChangeGrant(r.Context(),shop,target,actor,input)
 	if err!=nil { refundReviewHTTPError(w,err); return }
 	utils.WriteJSON(w,http.StatusOK,entity.RefundFinancialGrantStatus{ShopID:shop,UserID:target,Capability:input.Capability,Enabled:*input.Enabled,Revision:revision})
+}
+
+func (h *AdminRefundFinancialReviewHandler) verifyArchive(w http.ResponseWriter,r *http.Request) {
+	scope,actor,err:=refundReviewScopeActor(r)
+	if err!=nil { refundReviewHTTPError(w,err); return }
+	id,err:=uuid.Parse(chi.URLParam(r,"evidence_id"))
+	if err!=nil || id==uuid.Nil { refundReviewHTTPError(w,repository.ErrRefundFinancialReviewConflict); return }
+	var input entity.RefundArchiveSubmission
+	// Base64 expansion plus small metadata allowance. No multipart or
+	// archive decompression, file writes, remote URLs or arbitrary paths.
+	r.Body=http.MaxBytesReader(w,r.Body,((entity.RefundArchiveMaxBytes+2)/3)*4+4096)
+	decoder:=json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var trailing interface{}
+	if decoder.Decode(&input)!=nil || !errors.Is(decoder.Decode(&trailing),io.EOF) || !input.Valid() {
+		utils.WriteJSON(w,http.StatusBadRequest,map[string]string{"error":"invalid archive attestation"})
+		return
+	}
+	proof,err:=h.uc.VerifyArchive(r.Context(),scope,actor,id,input)
+	if err!=nil { refundReviewHTTPError(w,err); return }
+	utils.WriteJSON(w,http.StatusCreated,proof)
+}
+
+func (h *AdminRefundFinancialReviewHandler) archiveProvenance(w http.ResponseWriter,r *http.Request) {
+	scope,actor,err:=refundReviewScopeActor(r)
+	if err!=nil { refundReviewHTTPError(w,err); return }
+	id,e1:=uuid.Parse(chi.URLParam(r,"evidence_id"))
+	attestationID,e2:=uuid.Parse(chi.URLParam(r,"attestation_id"))
+	if e1!=nil || e2!=nil || id==uuid.Nil || attestationID==uuid.Nil {
+		refundReviewHTTPError(w,repository.ErrRefundFinancialReviewConflict); return
+	}
+	proof,err:=h.uc.ArchiveProvenance(r.Context(),scope,actor,id,attestationID)
+	if err!=nil { refundReviewHTTPError(w,err); return }
+	utils.WriteJSON(w,http.StatusOK,proof)
 }

@@ -44,3 +44,7 @@ La [revue administrative 096](refund-financial-review-governance.md) exige une s
 ### PR191 — Step-up et gouvernance des habilitations
 
 Migration 097 : la session JWT et le rôle ne suffisent plus aux opérations documentaires. Une preuve TOTP transactionnelle est exigée, limitée à deux minutes, à la boutique, à la session, à la configuration 2FA et à la révision courante du droit. Les anciens appels SQL mono-facteur sont refusés. Les habilitations sont révocables et historisées ; aucune habilitation de gestionnaire n'est créée automatiquement. Voir [le protocole PR191](refund-financial-stepup-and-grants.md). Ces modifications ne permettent aucun règlement ni mouvement réel.
+
+### PR192 — Provenance cryptographique des archives
+
+Migration 098 : vérification Ed25519 d'un manifeste interne signé par un dépositaire de confiance provisionné hors API, comparaison SHA-256 des octets effectivement présentés, liaison au dossier et au snapshot, révocation des clés et reçus immuables. Le [protocole](refund-archive-provenance.md) ne constitue pas une signature YengaPay, une vérification de la sémantique des pièces, une preuve de liquidité, ni une permission de règlement. Les blockers 094 demeurent inchangés.

@@ -68,3 +68,22 @@ func (uc *RefundFinancialReviewUsecase) ChangeGrant(ctx context.Context,shop,tar
 	if !input.Valid() { return 0,repository.ErrRefundFinancialReviewConflict }
 	return uc.repo.ChangeRefundFinancialGrant(ctx,shop,target,actor,input)
 }
+
+func (uc *RefundFinancialReviewUsecase) VerifyArchive(ctx context.Context,scope entity.RefundFinancialReviewScope,actor entity.RefundFinancialReviewActor,evidenceID uuid.UUID,input entity.RefundArchiveSubmission) (*entity.RefundArchiveProvenance,error) {
+	if err:=uc.guard(scope,actor);err!=nil { return nil,err }
+	if evidenceID==uuid.Nil || !input.Valid() { return nil,repository.ErrRefundFinancialReviewConflict }
+	result,err:=uc.repo.RecordRefundArchiveProvenance(ctx,scope,actor,evidenceID,input)
+	if err!=nil { return nil,err }
+	if result==nil || !result.Safe(evidenceID) || result.AttestationID!=input.AttestationID || result.KeyID!=input.KeyID ||
+		!result.ArchiveProvenanceCurrent { return nil,repository.ErrRefundFinancialReviewConflict }
+	return result,nil
+}
+
+func (uc *RefundFinancialReviewUsecase) ArchiveProvenance(ctx context.Context,scope entity.RefundFinancialReviewScope,actor entity.RefundFinancialReviewActor,evidenceID,attestationID uuid.UUID) (*entity.RefundArchiveProvenance,error) {
+	if err:=uc.guard(scope,actor);err!=nil { return nil,err }
+	if evidenceID==uuid.Nil || attestationID==uuid.Nil { return nil,repository.ErrRefundFinancialReviewConflict }
+	result,err:=uc.repo.LoadRefundArchiveProvenance(ctx,scope,actor,evidenceID,attestationID)
+	if err!=nil { return nil,err }
+	if result==nil || !result.Safe(evidenceID) || result.AttestationID!=attestationID { return nil,repository.ErrRefundFinancialReviewConflict }
+	return result,nil
+}
