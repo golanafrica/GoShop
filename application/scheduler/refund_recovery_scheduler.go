@@ -77,7 +77,7 @@ func (s *RefundRecoveryScheduler) Run(ctx context.Context) (err error) {
 
 	log.Info().Int("count", len(stuck)).Msg("Loaded stuck refunds")
 
-	marked, skipped, failed := 0, 0
+	marked, skipped, failed := 0, 0, 0
 	var jobErrs []error
 
 	for _, refund := range stuck {
