@@ -85,6 +85,9 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 		id,err:=uc.Collect(ctx,scope,collector,input)
 		require.NoError(t,err)
 		require.NotEqual(t,uuid.Nil,id)
+		var role string
+		require.NoError(t,sharedDB.QueryRow("SELECT actor_role FROM refund_financial_review_events WHERE evidence_id=$1 AND action='collected'",id).Scan(&role))
+		require.Equal(t,"admin",role)
 		if n==0 {
 			first=id
 			_,err=uc.Collect(ctx,scope,collector,input)
@@ -92,8 +95,25 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 			_,err=uc.Decide(ctx,scope,collector,id,accept)
 			require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
 		}
-		_,err=uc.Decide(ctx,scope,reviewer1,id,accept)
-		require.NoError(t,err)
+		if n==0 {
+			// Two simultaneous attempts by the same identity must yield one
+			// append only, regardless of session/refund lock acquisition.
+			start:=make(chan struct{})
+			results:=make(chan error,2)
+			for attempt:=0;attempt<2;attempt++ {
+				go func(){ <-start; _,e:=uc.Decide(ctx,scope,reviewer1,id,accept); results<-e }()
+			}
+			close(start)
+			successes:=0
+			for attempt:=0;attempt<2;attempt++ {
+				e:=<-results
+				if e==nil { successes++ } else { require.ErrorIs(t,e,repository.ErrRefundFinancialReviewConflict) }
+			}
+			require.Equal(t,1,successes)
+		} else {
+			_,err=uc.Decide(ctx,scope,reviewer1,id,accept)
+			require.NoError(t,err)
+		}
 		_,err=uc.Decide(ctx,scope,reviewer1,id,accept)
 		require.ErrorIs(t,err,repository.ErrRefundFinancialReviewConflict)
 	}

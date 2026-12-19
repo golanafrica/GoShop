@@ -60,7 +60,7 @@ RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     e refund_external_review_evidence%ROWTYPE;
     current_hash text;
-    current_role text;
+    v_actor_role text;
 BEGIN
     IF TG_OP <> 'INSERT' THEN
         RAISE EXCEPTION 'refund financial review events are immutable' USING ERRCODE='23514';
@@ -85,7 +85,7 @@ BEGIN
     -- Defense in depth: check grant, current role and session again in
     -- the append guard. Only the authenticated SQL functions are used
     -- by the application; privileged direct SQL is outside this boundary.
-    SELECT u.role INTO current_role FROM users u
+    SELECT u.role INTO v_actor_role FROM users u
       JOIN user_sessions s ON s.user_id=u.id
       JOIN refund_financial_review_grants g ON g.user_id=u.id AND g.shop_id=e.shop_id
       WHERE u.id=NEW.actor_id AND u.role IN ('admin','super_admin') AND u.is_active AND u.status='active'
@@ -107,7 +107,7 @@ BEGIN
             RAISE EXCEPTION 'refund evidence requires independent reviewer and authenticated intake' USING ERRCODE='23514';
         END IF;
     END IF;
-    NEW.actor_role := current_role;
+    NEW.actor_role := v_actor_role;
     NEW.recorded_at := clock_timestamp();
     RETURN NEW;
 END
