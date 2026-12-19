@@ -586,6 +586,11 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 	require.False(t,recredited.SettlementAllowed)
 	require.False(t,recredited.RetryAllowed)
 	require.False(t,recredited.ReleaseAllowed)
+	// Execute the two canonical projections against isolated test accounts,
+	// never against the actual quarantined refund or its financial tables.
+	t.Run("isolated atomic accounting", func(t *testing.T) {
+		assertAtomicRefundSettlement(t, consumed, recredited)
+	})
 	historical,err := consumptionReader.LoadRefundEscrowConsumptionRehearsal(f.ctx,f.paymentID,id,debit.ID)
 	require.NoError(t,err)
 	require.Equal(t,consumed,historical)
