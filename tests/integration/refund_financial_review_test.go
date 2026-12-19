@@ -2,6 +2,8 @@ package integration
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"fmt"
 	"testing"
 	"time"
@@ -72,6 +74,7 @@ type financialReviewFixture struct {
 	scope entity.RefundFinancialReviewScope
 	reviewer entity.RefundFinancialReviewActor
 	evidenceID uuid.UUID
+	attestationID uuid.UUID
 	digest string
 }
 
@@ -153,7 +156,7 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 	accept:=entity.RefundFinancialReviewDecision{ExpectedSnapshotSHA256:before.SnapshotSHA256,Action:"document_accepted",ReasonCode:"document_reviewed"}
 	kinds:=[]entity.RefundReviewEvidenceKind{entity.RefundReviewMovementStatement,entity.RefundReviewActualFees,
 		entity.RefundReviewCustomerCredit,entity.RefundReviewExclusiveLiquidity,entity.RefundReviewFinalityPolicy,entity.RefundReviewSubmissionIdentity}
-	var first uuid.UUID
+	var first,archiveAttestation uuid.UUID
 	for n,kind:=range kinds {
 		input:=entity.RefundFinancialEvidenceInput{Kind:kind,ArchiveRef:uuid.New(),ArtifactSHA256:fmt.Sprintf("%064x",100+n),
 			ExpectedSnapshotSHA256:before.SnapshotSHA256,CollectedAt:time.Now().UTC()}
@@ -161,6 +164,7 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 			_,err=uc.Collect(ctx,scope,reviewer1,input)
 			require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
 		}
+		if n==0 { input.ArtifactSHA256=entity.RefundArchiveArtifactDigest([]byte("synthetic archived statement")) }
 		id,err:=uc.Collect(ctx,scope,collector,input)
 		require.NoError(t,err)
 		require.NotEqual(t,uuid.Nil,id)
@@ -169,6 +173,7 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 		require.Equal(t,"admin",role)
 		if n==0 {
 			first=id
+			archiveAttestation=exerciseArchiveProvenance(t,ctx,uc,scope,collector,reviewer1,id,input)
 			_,err=uc.Collect(ctx,scope,collector,input)
 			require.ErrorIs(t,err,repository.ErrRefundFinancialReviewConflict)
 			_,err=uc.Decide(ctx,scope,collector,id,accept)
@@ -289,7 +294,7 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 	require.Equal(t,5,attempts)
 	_,err=sharedDB.Exec("SELECT authorize_refund_financial_review($1,$2,$3,$4,'read')",scope.ShopID,reviewer3.UserID.String(),reviewer3.SessionID,reviewer3.TokenDigest)
 	require.ErrorContains(t,err,"step-up required")
-	return financialReviewFixture{scope:scope,reviewer:reviewer3,evidenceID:first,digest:before.SnapshotSHA256}
+	return financialReviewFixture{scope:scope,reviewer:reviewer3,evidenceID:first,attestationID:archiveAttestation,digest:before.SnapshotSHA256}
 }
 
 func assertFinancialReviewInvalidated(t *testing.T,ctx context.Context,f financialReviewFixture) {
@@ -303,8 +308,88 @@ func assertFinancialReviewInvalidated(t *testing.T,ctx context.Context,f financi
 	require.Zero(t,x.CurrentRecords)
 	require.Zero(t,x.DoubleReviewedRecords)
 	require.False(t,x.DocumentaryReviewComplete)
+	provenance,err:=uc.ArchiveProvenance(ctx,f.scope,f.reviewer,f.evidenceID,f.attestationID)
+	require.NoError(t,err)
+	require.True(t,provenance.SignatureValid)
+	require.False(t,provenance.CurrentSnapshot)
+	require.False(t,provenance.ArchiveProvenanceCurrent)
+	require.False(t,provenance.SettlementAllowed)
 	_,err=uc.Decide(ctx,f.scope,f.reviewer,f.evidenceID,entity.RefundFinancialReviewDecision{
 		ExpectedSnapshotSHA256:f.digest,Action:"document_accepted",ReasonCode:"document_reviewed",
 	})
 	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewConflict)
+}
+
+func exerciseArchiveProvenance(t *testing.T,ctx context.Context,uc *paymentusecase.RefundFinancialReviewUsecase,scope entity.RefundFinancialReviewScope,collector,reviewer entity.RefundFinancialReviewActor,evidenceID uuid.UUID,evidence entity.RefundFinancialEvidenceInput) uuid.UUID {
+	t.Helper()
+	bytes:=[]byte("synthetic archived statement")
+	makeProof:=func() entity.RefundArchiveSubmission {
+		pub,priv,err:=ed25519.GenerateKey(rand.Reader)
+		require.NoError(t,err)
+		key,custodian,attestation:=uuid.New(),uuid.New(),uuid.New()
+		_,err=sharedDB.Exec(`INSERT INTO refund_archive_trusted_keys(id,shop_id,kind,custodian_ref,public_key,valid_from,valid_until)
+			VALUES($1,$2,$3,$4,$5,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '2 hours')`,
+			key,scope.ShopID,string(evidence.Kind),custodian,[]byte(pub))
+		require.NoError(t,err)
+		var now time.Time
+		require.NoError(t,sharedDB.QueryRow("SELECT date_trunc('second',clock_timestamp())").Scan(&now))
+		m:=entity.RefundArchiveManifest{Scope:scope,EvidenceID:evidenceID,ArchiveRef:evidence.ArchiveRef,AttestationID:attestation,
+			KeyID:key,CustodianRef:custodian,Kind:evidence.Kind,ArtifactSHA256:evidence.ArtifactSHA256,SnapshotSHA256:evidence.ExpectedSnapshotSHA256,
+			IssuedAt:now,ExpiresAt:now.Add(time.Hour)}
+		msg,ok:=m.Canonical()
+		require.True(t,ok)
+		return entity.RefundArchiveSubmission{AttestationID:attestation,KeyID:key,ExpectedSnapshotSHA256:m.SnapshotSHA256,
+			IssuedAt:m.IssuedAt,ExpiresAt:m.ExpiresAt,Signature:ed25519.Sign(priv,msg),Artifact:bytes}
+	}
+	proof:=makeProof()
+	_,err:=uc.VerifyArchive(ctx,scope,collector,evidenceID,proof)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
+	invalid:=proof
+	invalid.Artifact=[]byte("different archive")
+	_,err=uc.VerifyArchive(ctx,scope,reviewer,evidenceID,invalid)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewConflict)
+	invalid=proof
+	invalid.Signature=append([]byte(nil),proof.Signature...)
+	invalid.Signature[0]^=1
+	_,err=uc.VerifyArchive(ctx,scope,reviewer,evidenceID,invalid)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewConflict)
+	invalid=proof
+	invalid.KeyID=uuid.New()
+	_,err=uc.VerifyArchive(ctx,scope,reviewer,evidenceID,invalid)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewConflict)
+	invalid=proof
+	invalid.ExpectedSnapshotSHA256=entity.RefundArchiveArtifactDigest([]byte("wrong snapshot"))
+	_,err=uc.VerifyArchive(ctx,scope,reviewer,evidenceID,invalid)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewConflict)
+	foreign:=scope
+	foreign.ShopID=uuid.New()
+	_,err=uc.VerifyArchive(ctx,foreign,reviewer,evidenceID,proof)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
+	receipt,err:=uc.VerifyArchive(ctx,scope,reviewer,evidenceID,proof)
+	require.NoError(t,err)
+	require.True(t,receipt.Safe(evidenceID))
+	require.True(t,receipt.ArchiveProvenanceCurrent)
+	require.False(t,receipt.ProviderEvidenceAuthenticated)
+	require.False(t,receipt.SettlementAllowed)
+	_,err=uc.VerifyArchive(ctx,scope,reviewer,evidenceID,proof)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewConflict)
+	_,err=sharedDB.Exec("UPDATE refund_archive_attestations SET signature=decode(repeat('00',64),'hex') WHERE id=$1",proof.AttestationID)
+	require.ErrorContains(t,err,"immutable")
+	_,err=sharedDB.Exec("UPDATE refund_archive_trusted_keys SET kind='actual_fees' WHERE id=$1",proof.KeyID)
+	require.ErrorContains(t,err,"immutable")
+	_,err=sharedDB.Exec("UPDATE refund_archive_trusted_keys SET revoked_at=clock_timestamp() WHERE id=$1",proof.KeyID)
+	require.NoError(t,err)
+	receipt,err=uc.ArchiveProvenance(ctx,scope,collector,evidenceID,proof.AttestationID)
+	require.NoError(t,err)
+	require.True(t,receipt.SignatureValid)
+	require.False(t,receipt.CustodianTrustCurrent)
+	require.False(t,receipt.ArchiveProvenanceCurrent)
+	_,err=sharedDB.Exec("UPDATE refund_archive_trusted_keys SET revoked_at=NULL WHERE id=$1",proof.KeyID)
+	require.ErrorContains(t,err,"immutable")
+	// New key can produce a new receipt, without erasing the revoked one.
+	second:=makeProof()
+	receipt,err=uc.VerifyArchive(ctx,scope,reviewer,evidenceID,second)
+	require.NoError(t,err)
+	require.True(t,receipt.ArchiveProvenanceCurrent)
+	return second.AttestationID
 }
