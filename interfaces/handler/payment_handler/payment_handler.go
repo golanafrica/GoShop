@@ -38,6 +38,11 @@ type RefundPaymentUseCaseInterface interface {
 	Execute(ctx context.Context, req *paymentdto.RefundPaymentRequest) (*paymentdto.PaymentResponse, error)
 }
 
+// RefundRequestOwnerUseCase is required at the public creation boundary.
+type RefundRequestOwnerUseCase interface {
+	ExecuteByOwner(ctx context.Context, req *paymentdto.RefundPaymentRequest, ownerID uuid.UUID) (*paymentdto.PaymentResponse, error)
+}
+
 type CompletePaymentUseCaseInterface interface {
 	Execute(ctx context.Context, req *paymentdto.CompletePaymentRequest) (*paymentdto.PaymentResponse, error)
 }
@@ -268,12 +273,26 @@ func (h *PaymentHandler) RefundPayment(w http.ResponseWriter, r *http.Request) e
 		return utils.ErrValidationFailed
 	}
 
-	resp, err := h.refundUC.Execute(ctx, &req)
+	userID, ok := utils.GetUserID(ctx)
+	if !ok {
+		return utils.NewAppError("UNAUTHENTICATED", "Authentication required", http.StatusUnauthorized)
+	}
+	ownerID, err := uuid.Parse(userID)
+	if err != nil || ownerID == uuid.Nil {
+		return utils.NewAppError("UNAUTHENTICATED", "Authentication required", http.StatusUnauthorized)
+	}
+	uc, ok := h.refundUC.(RefundRequestOwnerUseCase)
+	if !ok {
+		return utils.NewAppError("REFUND_MANAGEMENT_UNAVAILABLE", "Refund management unavailable", http.StatusServiceUnavailable)
+	}
+	resp, err := uc.ExecuteByOwner(ctx, &req, ownerID)
 	if err != nil {
 		logger.Error().Err(err).Msg("Failed to refund payment")
 
 		errMsg := err.Error()
 		switch {
+		case errors.Is(err, repository.ErrRefundOwnerRequired):
+			return utils.NewAppError("SHOP_OWNER_REQUIRED", "Shop owner permission required", http.StatusForbidden)
 		case errors.Is(err, repository.ErrRefundRequestConflict):
 			return utils.NewAppError("REFUND_REQUEST_CONFLICT", "Refund request conflicts with an existing or non-refundable payment", http.StatusConflict)
 		case errors.Is(err, repository.ErrPaymentNotFound) || errMsg == "payment not found":

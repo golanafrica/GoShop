@@ -14,10 +14,24 @@ import (
 	"github.com/google/uuid"
 )
 
-// Execute records an unsubmitted refund intent. A future settlement worker
+// Execute records an unsubmitted refund intent for trusted internal callers.
+// HTTP callers must use ExecuteByOwner. A future settlement worker
 // must validate funding allocation and provider evidence before dispatch
 // or finalization. Never treat the existence of an intent as refunded money.
-func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.RefundPaymentRequest) (resp *paymentdto.PaymentResponse, err error) {
+func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.RefundPaymentRequest) (*paymentdto.PaymentResponse, error) {
+	return uc.executeRefundRequest(ctx, req, nil)
+}
+
+// ExecuteByOwner authorizes creation and replay against the current active
+// shop owner under a lock held until the request transaction ends.
+func (uc *RefundPaymentUsecase) ExecuteByOwner(ctx context.Context, req *paymentdto.RefundPaymentRequest, ownerID uuid.UUID) (*paymentdto.PaymentResponse, error) {
+	if ownerID == uuid.Nil {
+		return nil, repository.ErrRefundOwnerRequired
+	}
+	return uc.executeRefundRequest(ctx, req, &ownerID)
+}
+
+func (uc *RefundPaymentUsecase) executeRefundRequest(ctx context.Context, req *paymentdto.RefundPaymentRequest, ownerID *uuid.UUID) (resp *paymentdto.PaymentResponse, err error) {
 	shop, err := tenant.FromContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("multi-tenant: %w", err)
@@ -32,7 +46,27 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 	if err != nil {
 		return nil, fmt.Errorf("invalid payment_id: %w", err)
 	}
-	p, err := uc.paymentRepo.FindByID(ctx, paymentID)
+	tx, err := uc.txManager.BeginTx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin refund request: %w", err)
+	}
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			resp = nil
+			err = errors.Join(err, fmt.Errorf("rollback refund request: %w", rbErr))
+		}
+	}()
+	txRepo := uc.paymentRepo.WithTX(tx)
+	if ownerID != nil {
+		authorizer, ok := txRepo.(repository.RefundRequestOwnerAuthorizer)
+		if !ok {
+			return nil, fmt.Errorf("refund request owner authorization unavailable")
+		}
+		if err := authorizer.LockRefundRequestOwner(ctx, *ownerID); err != nil {
+			return nil, err
+		}
+	}
+	p, err := txRepo.FindByID(ctx, paymentID)
 	if err != nil {
 		return nil, fmt.Errorf("payment lookup: %w", err)
 	}
@@ -53,17 +87,6 @@ func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.Ref
 		return refundRequestResponse(p, existing), nil
 	}
 
-	tx, err := uc.txManager.BeginTx(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("begin refund request: %w", err)
-	}
-	defer func() {
-		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-			resp = nil
-			err = errors.Join(err, fmt.Errorf("rollback refund request: %w", rbErr))
-		}
-	}()
-	txRepo := uc.paymentRepo.WithTX(tx)
 	existing, err := txRepo.FindPaymentRefundByIdempotency(ctx, shop.ID, req.IdempotencyKey)
 	if err != nil {
 		return nil, fmt.Errorf("lookup refund request: %w", err)

@@ -12,3 +12,10 @@ import (
 type RefundRequestCancellationRepository interface {
 	CancelUnsubmittedRefundRequest(ctx context.Context, paymentID, refundID uuid.UUID, ownerID *uuid.UUID) error
 }
+
+// RefundRequestOwnerAuthorizer locks the active persisted owner in the same
+// transaction as a public refund request. It must fail closed on missing
+// ownership, missing tenant context or missing transaction.
+type RefundRequestOwnerAuthorizer interface {
+	LockRefundRequestOwner(ctx context.Context, ownerID uuid.UUID) error
+}
