@@ -37,7 +37,7 @@ reste inchangée ; ceci ne vaut pas reconnaissance de revenu réelle.
 La correction tardive restaure exactement les soldes et la réserve,
 en revue manuelle, sans nouvelle tentative.
 
-| Cas (FCFA, fixture 091/092) | Détenu / contesté | Libéré |
+| Cas (centimes stockés, fixture 091/092) | Détenu / contesté | Libéré |
 |---|---:|---:|
 | Principal client | 50 000 | 50 000 |
 | Principal escrow consommé | 48 000 | 0 |
@@ -48,8 +48,10 @@ en revue manuelle, sans nouvelle tentative.
 | Commission conservée | 1 000 | 1 000 |
 | Trésorerie fictive débitée | 50 100 | 50 100 |
 
-Ces chiffres sont des unités monétaires entières de fixtures (noms de
-champs historiques `_cents`), pas un tarif PSP vérifié. Le modèle ne
+Ces montants sont stockés en centimes selon `interfaces/utils/money.go` :
+50 000 centimes = 500 FCFA, 2 100 = 21 FCFA et 50 100 = 501 FCFA.
+Les frais sortants simulés de 100 centimes correspondent à 1 FCFA,
+pas à un tarif PSP vérifié. Le modèle ne
 prend pas en charge les remboursements partiels ni la responsabilité
 non établie. Ils demeurent en revue.
 
