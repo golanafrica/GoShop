@@ -2,6 +2,7 @@ package paymenthandler
 
 import (
 	"encoding/json"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -26,6 +27,9 @@ func NewAdminRefundFinancialReviewHandler(uc *paymentusecase.RefundFinancialRevi
 // Register only inside the JWT-authenticated admin route group. Actor and
 // session are from auth middleware; the bearer digest is checked in SQL.
 func (h *AdminRefundFinancialReviewHandler) RegisterRoutes(r chi.Router) {
+	r.Post("/refund-review-step-up/{shop_id}",h.issueStepUp)
+	r.Get("/refund-review-grants/{shop_id}/{user_id}",h.getGrant)
+	r.Put("/refund-review-grants/{shop_id}/{user_id}",h.changeGrant)
 	r.Route("/refund-reviews/{shop_id}/{payment_id}/{refund_id}/{claim_id}",func(r chi.Router){
 		r.Use(func(next http.Handler) http.Handler { return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request) {
 			w.Header().Set("Cache-Control","no-store")
@@ -38,21 +42,31 @@ func (h *AdminRefundFinancialReviewHandler) RegisterRoutes(r chi.Router) {
 	})
 }
 
-func refundReviewScopeActor(r *http.Request) (entity.RefundFinancialReviewScope,entity.RefundFinancialReviewActor,error) {
-	var scope entity.RefundFinancialReviewScope
+func refundReviewActor(r *http.Request,requireStepUp bool) (entity.RefundFinancialReviewActor,error) {
 	var actor entity.RefundFinancialReviewActor
 	user,ok:=utils.UserIDFromContext(r.Context())
 	session,hasSession:=utils.SessionIDFromContext(r.Context())
 	role,hasRole:=utils.UserRoleFromContext(r.Context())
-	header:=r.Header.Get("Authorization")
-	token,hasBearer:=strings.CutPrefix(header,"Bearer ")
-	if !ok || !hasSession || !hasRole || (role!="admin" && role!="super_admin") || !hasBearer || token=="" {
-		return scope,actor,repository.ErrRefundFinancialReviewForbidden
-	}
+	token,hasBearer:=strings.CutPrefix(r.Header.Get("Authorization"),"Bearer ")
+	denied:=repository.ErrRefundFinancialReviewForbidden
+	if !ok || !hasSession || !hasRole || (role!="admin" && role!="super_admin") || !hasBearer || token=="" { return actor,denied }
 	id,err:=uuid.Parse(user)
-	if err!=nil { return scope,actor,repository.ErrRefundFinancialReviewForbidden }
+	if err!=nil { return actor,denied }
 	actor=entity.RefundFinancialReviewActor{UserID:id,SessionID:session,TokenDigest:entity.HashToken(token)}
-	if !actor.Valid() { return scope,actor,repository.ErrRefundFinancialReviewForbidden }
+	if !actor.Valid() { return actor,denied }
+	if requireStepUp {
+		proof:=r.Header.Get("X-Financial-Step-Up")
+		decoded,e:=hex.DecodeString(proof)
+		if e!=nil || len(decoded)!=32 || proof!=hex.EncodeToString(decoded) { return actor,denied }
+		actor.StepUpDigest=entity.HashToken(proof)
+	}
+	return actor,nil
+}
+
+func refundReviewScopeActor(r *http.Request) (entity.RefundFinancialReviewScope,entity.RefundFinancialReviewActor,error) {
+	var scope entity.RefundFinancialReviewScope
+	actor,err:=refundReviewActor(r,true)
+	if err!=nil { return scope,actor,err }
 	for _,v:=range []struct{name string; dst *uuid.UUID}{
 		{"shop_id",&scope.ShopID},{"payment_id",&scope.PaymentID},{"refund_id",&scope.RefundID},{"claim_id",&scope.ClaimID},
 	} {
@@ -133,4 +147,47 @@ func (h *AdminRefundFinancialReviewHandler) decide(w http.ResponseWriter,r *http
 	id,err:=h.uc.Decide(r.Context(),scope,actor,evidenceID,decision)
 	if err!=nil { refundReviewHTTPError(w,err); return }
 	utils.WriteJSON(w,http.StatusCreated,map[string]interface{}{"event_id":id,"external_evidence_verified":false,"settlement_allowed":false})
+}
+
+func (h *AdminRefundFinancialReviewHandler) issueStepUp(w http.ResponseWriter,r *http.Request) {
+	w.Header().Set("Cache-Control","no-store")
+	actor,err:=refundReviewActor(r,false)
+	if err!=nil { refundReviewHTTPError(w,err); return }
+	shop,err:=uuid.Parse(chi.URLParam(r,"shop_id"))
+	var input struct { Purpose string `json:"purpose"` }
+	if err!=nil || shop==uuid.Nil || !decodeRefundReview(w,r,&input) || !entity.ValidRefundFinancialStepUpPurpose(input.Purpose) {
+		refundReviewHTTPError(w,repository.ErrRefundFinancialReviewConflict); return
+	}
+	proof,err:=h.uc.IssueStepUp(r.Context(),shop,actor,input.Purpose,r.Header.Get("X-2FA-Token"))
+	if err!=nil { refundReviewHTTPError(w,err); return }
+	utils.WriteJSON(w,http.StatusCreated,proof)
+}
+
+func refundGrantScopeActor(r *http.Request) (uuid.UUID,uuid.UUID,entity.RefundFinancialReviewActor,error) {
+	actor,err:=refundReviewActor(r,true)
+	if err!=nil { return uuid.Nil,uuid.Nil,actor,err }
+	shop,e1:=uuid.Parse(chi.URLParam(r,"shop_id"))
+	target,e2:=uuid.Parse(chi.URLParam(r,"user_id"))
+	if e1!=nil || e2!=nil || shop==uuid.Nil || target==uuid.Nil { return uuid.Nil,uuid.Nil,actor,repository.ErrRefundFinancialReviewConflict }
+	return shop,target,actor,nil
+}
+
+func (h *AdminRefundFinancialReviewHandler) getGrant(w http.ResponseWriter,r *http.Request) {
+	w.Header().Set("Cache-Control","no-store")
+	shop,target,actor,err:=refundGrantScopeActor(r)
+	if err!=nil { refundReviewHTTPError(w,err); return }
+	grant,err:=h.uc.Grant(r.Context(),shop,target,actor)
+	if err!=nil { refundReviewHTTPError(w,err); return }
+	utils.WriteJSON(w,http.StatusOK,grant)
+}
+
+func (h *AdminRefundFinancialReviewHandler) changeGrant(w http.ResponseWriter,r *http.Request) {
+	w.Header().Set("Cache-Control","no-store")
+	shop,target,actor,err:=refundGrantScopeActor(r)
+	if err!=nil { refundReviewHTTPError(w,err); return }
+	var input entity.RefundFinancialGrantInput
+	if !decodeRefundReview(w,r,&input) || !input.Valid() { refundReviewHTTPError(w,repository.ErrRefundFinancialReviewConflict); return }
+	revision,err:=h.uc.ChangeGrant(r.Context(),shop,target,actor,input)
+	if err!=nil { refundReviewHTTPError(w,err); return }
+	utils.WriteJSON(w,http.StatusOK,entity.RefundFinancialGrantStatus{ShopID:shop,UserID:target,Capability:input.Capability,Enabled:*input.Enabled,Revision:revision})
 }

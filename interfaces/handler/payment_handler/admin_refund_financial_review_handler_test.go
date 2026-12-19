@@ -42,6 +42,7 @@ func TestRefundFinancialReviewHTTPActorIsFromAuthenticatedContext(t *testing.T) 
 	path:="/refund-reviews/"+shop.String()+"/"+paymentID.String()+"/"+refundID.String()+"/"+claimID.String()+"/evidence"
 	body:=`{"kind":"actual_fees","archive_ref":"`+uuid.NewString()+`","artifact_sha256":"`+strings.Repeat("a",64)+`","expected_snapshot_sha256":"`+strings.Repeat("b",64)+`","collected_at":"`+time.Now().UTC().Format(time.RFC3339Nano)+`"}`
 	for _,tc:=range []struct{name,role,jti,authorization,body string;expected int}{
+		{"no stepup","admin",session,"Bearer token",body,http.StatusForbidden},
 		{"no session","admin","","Bearer token",body,http.StatusForbidden},
 		{"merchant","merchant",session,"Bearer token",body,http.StatusForbidden},
 		{"no bearer","admin",session,"",body,http.StatusForbidden},
@@ -51,6 +52,7 @@ func TestRefundFinancialReviewHTTPActorIsFromAuthenticatedContext(t *testing.T) 
 		t.Run(tc.name,func(t *testing.T){
 			req:=httptest.NewRequest(http.MethodPost,path,strings.NewReader(tc.body))
 			req.Header.Set("Authorization",tc.authorization)
+			if tc.name!="no stepup" { req.Header.Set("X-Financial-Step-Up",strings.Repeat("c",64)) }
 			req=req.WithContext(utils.WithFullUser(req.Context(),actor.String(),tc.role,"",tc.jti))
 			w:=httptest.NewRecorder()
 			r.ServeHTTP(w,req)
@@ -61,6 +63,7 @@ func TestRefundFinancialReviewHTTPActorIsFromAuthenticatedContext(t *testing.T) 
 	require.Equal(t,actor,repo.actor.UserID)
 	require.Equal(t,session,repo.actor.SessionID)
 	require.Equal(t,entity.HashToken("token"),repo.actor.TokenDigest)
+	require.Equal(t,entity.HashToken(strings.Repeat("c",64)),repo.actor.StepUpDigest)
 	require.Equal(t,shop,repo.scope.ShopID)
 	require.Equal(t,claimID,repo.scope.ClaimID)
 }

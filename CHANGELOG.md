@@ -11,6 +11,8 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased] — 2026-12-19
 
+- PR191 : step-up TOTP strict et transactionnel pour la revue documentaire, preuve temporaire liée à la session et à la boutique, habilitations versionnées avec gestionnaire séparé, révocation et historique immuable (097, 102 SQL). Aucun règlement réel.
+
 - PR190 : revue documentaire sandbox administrative (096, 101 SQL), session active et hash du bearer, habilitations par boutique sans attribution automatique, séparation collecte/validation, double avis indépendant, rejet durable, audit immuable et invalidation après correction. Aucun règlement réel.
 
 - PR189 : inventaire sandbox durable des références de pièces externes non authentifiées (095, 100 SQL), empreintes SHA-256, snapshot local canonique, rejet des doublons et des enregistrements obsolètes, invalidation en cas de correction ; aucune autorisation réelle, aucune mutation financière.

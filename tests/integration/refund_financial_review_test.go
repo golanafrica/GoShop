@@ -9,14 +9,22 @@ import (
 	paymentusecase "Goshop/application/usecase/payment_usecase"
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	cryptoinfra "Goshop/infrastructure/crypto"
 	paymentpostgres "Goshop/infrastructure/postgres/payment"
 
 	"github.com/google/uuid"
+	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/require"
 )
 
 // Isolated identities and sessions, no provider or production money.
 func refundFinancialActor(t *testing.T,shop uuid.UUID,role,capability string) entity.RefundFinancialReviewActor {
+	t.Helper()
+	a,_:=refundFinancialActorWithSecret(t,shop,role,capability)
+	return a
+}
+
+func refundFinancialActorWithSecret(t *testing.T,shop uuid.UUID,role,capability string) (entity.RefundFinancialReviewActor,string) {
 	t.Helper()
 	a:=entity.RefundFinancialReviewActor{UserID:uuid.New(),SessionID:uuid.NewString(),TokenDigest:entity.HashToken("synthetic-"+uuid.NewString())}
 	_,err:=sharedDB.Exec(`INSERT INTO users(id,email,password,role,is_active,status)
@@ -30,7 +38,34 @@ func refundFinancialActor(t *testing.T,shop uuid.UUID,role,capability string) en
 			VALUES($1,$2,$3,true)`,shop,a.UserID.String(),capability)
 		require.NoError(t,err)
 	}
-	return a
+	secret,_,err:=entity.GenerateTOTPSecret(a.UserID.String()+"@example.test")
+	require.NoError(t,err)
+	encrypted,err:=cryptoinfra.Encrypt(secret)
+	require.NoError(t,err)
+	_,err=sharedDB.Exec(`INSERT INTO user_2fa(user_id,secret_encrypted,is_enabled,enabled_at) VALUES($1,$2,true,clock_timestamp())`,a.UserID.String(),encrypted)
+	require.NoError(t,err)
+	a.StepUpDigest=entity.HashToken("unissued")
+	if capability!="" && (role=="admin" || role=="super_admin") {
+		purpose:="review"
+		if capability=="grant_manager" { purpose="manage_grants" }
+		uc:=paymentusecase.NewRefundFinancialReviewUsecase(paymentpostgres.NewRefundFinancialReviewPostgres(sharedDB))
+		code,err:=totp.GenerateCode(secret,time.Now())
+		require.NoError(t,err)
+		type result struct { proof *entity.RefundFinancialStepUp; err error }
+		results:=make(chan result,2)
+		for i:=0;i<2;i++ { go func(actor entity.RefundFinancialReviewActor){ p,e:=uc.IssueStepUp(context.Background(),shop,actor,purpose,code); results<-result{p,e} }(a) }
+		successes:=0
+		for i:=0;i<2;i++ {
+			r:=<-results
+			if r.err!=nil { require.ErrorIs(t,r.err,repository.ErrRefundFinancialReviewForbidden); continue }
+			require.NotNil(t,r.proof)
+			require.Len(t,r.proof.Token,64)
+			successes++
+			a.StepUpDigest=entity.HashToken(r.proof.Token)
+		}
+		require.Equal(t,1,successes)
+	}
+	return a,secret
 }
 
 type financialReviewFixture struct {
@@ -44,17 +79,61 @@ type financialReviewFixture struct {
 // historical. Complete documentary review still cannot settle a conflict.
 func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity.RefundFinancialReviewScope) financialReviewFixture {
 	t.Helper()
+	t.Setenv("ENCRYPTION_KEY","0123456789abcdef0123456789abcdef")
 	uc:=paymentusecase.NewRefundFinancialReviewUsecase(paymentpostgres.NewRefundFinancialReviewPostgres(sharedDB))
 	collector:=refundFinancialActor(t,scope.ShopID,"admin","collector")
 	reviewer1:=refundFinancialActor(t,scope.ShopID,"admin","reviewer")
 	reviewer2:=refundFinancialActor(t,scope.ShopID,"super_admin","reviewer")
 	merchant:=refundFinancialActor(t,scope.ShopID,"merchant","reviewer")
-	ungranted:=refundFinancialActor(t,scope.ShopID,"admin","")
+	ungranted,targetSecret:=refundFinancialActorWithSecret(t,scope.ShopID,"admin","")
+	manager:=refundFinancialActor(t,scope.ShopID,"super_admin","grant_manager")
 	_,err:=uc.Inspect(ctx,scope,ungranted)
 	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
+	_,err=uc.Inspect(ctx,scope,manager)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
+	_,err=uc.Grant(ctx,scope.ShopID,ungranted.UserID,collector)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
+	enable:=true
+	rev:=int64(0)
+	grant:=entity.RefundFinancialGrantInput{Capability:"reviewer",Enabled:&enable,ExpectedRevision:&rev}
+	_,err=uc.ChangeGrant(ctx,scope.ShopID,manager.UserID,manager,grant)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
+	current,err:=uc.Grant(ctx,scope.ShopID,ungranted.UserID,manager)
+	require.NoError(t,err)
+	require.Zero(t,current.Revision)
+	newRevision,err:=uc.ChangeGrant(ctx,scope.ShopID,ungranted.UserID,manager,grant)
+	require.NoError(t,err)
+	require.Equal(t,int64(1),newRevision)
+	_,err=uc.ChangeGrant(ctx,scope.ShopID,ungranted.UserID,manager,grant)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewConflict)
+	code,err:=totp.GenerateCode(targetSecret,time.Now())
+	require.NoError(t,err)
+	step,err:=uc.IssueStepUp(ctx,scope.ShopID,ungranted,"review",code)
+	require.NoError(t,err)
+	ungranted.StepUpDigest=entity.HashToken(step.Token)
+	_,err=uc.Inspect(ctx,scope,ungranted)
+	require.NoError(t,err)
+	enable=false
+	rev=1
+	newRevision,err=uc.ChangeGrant(ctx,scope.ShopID,ungranted.UserID,manager,grant)
+	require.NoError(t,err)
+	require.Equal(t,int64(2),newRevision)
+	_,err=uc.Inspect(ctx,scope,ungranted)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
+	var auditCount int
+	require.NoError(t,sharedDB.QueryRow(`SELECT count(*) FROM refund_financial_grant_history WHERE shop_id=$1 AND target_user_id=$2 AND source='authenticated_manager' AND actor_id=$3 AND stepup_id IS NOT NULL`,scope.ShopID,ungranted.UserID.String(),manager.UserID.String()).Scan(&auditCount))
+	require.Equal(t,2,auditCount)
 	_,err=uc.ListDocuments(ctx,scope,merchant,50,0)
 	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
 	bad:=collector
+	bad.StepUpDigest=""
+	_,err=uc.Inspect(ctx,scope,bad)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
+	bad=collector
+	bad.StepUpDigest=reviewer1.StepUpDigest
+	_,err=uc.Inspect(ctx,scope,bad)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
+	bad=collector
 	bad.TokenDigest=entity.HashToken("wrong token")
 	_,err=uc.Inspect(ctx,scope,bad)
 	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
@@ -136,7 +215,7 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 	_,err=sharedDB.Exec("UPDATE refund_financial_review_grants SET capability='reviewer' WHERE shop_id=$1 AND user_id=$2",scope.ShopID,collector.UserID.String())
 	require.NoError(t,err)
 	_,err=uc.Decide(ctx,scope,collector,first,accept)
-	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewConflict)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
 	for _,d:=range docs {
 		if !d.CurrentSnapshot {
 			require.False(t,d.AuthenticatedIntake)
@@ -179,6 +258,37 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 	}
 	_,err=sharedDB.Exec("UPDATE refund_financial_review_status SET settlement_allowed=true WHERE claim_id=$1",scope.ClaimID)
 	require.Error(t,err)
+	// Missing factor and persistent lockout fail closed.
+	lockActor,lockSecret:=refundFinancialActorWithSecret(t,scope.ShopID,"admin","")
+	_,err=sharedDB.Exec("INSERT INTO refund_financial_review_grants(shop_id,user_id,capability,enabled) VALUES($1,$2,'reviewer',true)",scope.ShopID,lockActor.UserID.String())
+	require.NoError(t,err)
+	_,err=sharedDB.Exec("UPDATE user_2fa SET is_enabled=false WHERE user_id=$1",lockActor.UserID.String())
+	require.NoError(t,err)
+	valid,err:=totp.GenerateCode(lockSecret,time.Now())
+	require.NoError(t,err)
+	_,err=uc.IssueStepUp(ctx,scope.ShopID,lockActor,"review",valid)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
+	_,err=sharedDB.Exec("UPDATE user_2fa SET is_enabled=true WHERE user_id=$1",lockActor.UserID.String())
+	require.NoError(t,err)
+	previous,err:=totp.GenerateCode(lockSecret,time.Now().Add(-30*time.Second))
+	require.NoError(t,err)
+	next,err:=totp.GenerateCode(lockSecret,time.Now().Add(30*time.Second))
+	require.NoError(t,err)
+	invalid:="000000"
+	for n:=0;invalid==valid || invalid==previous || invalid==next;n++ { invalid=fmt.Sprintf("%06d",n+1) }
+	for i:=0;i<5;i++ {
+		_,err=uc.IssueStepUp(ctx,scope.ShopID,lockActor,"review",invalid)
+		require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
+	}
+	valid,err=totp.GenerateCode(lockSecret,time.Now())
+	require.NoError(t,err)
+	_,err=uc.IssueStepUp(ctx,scope.ShopID,lockActor,"review",valid)
+	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
+	var attempts int
+	require.NoError(t,sharedDB.QueryRow("SELECT failed_attempts FROM refund_financial_totp_state WHERE user_id=$1 AND locked_until>clock_timestamp()",lockActor.UserID.String()).Scan(&attempts))
+	require.Equal(t,5,attempts)
+	_,err=sharedDB.Exec("SELECT authorize_refund_financial_review($1,$2,$3,$4,'read')",scope.ShopID,reviewer3.UserID.String(),reviewer3.SessionID,reviewer3.TokenDigest)
+	require.ErrorContains(t,err,"step-up required")
 	return financialReviewFixture{scope:scope,reviewer:reviewer3,evidenceID:first,digest:before.SnapshotSHA256}
 }
 

@@ -17,7 +17,7 @@ func NewRefundFinancialReviewUsecase(repo repository.RefundFinancialReviewReposi
 }
 
 func (uc *RefundFinancialReviewUsecase) guard(scope entity.RefundFinancialReviewScope, actor entity.RefundFinancialReviewActor) error {
-	if uc.repo == nil || !scope.Valid() || !actor.Valid() {
+	if uc.repo == nil || !scope.Valid() || !actor.StepUpValid() {
 		return repository.ErrRefundFinancialReviewForbidden
 	}
 	return nil
@@ -50,4 +50,21 @@ func (uc *RefundFinancialReviewUsecase) Decide(ctx context.Context, scope entity
 	if err := uc.guard(scope,actor); err != nil { return uuid.Nil,err }
 	if evidenceID == uuid.Nil || !decision.Valid() { return uuid.Nil,repository.ErrRefundFinancialReviewConflict }
 	return uc.repo.DecideRefundFinancialEvidence(ctx,scope,actor,evidenceID,decision)
+}
+
+func (uc *RefundFinancialReviewUsecase) IssueStepUp(ctx context.Context, shop uuid.UUID, actor entity.RefundFinancialReviewActor, purpose,code string) (*entity.RefundFinancialStepUp,error) {
+	if uc.repo==nil || shop==uuid.Nil || !actor.Valid() || !entity.ValidRefundFinancialStepUpPurpose(purpose) ||
+		!entity.ValidRefundFinancialTOTPCode(code) { return nil,repository.ErrRefundFinancialReviewForbidden }
+	return uc.repo.IssueRefundFinancialStepUp(ctx,shop,actor,purpose,code)
+}
+
+func (uc *RefundFinancialReviewUsecase) Grant(ctx context.Context,shop,target uuid.UUID,actor entity.RefundFinancialReviewActor) (*entity.RefundFinancialGrantStatus,error) {
+	if uc.repo==nil || shop==uuid.Nil || target==uuid.Nil || !actor.StepUpValid() { return nil,repository.ErrRefundFinancialReviewForbidden }
+	return uc.repo.LoadRefundFinancialGrant(ctx,shop,target,actor)
+}
+
+func (uc *RefundFinancialReviewUsecase) ChangeGrant(ctx context.Context,shop,target uuid.UUID,actor entity.RefundFinancialReviewActor,input entity.RefundFinancialGrantInput) (int64,error) {
+	if uc.repo==nil || shop==uuid.Nil || target==uuid.Nil || !actor.StepUpValid() || target==actor.UserID { return 0,repository.ErrRefundFinancialReviewForbidden }
+	if !input.Valid() { return 0,repository.ErrRefundFinancialReviewConflict }
+	return uc.repo.ChangeRefundFinancialGrant(ctx,shop,target,actor,input)
 }
