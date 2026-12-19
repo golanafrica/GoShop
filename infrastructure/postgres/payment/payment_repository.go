@@ -1107,10 +1107,11 @@ func (r *PaymentRepositoryPostgres) FindStuckPendingRefunds(
 	query := `
 		SELECT id, payment_id, shop_id, amount_cents, status, reason,
 		       idempotency_key, provider_ref, provider_error, created_at, updated_at
-		FROM payment_refunds
+		FROM payment_refunds rf
 		WHERE status = 'pending'
 		  AND updated_at < NOW() - ($1 || ' minutes')::interval
-		ORDER BY updated_at ASC
+		  AND NOT EXISTS (SELECT 1 FROM refund_payout_dispatch_claims c WHERE c.refund_id = rf.id)
+		ORDER BY updated_at ASC, id ASC
 		LIMIT $2
 	`
 	rows, err := r.queryContext(ctx, query, minAgeMinutes, limit)

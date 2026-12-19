@@ -39,27 +39,36 @@ func NewRefundRecoveryScheduler(
 	}
 }
 
-func (s *RefundRecoveryScheduler) Run(ctx context.Context) error {
+func (s *RefundRecoveryScheduler) Run(ctx context.Context) (err error) {
 	log := s.logger.With().Time("started_at", time.Now().UTC()).Logger()
 	log.Info().Msg("Starting refund recovery job")
 
-	conn, err := s.db.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to acquire DB conn: %w", err)
+	// A transaction-scoped advisory lock is released by PostgreSQL on
+	// rollback (including database/sql's rollback on context cancellation).
+	// Never return a session-locked connection to the pool. The lock
+	// transaction is separate from per-refund writes, so completed rows
+	// survive a later failure and are safe to skip on the next run.
+	if _, ok := s.paymentRepo.(repository.LegacyRefundRecoveryRepository); !ok {
+		return fmt.Errorf("legacy refund recovery repository unavailable")
 	}
-	defer conn.Close()
+	lockTx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin refund recovery lock transaction: %w", err)
+	}
+	defer func() {
+		if rbErr := lockTx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			err = errors.Join(err, fmt.Errorf("rollback refund recovery lock: %w", rbErr))
+		}
+	}()
 
 	var acquired bool
-	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, refundRecoveryAdvisoryLockID).Scan(&acquired); err != nil {
+	if err := lockTx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock($1)`, refundRecoveryAdvisoryLockID).Scan(&acquired); err != nil {
 		return fmt.Errorf("advisory lock error: %w", err)
 	}
 	if !acquired {
 		log.Info().Msg("Another instance holds the lock, skipping")
 		return nil
 	}
-	defer func() {
-		_, _ = conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, refundRecoveryAdvisoryLockID)
-	}()
 
 	stuck, err := s.paymentRepo.FindStuckPendingRefunds(ctx, s.minAgeMinutes, s.maxPerRun)
 	if err != nil {
@@ -68,38 +77,44 @@ func (s *RefundRecoveryScheduler) Run(ctx context.Context) error {
 
 	log.Info().Int("count", len(stuck)).Msg("Loaded stuck refunds")
 
-	marked, failed := 0, 0
+	marked, skipped, failed := 0, 0
 	var jobErrs []error
 
 	for _, refund := range stuck {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(err, errors.Join(jobErrs...))
+		}
 		if refund == nil {
 			failed++
 			jobErrs = append(jobErrs, fmt.Errorf("nil refund returned by recovery query"))
 			continue
 		}
-		if err := s.processOne(ctx, refund); err != nil {
+		changed, err := s.processOne(ctx, refund)
+		if err != nil {
 			log.Error().Err(err).Str("refund_id", refund.ID.String()).Msg("Refund recovery failed")
 			failed++
 			jobErrs = append(jobErrs, fmt.Errorf("refund %s: %w", refund.ID, err))
-		} else {
+		} else if changed {
 			marked++
+		} else {
+			skipped++
 		}
 	}
 
-	log.Info().Int("marked_or_resolved", marked).Int("failed", failed).Msg("Refund recovery job completed")
+	log.Info().Int("marked_for_review", marked).Int("changed_since_scan", skipped).Int("failed", failed).Msg("Refund recovery job completed")
 
 	if len(jobErrs) > 0 {
 		return fmt.Errorf("refund recovery completed with %d failures: %w", failed, errors.Join(jobErrs...))
 	}
-	return nil
+	return ctx.Err()
 }
 
-func (s *RefundRecoveryScheduler) processOne(ctx context.Context, refund *entity.PaymentRefund) error {
+func (s *RefundRecoveryScheduler) processOne(ctx context.Context, refund *entity.PaymentRefund) (bool, error) {
 	if refund == nil {
-		return fmt.Errorf("refund recovery received nil refund")
+		return false, fmt.Errorf("refund recovery received nil refund")
 	}
 	if refund.Status != entity.PaymentRefundPending {
-		return fmt.Errorf("refund recovery expected pending refund, got %s", refund.Status)
+		return false, fmt.Errorf("refund recovery expected pending refund, got %s", refund.Status)
 	}
 
 	// The provider reference belongs to the original pay-in, not to a unique
@@ -113,14 +128,9 @@ func (s *RefundRecoveryScheduler) processOne(ctx context.Context, refund *entity
 		Str("payment_id", refund.PaymentID.String()).
 		Str("shop_id", refund.ShopID.String()).
 		Msg("Refund outcome unknown; preserving reservation for reconciliation")
-	return s.markReconciliation(ctx, refund, reason)
-}
-
-func (s *RefundRecoveryScheduler) markReconciliation(ctx context.Context, refund *entity.PaymentRefund, reason string) error {
-	return s.paymentRepo.UpdatePaymentRefundStatus(
-		ctx,
-		refund.ID,
-		entity.PaymentRefundReconciliationRequired,
-		reason,
-	)
+	writer, ok := s.paymentRepo.(repository.LegacyRefundRecoveryRepository)
+	if !ok {
+		return false, fmt.Errorf("legacy refund recovery repository unavailable")
+	}
+	return writer.MarkLegacyPendingRefundForReconciliation(ctx, refund, s.minAgeMinutes, reason)
 }
