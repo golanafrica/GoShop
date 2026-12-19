@@ -36,3 +36,7 @@ Le [rapprochement 094](refund-treasury-readiness.md) compare chaque mouvement sa
 ## PR189 — dossier documentaire de revue externe
 
 Le [protocole 095](refund-external-review.md) conserve uniquement les références et empreintes de pièces archivées, au périmètre d'un claim sandbox incertain. Les corrections rendent les anciens snapshots historiques. Ni la présence de toutes les catégories, ni les empreintes ne constituent une preuve authentifiée, une approbation ou une permission financière.
+
+## PR190 — Gouvernance documentaire
+
+La [revue administrative 096](refund-financial-review-governance.md) exige une session active liée au bearer et une habilitation explicite par boutique, authentifie la collecte, impose deux avis indépendants par pièce et conserve les décisions historiques. La revue documentaire ne vérifie pas les faits du prestataire et ne donne aucun droit de règlement.

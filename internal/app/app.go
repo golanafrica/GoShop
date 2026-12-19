@@ -1100,6 +1100,9 @@ func (a *App) setupRouter() {
 
 	// 🆕 PR-133 : Admin Webhook Handler
 	adminWebhookHandler := paymenthandler.NewAdminWebhookHandler(paymentRepo, a.DB)
+	refundFinancialReviewHandler := paymenthandler.NewAdminRefundFinancialReviewHandler(
+		paymentusecase.NewRefundFinancialReviewUsecase(paymentpostgres.NewRefundFinancialReviewPostgres(a.DB)),
+	)
 
 	webhookHandler := paymenthandler.NewWebhookHandler(
 		processWebhookUC,
@@ -1538,6 +1541,7 @@ func (a *App) setupRouter() {
 
 		r.Route("/admin", func(r chi.Router) {
 			r.Use(middl.RequireRoles("super_admin", "admin"))
+			refundFinancialReviewHandler.RegisterRoutes(r)
 
 			r.Get("/disputes", middl.ErrorHandler(disputeHandler.GetAllDisputes))
 			r.Get("/disputes/{id}", middl.ErrorHandler(disputeHandler.GetDisputeByID))

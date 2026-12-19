@@ -517,6 +517,7 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 	require.False(t,changed.StatementMatches)
 	require.False(t,changed.Local.StatementContextReady)
 	assertExternalEvidenceStaleAfterCorrection(t,uc,f.ctx,f.paymentID,id,claim.ID,evidenceDigest)
+	financialReview := exerciseRefundFinancialReview(t,f.ctx,entity.RefundFinancialReviewScope{ShopID:f.shopID,PaymentID:f.paymentID,RefundID:id,ClaimID:claim.ID})
 	require.Equal(t,entity.RefundPayoutOutcomeConflict,review.Status)
 	require.Equal(t,int64(2),review.FactCount)
 	require.False(t,review.FullRecreditObserved)
@@ -530,6 +531,7 @@ func testRefundPayoutOutcomeAndShadowJournal(t *testing.T,escrowStatus string) {
 	}))
 	require.NoError(t,err)
 	require.True(t,review.FullRecreditObserved)
+	assertFinancialReviewInvalidated(t,f.ctx,financialReview)
 	_,err=uc.RecordRefundPayoutShadowJournal(f.ctx,f.paymentID,id,claim.ID,entity.RefundShadowRecredit,refundShadowTreasuryReaderFunc(func(_ context.Context,x entity.RefundShadowJournalExpectation)(*entity.RefundShadowTreasuryEvidence,error){
 		p:=makeProof(x)
 		p.OriginalMovementRef="unrelated-debit"
