@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -77,6 +78,19 @@ func main() {
 			Str("db_name", cfg.DBName).
 			Str("db_user", cfg.DBUser).
 			Msg("Échec de connexion à la base de données")
+	}
+
+	// Production must use non-owner credentials with the PR193 privilege
+	// boundary. Fail before starting HTTP routes, schedulers or workers.
+	env:=strings.ToLower(strings.TrimSpace(cfg.Environment))
+	if env=="production" || env=="prod" {
+		checkCtx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
+		err:=postgres.ValidateRefundRuntimePrivileges(checkCtx,db)
+		cancel()
+		if err!=nil {
+			_ = db.Close()
+			appLogger.Fatal().Msg("Unsafe PostgreSQL runtime privileges; apply the PR193 role provisioning and use the restricted API login")
+		}
 	}
 
 	// ── 🆕 Warm-up : évite le cold start au premier login ──

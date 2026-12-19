@@ -48,3 +48,7 @@ Migration 097 : la session JWT et le rôle ne suffisent plus aux opérations doc
 ### PR192 — Provenance cryptographique des archives
 
 Migration 098 : vérification Ed25519 d'un manifeste interne signé par un dépositaire de confiance provisionné hors API, comparaison SHA-256 des octets effectivement présentés, liaison au dossier et au snapshot, révocation des clés et reçus immuables. Le [protocole](refund-archive-provenance.md) ne constitue pas une signature YengaPay, une vérification de la sémantique des pièces, une preuve de liquidité, ni une permission de règlement. Les blockers 094 demeurent inchangés.
+
+### PR193 — Privilèges de base de données
+
+Migration 099 : les tables documentaires protégées ne sont plus modifiables directement par le login API restreint; le runtime utilise des routines contrôlées, un opérateur de confiance différent provisionne les clés/managers et un auditeur en lecture seule consulte les traces. Voir [procédure de déploiement](refund-db-privileges.md). Le service Go reste l'autorité cryptographique; aucune mutation ni autorisation réelle de règlement.
