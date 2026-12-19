@@ -115,15 +115,18 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 		}
 	}
 
-	// 7. Sauvegarder en statut PENDING
-	if err := uc.paymentRepo.Create(ctx, newPayment); err != nil {
-		return nil, fmt.Errorf("save payment: %w", err)
-	}
-
-	// 8. Récupérer le provider
+	// 7. Check availability before persistence: a disabled/unqualified
+	// provider must not leave an orphan PENDING payment. This does not
+	// initiate a PSP transaction.
 	provider, err := uc.registry.GetAvailable(ctx, req.Provider)
 	if err != nil {
 		return nil, fmt.Errorf("provider not available: %w", err)
+	}
+
+	// 8. Persist before actually initiating the external payment. Once a
+	// call may have been made, existing uncertain-init recovery still applies.
+	if err := uc.paymentRepo.Create(ctx, newPayment); err != nil {
+		return nil, fmt.Errorf("save payment: %w", err)
 	}
 
 	// 9. Initier le paiement auprès du provider

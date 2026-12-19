@@ -272,10 +272,7 @@ func TestInitiatePaymentUsecase_ProviderNotAvailable(t *testing.T) {
 		FindByOrderID(gomock.Any(), orderUUID).
 		Return([]*entity.Payment{}, nil)
 
-	mockPaymentRepo.EXPECT().
-		Create(gomock.Any(), gomock.Any()).
-		Return(nil)
-
+	// No Create or provider initiation is expected when unavailable.
 	mockRegistry.EXPECT().
 		GetAvailable(gomock.Any(), entity.ProviderYengaPay).
 		Return(nil, errors.New("provider not available"))
@@ -619,6 +616,11 @@ func TestInitiatePaymentUsecase_SavePaymentError(t *testing.T) {
 		FindByOrderID(gomock.Any(), orderUUID).
 		Return([]*entity.Payment{}, nil)
 
+	mockProvider := mockusecase.NewMockProvider(ctrl)
+	mockRegistry.EXPECT().
+		GetAvailable(gomock.Any(), entity.ProviderYengaPay).
+		Return(mockProvider, nil)
+
 	mockPaymentRepo.EXPECT().
 		Create(gomock.Any(), gomock.Any()).
 		Return(errors.New("database error"))
@@ -953,4 +955,27 @@ func TestInitiatePaymentUsecase_OneStepEscrowCreationFails(t *testing.T) {
 	assert.NotNil(t, response)
 	assert.Equal(t, entity.PaymentStatusSuccess, response.Status)
 	assert.Equal(t, "YENGA-REF-ONE-STEP", response.ProviderRef)
+}
+
+func TestInitiatePaymentUsecase_OrangeDirectUnqualifiedDoesNotPersist(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	paymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
+	orderRepo := mockrepo.NewMockOrderRepository(ctrl)
+	escrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	registry := payment.NewRegistry()
+	// Defense in depth: even if wired by mistake, the disabled boundary
+	// must never create a local pending payment or start an external call.
+	assert.NoError(t, registry.Register(&payment.OrangeMoneyBFDirectProvider{}))
+	uc := paymentusecase.NewInitiatePaymentUsecase(paymentRepo, orderRepo, registry, nil, escrowRepo)
+	ctx := createTestContextForPayment()
+	orderID := uuid.NewString()
+	orderRepo.EXPECT().FindByID(gomock.Any(), orderID).Return(createTestOrderWithItems(orderID, 100000), nil)
+	paymentRepo.EXPECT().FindByOrderID(gomock.Any(), uuid.MustParse(orderID)).Return([]*entity.Payment{}, nil)
+	req := createValidInitiateRequest(orderID)
+	req.Provider = entity.ProviderOrangeMoney
+	resp, err := uc.Execute(ctx, req)
+	assert.Nil(t, resp)
+	assert.ErrorContains(t, err, "provider not available")
+	// gomock fails the test on any unexpected write or escrow action.
 }
