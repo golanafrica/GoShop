@@ -40,3 +40,7 @@ Le [protocole 095](refund-external-review.md) conserve uniquement les référenc
 ## PR190 — Gouvernance documentaire
 
 La [revue administrative 096](refund-financial-review-governance.md) exige une session active liée au bearer et une habilitation explicite par boutique, authentifie la collecte, impose deux avis indépendants par pièce et conserve les décisions historiques. La revue documentaire ne vérifie pas les faits du prestataire et ne donne aucun droit de règlement.
+
+### PR191 — Step-up et gouvernance des habilitations
+
+Migration 097 : la session JWT et le rôle ne suffisent plus aux opérations documentaires. Une preuve TOTP transactionnelle est exigée, limitée à deux minutes, à la boutique, à la session, à la configuration 2FA et à la révision courante du droit. Les anciens appels SQL mono-facteur sont refusés. Les habilitations sont révocables et historisées ; aucune habilitation de gestionnaire n'est créée automatiquement. Voir [le protocole PR191](refund-financial-stepup-and-grants.md). Ces modifications ne permettent aucun règlement ni mouvement réel.

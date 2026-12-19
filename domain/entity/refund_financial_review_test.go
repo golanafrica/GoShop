@@ -45,3 +45,22 @@ func TestRefundFinancialDecisionOnlyDocumentary(t *testing.T) {
 	d.ExpectedSnapshotSHA256=""
 	require.False(t,d.Valid())
 }
+
+func TestRefundFinancialStepUpAndGrantValidation(t *testing.T) {
+	a:=RefundFinancialReviewActor{UserID:uuid.New(),SessionID:uuid.NewString(),TokenDigest:strings.Repeat("a",64)}
+	require.True(t,a.Valid())
+	require.False(t,a.StepUpValid())
+	a.StepUpDigest=strings.Repeat("b",64)
+	require.True(t,a.StepUpValid())
+	for _,c:=range []string{"","12345","1234567","12a456","１２３４５６"} { require.False(t,ValidRefundFinancialTOTPCode(c)) }
+	require.True(t,ValidRefundFinancialTOTPCode("012345"))
+	require.True(t,ValidRefundFinancialStepUpPurpose("review"))
+	require.False(t,ValidRefundFinancialStepUpPurpose("settle"))
+	b:=true; rev:=int64(0)
+	i:=RefundFinancialGrantInput{Capability:"reviewer",Enabled:&b,ExpectedRevision:&rev}
+	require.True(t,i.Valid())
+	i.Capability="grant_manager"
+	require.False(t,i.Valid())
+	i.Capability="collector"; i.Enabled=nil
+	require.False(t,i.Valid())
+}

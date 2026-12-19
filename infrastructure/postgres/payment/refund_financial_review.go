@@ -43,7 +43,7 @@ func (r *RefundFinancialReviewPostgres) LoadRefundFinancialReview(ctx context.Co
 	if err != nil { return nil,refundFinancialReviewError(err) }
 	defer func(){ _ = tx.Rollback() }()
 	var sid uuid.UUID
-	err=tx.QueryRowContext(ctx,`SELECT authorize_refund_financial_review($1,$2,$3,$4,'read')`,scope.ShopID,actor.UserID.String(),actor.SessionID,actor.TokenDigest).Scan(&sid)
+	err=tx.QueryRowContext(ctx,`SELECT authorize_refund_financial_review($1,$2,$3,$4,$5,'read')`,scope.ShopID,actor.UserID.String(),actor.SessionID,actor.TokenDigest,actor.StepUpDigest).Scan(&sid)
 	if err != nil { return nil,refundFinancialReviewError(err) }
 	err = tx.QueryRowContext(ctx,`
 		SELECT v.shop_id,v.payment_id,v.refund_id,v.claim_id,v.snapshot_sha256,v.current_records,v.historical_records,
@@ -71,7 +71,7 @@ func (r *RefundFinancialReviewPostgres) ListRefundFinancialReviewDocuments(ctx c
 	if err != nil { return nil,refundFinancialReviewError(err) }
 	defer func(){ _ = tx.Rollback() }()
 	var sid uuid.UUID
-	err=tx.QueryRowContext(ctx,`SELECT authorize_refund_financial_review($1,$2,$3,$4,'read')`,scope.ShopID,actor.UserID.String(),actor.SessionID,actor.TokenDigest).Scan(&sid)
+	err=tx.QueryRowContext(ctx,`SELECT authorize_refund_financial_review($1,$2,$3,$4,$5,'read')`,scope.ShopID,actor.UserID.String(),actor.SessionID,actor.TokenDigest,actor.StepUpDigest).Scan(&sid)
 	if err != nil { return nil,refundFinancialReviewError(err) }
 	rows,err:=tx.QueryContext(ctx,`
 		SELECT evidence_id,kind,archive_ref,artifact_sha256,local_snapshot_sha256,collected_at,current_snapshot,
@@ -99,8 +99,8 @@ func (r *RefundFinancialReviewPostgres) ListRefundFinancialReviewDocuments(ctx c
 
 func (r *RefundFinancialReviewPostgres) CollectRefundFinancialEvidence(ctx context.Context, scope entity.RefundFinancialReviewScope, actor entity.RefundFinancialReviewActor, i entity.RefundFinancialEvidenceInput) (uuid.UUID,error) {
 	var id uuid.UUID
-	err:=r.db.QueryRowContext(ctx,`SELECT collect_refund_financial_evidence($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-		scope.ShopID,scope.PaymentID,scope.RefundID,scope.ClaimID,actor.UserID.String(),actor.SessionID,actor.TokenDigest,
+	err:=r.db.QueryRowContext(ctx,`SELECT collect_refund_financial_evidence($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+		scope.ShopID,scope.PaymentID,scope.RefundID,scope.ClaimID,actor.UserID.String(),actor.SessionID,actor.TokenDigest,actor.StepUpDigest,
 		string(i.Kind),i.ArchiveRef,i.ArtifactSHA256,i.ExpectedSnapshotSHA256,i.CollectedAt).Scan(&id)
 	if err != nil { return uuid.Nil,refundFinancialReviewError(err) }
 	return id,nil
@@ -108,9 +108,9 @@ func (r *RefundFinancialReviewPostgres) CollectRefundFinancialEvidence(ctx conte
 
 func (r *RefundFinancialReviewPostgres) DecideRefundFinancialEvidence(ctx context.Context, scope entity.RefundFinancialReviewScope, actor entity.RefundFinancialReviewActor, evidenceID uuid.UUID, d entity.RefundFinancialReviewDecision) (uuid.UUID,error) {
 	var id uuid.UUID
-	err:=r.db.QueryRowContext(ctx,`SELECT decide_refund_financial_evidence($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+	err:=r.db.QueryRowContext(ctx,`SELECT decide_refund_financial_evidence($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
 		scope.ShopID,scope.PaymentID,scope.RefundID,scope.ClaimID,evidenceID,actor.UserID.String(),actor.SessionID,
-		actor.TokenDigest,d.ExpectedSnapshotSHA256,d.Action,d.ReasonCode).Scan(&id)
+		actor.TokenDigest,actor.StepUpDigest,d.ExpectedSnapshotSHA256,d.Action,d.ReasonCode).Scan(&id)
 	if err != nil { return uuid.Nil,refundFinancialReviewError(err) }
 	return id,nil
 }

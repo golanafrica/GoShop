@@ -21,6 +21,7 @@ type RefundFinancialReviewActor struct {
 	UserID uuid.UUID
 	SessionID string
 	TokenDigest string `json:"-"`
+	StepUpDigest string `json:"-"`
 }
 
 func (a RefundFinancialReviewActor) Valid() bool {
@@ -122,4 +123,43 @@ func (d RefundFinancialReviewDocument) Safe() bool {
 		validRefundReviewDigest(d.ArtifactSHA256) && validRefundReviewDigest(d.SnapshotSHA256) && !d.CollectedAt.IsZero() &&
 		d.Acceptances >= 0 && d.Rejections >= 0 && (d.AuthenticatedIntake || (d.Acceptances == 0 && d.Rejections == 0)) &&
 		d.DocumentReviewed == (d.AuthenticatedIntake && d.Acceptances >= 2 && d.Rejections == 0)
+}
+
+func (a RefundFinancialReviewActor) StepUpValid() bool {
+	return a.Valid() && validRefundReviewDigest(a.StepUpDigest)
+}
+
+func ValidRefundFinancialStepUpPurpose(p string) bool {
+	return p == "review" || p == "manage_grants"
+}
+
+func ValidRefundFinancialTOTPCode(c string) bool {
+	if len(c) != 6 { return false }
+	for _,d := range c { if d<'0' || d>'9' { return false } }
+	return true
+}
+
+type RefundFinancialStepUp struct {
+	Token string `json:"step_up_token"`
+	Purpose string `json:"purpose"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type RefundFinancialGrantInput struct {
+	Capability string `json:"capability"`
+	Enabled *bool `json:"enabled"`
+	ExpectedRevision *int64 `json:"expected_revision"`
+}
+
+func (i RefundFinancialGrantInput) Valid() bool {
+	return (i.Capability=="collector" || i.Capability=="reviewer") && i.Enabled!=nil &&
+		i.ExpectedRevision!=nil && *i.ExpectedRevision>=0
+}
+
+type RefundFinancialGrantStatus struct {
+	ShopID uuid.UUID `json:"shop_id"`
+	UserID uuid.UUID `json:"user_id"`
+	Capability string `json:"capability"`
+	Enabled bool `json:"enabled"`
+	Revision int64 `json:"revision"`
 }

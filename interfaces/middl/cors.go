@@ -20,7 +20,7 @@ func CORS(origin string) func(http.Handler) http.Handler {
 
 			// Headers autorisés
 			w.Header().Set("Access-Control-Allow-Headers",
-				"Authorization, Content-Type, Accept, X-Requested-With",
+				"Authorization, Content-Type, Accept, X-Requested-With, X-2FA-Token, X-Financial-Step-Up",
 			)
 
 			// Expose certains headers au client

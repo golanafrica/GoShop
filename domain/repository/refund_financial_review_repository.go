@@ -13,6 +13,9 @@ var ErrRefundFinancialReviewForbidden = errors.New("refund financial review forb
 var ErrRefundFinancialReviewConflict = errors.New("refund financial review requires fresh evidence or independent review")
 
 type RefundFinancialReviewRepository interface {
+	IssueRefundFinancialStepUp(ctx context.Context, shop uuid.UUID, actor entity.RefundFinancialReviewActor, purpose, code string) (*entity.RefundFinancialStepUp,error)
+	LoadRefundFinancialGrant(ctx context.Context, shop,target uuid.UUID, actor entity.RefundFinancialReviewActor) (*entity.RefundFinancialGrantStatus,error)
+	ChangeRefundFinancialGrant(ctx context.Context, shop,target uuid.UUID, actor entity.RefundFinancialReviewActor, input entity.RefundFinancialGrantInput) (int64,error)
 	LoadRefundFinancialReview(ctx context.Context, scope entity.RefundFinancialReviewScope, actor entity.RefundFinancialReviewActor) (*entity.RefundFinancialReviewStatus,error)
 	ListRefundFinancialReviewDocuments(ctx context.Context, scope entity.RefundFinancialReviewScope, actor entity.RefundFinancialReviewActor, limit, offset int) ([]entity.RefundFinancialReviewDocument,error)
 	CollectRefundFinancialEvidence(ctx context.Context, scope entity.RefundFinancialReviewScope, actor entity.RefundFinancialReviewActor, input entity.RefundFinancialEvidenceInput) (uuid.UUID,error)
