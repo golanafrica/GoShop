@@ -2,6 +2,8 @@ package integration
 
 import (
 	"context"
+	"database/sql"
+	"Goshop/infrastructure/postgres"
 	"crypto/ed25519"
 	"crypto/rand"
 	"fmt"
@@ -20,13 +22,13 @@ import (
 )
 
 // Isolated identities and sessions, no provider or production money.
-func refundFinancialActor(t *testing.T,shop uuid.UUID,role,capability string) entity.RefundFinancialReviewActor {
+func refundFinancialActor(t *testing.T,runtime,operator *sql.DB,shop uuid.UUID,role,capability string) entity.RefundFinancialReviewActor {
 	t.Helper()
-	a,_:=refundFinancialActorWithSecret(t,shop,role,capability)
+	a,_:=refundFinancialActorWithSecret(t,runtime,operator,shop,role,capability)
 	return a
 }
 
-func refundFinancialActorWithSecret(t *testing.T,shop uuid.UUID,role,capability string) (entity.RefundFinancialReviewActor,string) {
+func refundFinancialActorWithSecret(t *testing.T,runtime,operator *sql.DB,shop uuid.UUID,role,capability string) (entity.RefundFinancialReviewActor,string) {
 	t.Helper()
 	a:=entity.RefundFinancialReviewActor{UserID:uuid.New(),SessionID:uuid.NewString(),TokenDigest:entity.HashToken("synthetic-"+uuid.NewString())}
 	_,err:=sharedDB.Exec(`INSERT INTO users(id,email,password,role,is_active,status)
@@ -35,7 +37,7 @@ func refundFinancialActorWithSecret(t *testing.T,shop uuid.UUID,role,capability 
 	_,err=sharedDB.Exec(`INSERT INTO user_sessions(user_id,session_token_hash,session_id,ip_address,expires_at)
 		VALUES($1,$2,$3,'127.0.0.1',clock_timestamp()+interval '30 minutes')`,a.UserID.String(),a.TokenDigest,a.SessionID)
 	require.NoError(t,err)
-	if capability!="" {
+	if capability!="" && capability!="grant_manager" {
 		_,err=sharedDB.Exec(`INSERT INTO refund_financial_review_grants(shop_id,user_id,capability,enabled)
 			VALUES($1,$2,$3,true)`,shop,a.UserID.String(),capability)
 		require.NoError(t,err)
@@ -46,11 +48,16 @@ func refundFinancialActorWithSecret(t *testing.T,shop uuid.UUID,role,capability 
 	require.NoError(t,err)
 	_,err=sharedDB.Exec(`INSERT INTO user_2fa(user_id,secret_encrypted,is_enabled,enabled_at) VALUES($1,$2,true,clock_timestamp())`,a.UserID.String(),encrypted)
 	require.NoError(t,err)
+	if capability=="grant_manager" {
+		var revision int64
+		require.NoError(t,operator.QueryRow("SELECT public.provision_refund_grant_manager($1,$2,true,0)",shop,a.UserID.String()).Scan(&revision))
+		require.Equal(t,int64(1),revision)
+	}
 	a.StepUpDigest=entity.HashToken("unissued")
 	if capability!="" && (role=="admin" || role=="super_admin") {
 		purpose:="review"
 		if capability=="grant_manager" { purpose="manage_grants" }
-		uc:=paymentusecase.NewRefundFinancialReviewUsecase(paymentpostgres.NewRefundFinancialReviewPostgres(sharedDB))
+		uc:=paymentusecase.NewRefundFinancialReviewUsecase(paymentpostgres.NewRefundFinancialReviewPostgres(runtime))
 		code,err:=totp.GenerateCode(secret,time.Now())
 		require.NoError(t,err)
 		type result struct { proof *entity.RefundFinancialStepUp; err error }
@@ -71,6 +78,7 @@ func refundFinancialActorWithSecret(t *testing.T,shop uuid.UUID,role,capability 
 }
 
 type financialReviewFixture struct {
+	runtime *sql.DB
 	scope entity.RefundFinancialReviewScope
 	reviewer entity.RefundFinancialReviewActor
 	evidenceID uuid.UUID
@@ -83,13 +91,16 @@ type financialReviewFixture struct {
 func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity.RefundFinancialReviewScope) financialReviewFixture {
 	t.Helper()
 	t.Setenv("ENCRYPTION_KEY","0123456789abcdef0123456789abcdef")
-	uc:=paymentusecase.NewRefundFinancialReviewUsecase(paymentpostgres.NewRefundFinancialReviewPostgres(sharedDB))
-	collector:=refundFinancialActor(t,scope.ShopID,"admin","collector")
-	reviewer1:=refundFinancialActor(t,scope.ShopID,"admin","reviewer")
-	reviewer2:=refundFinancialActor(t,scope.ShopID,"super_admin","reviewer")
-	merchant:=refundFinancialActor(t,scope.ShopID,"merchant","reviewer")
-	ungranted,targetSecret:=refundFinancialActorWithSecret(t,scope.ShopID,"admin","")
-	manager:=refundFinancialActor(t,scope.ShopID,"super_admin","grant_manager")
+	runtime,_:=newRefundRestrictedDB(t,"goshop_refund_runtime")
+	operator,_:=newRefundRestrictedDB(t,"goshop_refund_trust_operator")
+	require.NoError(t,postgres.ValidateRefundRuntimePrivileges(ctx,runtime))
+	uc:=paymentusecase.NewRefundFinancialReviewUsecase(paymentpostgres.NewRefundFinancialReviewPostgres(runtime))
+	collector:=refundFinancialActor(t,runtime,operator,scope.ShopID,"admin","collector")
+	reviewer1:=refundFinancialActor(t,runtime,operator,scope.ShopID,"admin","reviewer")
+	reviewer2:=refundFinancialActor(t,runtime,operator,scope.ShopID,"super_admin","reviewer")
+	merchant:=refundFinancialActor(t,runtime,operator,scope.ShopID,"merchant","reviewer")
+	ungranted,targetSecret:=refundFinancialActorWithSecret(t,runtime,operator,scope.ShopID,"admin","")
+	manager:=refundFinancialActor(t,runtime,operator,scope.ShopID,"super_admin","grant_manager")
 	_,err:=uc.Inspect(ctx,scope,ungranted)
 	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
 	_,err=uc.Inspect(ctx,scope,manager)
@@ -148,6 +159,16 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 	foreign.ShopID=uuid.New()
 	_,err=uc.ListDocuments(ctx,foreign,collector,50,0)
 	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
+	conn,err:=runtime.Conn(ctx)
+	require.NoError(t,err)
+	_,err=conn.ExecContext(ctx,"CREATE TEMP TABLE refund_financial_review_grants(bogus int)")
+	require.NoError(t,err)
+	var proofID uuid.UUID
+	require.NoError(t,conn.QueryRowContext(ctx,"SELECT public.authorize_refund_financial_review($1,$2,$3,$4,$5,'read')",
+		scope.ShopID,collector.UserID.String(),collector.SessionID,collector.TokenDigest,collector.StepUpDigest).Scan(&proofID))
+	_,err=conn.ExecContext(ctx,"DROP TABLE pg_temp.refund_financial_review_grants")
+	require.NoError(t,err)
+	require.NoError(t,conn.Close())
 	before,err:=uc.Inspect(ctx,scope,collector)
 	require.NoError(t,err)
 	require.True(t,before.Safe(scope))
@@ -173,7 +194,7 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 		require.Equal(t,"admin",role)
 		if n==0 {
 			first=id
-			archiveAttestation=exerciseArchiveProvenance(t,ctx,uc,scope,collector,reviewer1,id,input)
+			archiveAttestation=exerciseArchiveProvenance(t,ctx,operator,uc,scope,collector,reviewer1,id,input)
 			_,err=uc.Collect(ctx,scope,collector,input)
 			require.ErrorIs(t,err,repository.ErrRefundFinancialReviewConflict)
 			_,err=uc.Decide(ctx,scope,collector,id,accept)
@@ -215,7 +236,7 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 	_,err=uc.Decide(ctx,scope,reviewer2,first,accept)
 	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewForbidden)
 	// A different current independent reviewer provides the second opinion.
-	reviewer3:=refundFinancialActor(t,scope.ShopID,"admin","reviewer")
+	reviewer3:=refundFinancialActor(t,runtime,operator,scope.ShopID,"admin","reviewer")
 	// An existing reviewer grant cannot make the collector independent.
 	_,err=sharedDB.Exec("UPDATE refund_financial_review_grants SET capability='reviewer' WHERE shop_id=$1 AND user_id=$2",scope.ShopID,collector.UserID.String())
 	require.NoError(t,err)
@@ -241,7 +262,7 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 	require.False(t,full.SettlementAllowed)
 
 	// A new independent rejection blocks completion and cannot be overwritten.
-	rejector:=refundFinancialActor(t,scope.ShopID,"admin","reviewer")
+	rejector:=refundFinancialActor(t,runtime,operator,scope.ShopID,"admin","reviewer")
 	reject:=accept
 	reject.Action="document_rejected"
 	reject.ReasonCode="amount_mismatch"
@@ -264,7 +285,7 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 	_,err=sharedDB.Exec("UPDATE refund_financial_review_status SET settlement_allowed=true WHERE claim_id=$1",scope.ClaimID)
 	require.Error(t,err)
 	// Missing factor and persistent lockout fail closed.
-	lockActor,lockSecret:=refundFinancialActorWithSecret(t,scope.ShopID,"admin","")
+	lockActor,lockSecret:=refundFinancialActorWithSecret(t,runtime,operator,scope.ShopID,"admin","")
 	_,err=sharedDB.Exec("INSERT INTO refund_financial_review_grants(shop_id,user_id,capability,enabled) VALUES($1,$2,'reviewer',true)",scope.ShopID,lockActor.UserID.String())
 	require.NoError(t,err)
 	_,err=sharedDB.Exec("UPDATE user_2fa SET is_enabled=false WHERE user_id=$1",lockActor.UserID.String())
@@ -294,12 +315,12 @@ func exerciseRefundFinancialReview(t *testing.T,ctx context.Context,scope entity
 	require.Equal(t,5,attempts)
 	_,err=sharedDB.Exec("SELECT authorize_refund_financial_review($1,$2,$3,$4,'read')",scope.ShopID,reviewer3.UserID.String(),reviewer3.SessionID,reviewer3.TokenDigest)
 	require.ErrorContains(t,err,"step-up required")
-	return financialReviewFixture{scope:scope,reviewer:reviewer3,evidenceID:first,attestationID:archiveAttestation,digest:before.SnapshotSHA256}
+	return financialReviewFixture{runtime:runtime,scope:scope,reviewer:reviewer3,evidenceID:first,attestationID:archiveAttestation,digest:before.SnapshotSHA256}
 }
 
 func assertFinancialReviewInvalidated(t *testing.T,ctx context.Context,f financialReviewFixture) {
 	t.Helper()
-	uc:=paymentusecase.NewRefundFinancialReviewUsecase(paymentpostgres.NewRefundFinancialReviewPostgres(sharedDB))
+	uc:=paymentusecase.NewRefundFinancialReviewUsecase(paymentpostgres.NewRefundFinancialReviewPostgres(f.runtime))
 	x,err:=uc.Inspect(ctx,f.scope,f.reviewer)
 	require.NoError(t,err)
 	require.True(t,x.Safe(f.scope))
@@ -320,14 +341,14 @@ func assertFinancialReviewInvalidated(t *testing.T,ctx context.Context,f financi
 	require.ErrorIs(t,err,repository.ErrRefundFinancialReviewConflict)
 }
 
-func exerciseArchiveProvenance(t *testing.T,ctx context.Context,uc *paymentusecase.RefundFinancialReviewUsecase,scope entity.RefundFinancialReviewScope,collector,reviewer entity.RefundFinancialReviewActor,evidenceID uuid.UUID,evidence entity.RefundFinancialEvidenceInput) uuid.UUID {
+func exerciseArchiveProvenance(t *testing.T,ctx context.Context,operator *sql.DB,uc *paymentusecase.RefundFinancialReviewUsecase,scope entity.RefundFinancialReviewScope,collector,reviewer entity.RefundFinancialReviewActor,evidenceID uuid.UUID,evidence entity.RefundFinancialEvidenceInput) uuid.UUID {
 	t.Helper()
 	bytes:=[]byte("synthetic archived statement")
 	makeProof:=func() entity.RefundArchiveSubmission {
 		pub,priv,err:=ed25519.GenerateKey(rand.Reader)
 		require.NoError(t,err)
 		key,custodian,attestation:=uuid.New(),uuid.New(),uuid.New()
-		_,err=sharedDB.Exec(`INSERT INTO refund_archive_trusted_keys(id,shop_id,kind,custodian_ref,public_key,valid_from,valid_until)
+		_,err=operator.Exec(`INSERT INTO refund_archive_trusted_keys(id,shop_id,kind,custodian_ref,public_key,valid_from,valid_until)
 			VALUES($1,$2,$3,$4,$5,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '2 hours')`,
 			key,scope.ShopID,string(evidence.Kind),custodian,[]byte(pub))
 		require.NoError(t,err)
@@ -377,14 +398,14 @@ func exerciseArchiveProvenance(t *testing.T,ctx context.Context,uc *paymentuseca
 	require.ErrorContains(t,err,"immutable")
 	_,err=sharedDB.Exec("UPDATE refund_archive_trusted_keys SET kind='actual_fees' WHERE id=$1",proof.KeyID)
 	require.ErrorContains(t,err,"immutable")
-	_,err=sharedDB.Exec("UPDATE refund_archive_trusted_keys SET revoked_at=clock_timestamp() WHERE id=$1",proof.KeyID)
+	_,err=operator.Exec("UPDATE refund_archive_trusted_keys SET revoked_at=clock_timestamp() WHERE id=$1",proof.KeyID)
 	require.NoError(t,err)
 	receipt,err=uc.ArchiveProvenance(ctx,scope,collector,evidenceID,proof.AttestationID)
 	require.NoError(t,err)
 	require.True(t,receipt.SignatureValid)
 	require.False(t,receipt.CustodianTrustCurrent)
 	require.False(t,receipt.ArchiveProvenanceCurrent)
-	_,err=sharedDB.Exec("UPDATE refund_archive_trusted_keys SET revoked_at=NULL WHERE id=$1",proof.KeyID)
+	_,err=operator.Exec("UPDATE refund_archive_trusted_keys SET revoked_at=NULL WHERE id=$1",proof.KeyID)
 	require.ErrorContains(t,err,"immutable")
 	// New key can produce a new receipt, without erasing the revoked one.
 	second:=makeProof()

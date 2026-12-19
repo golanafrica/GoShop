@@ -1,5 +1,6 @@
-# Create the release-specific goshop-migrations ConfigMap from ALL SQL files
-# and migrate.sh before applying this Deployment (see docs/06-migration-plan.md).
+# Run the separate migration Job, provision roles/operational ACLs and
+# create goshop-db-runtime before applying this Deployment. No owner secret
+# is mounted into the API pod (see docs/audit/refund-db-privileges.md).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -17,30 +18,6 @@ spec:
       labels:
         app: goshop
     spec:
-      initContainers:
-      - name: migrate
-        image: postgres:16-alpine
-        command: ["/bin/sh", "/migrations/migrate.sh"]
-        env:
-        - name: DB_HOST
-          value: "postgres"
-        - name: DB_PORT
-          value: "5432"
-        - name: DB_USER
-          value: "postgres"
-        - name: DB_NAME
-          value: "goshop"
-        - name: MIGRATIONS_DIR
-          value: "/migrations"
-        - name: DB_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: goshop-db
-              key: DB_PASSWORD
-        volumeMounts:
-        - name: migrations
-          mountPath: /migrations
-          readOnly: true
       containers:
       - name: goshop
         image: goshop:latest
@@ -56,11 +33,14 @@ spec:
         - name: REDIS_HOST
           value: "redis"
         - name: DB_USER
-          value: "postgres"
+          valueFrom:
+            secretKeyRef:
+              name: goshop-db-runtime
+              key: DB_USER
         - name: DB_PASSWORD
           valueFrom:
             secretKeyRef:
-              name: goshop-db
+              name: goshop-db-runtime
               key: DB_PASSWORD
         - name: DB_NAME
           value: "goshop"
@@ -105,10 +85,6 @@ spec:
             port: 8080
           initialDelaySeconds: 20
           periodSeconds: 5
-      volumes:
-      - name: migrations
-        configMap:
-          name: goshop-migrations
 ---
 apiVersion: v1
 kind: Service

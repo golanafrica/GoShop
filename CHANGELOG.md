@@ -11,6 +11,8 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased] — 2026-12-19
 
+- PR193 : séparation des privilèges PostgreSQL de la revue financière (099, 104 SQL), rôles NOLOGIN dédiés, routines contrôlées à propriétaire non propriétaire des tables, préflight production, déploiement avec identifiants distincts et tests sous vrais comptes restreints. Aucun règlement réel.
+
 - PR192 : vérification de provenance d'archive (schéma interne Ed25519, empreinte des octets, clés dépositaires par boutique et catégorie, attestations immuables et révocation, 098, 103 SQL). Aucun certificat natif YengaPay ni règlement réel.
 
 - PR191 : step-up TOTP strict et transactionnel pour la revue documentaire, preuve temporaire liée à la session et à la boutique, habilitations versionnées avec gestionnaire séparé, révocation et historique immuable (097, 102 SQL). Aucun règlement réel.
