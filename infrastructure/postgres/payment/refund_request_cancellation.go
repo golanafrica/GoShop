@@ -22,21 +22,9 @@ func (r *PaymentRepositoryPostgres) CancelUnsubmittedRefundRequest(ctx context.C
 	if err != nil {
 		return err
 	}
-	// Public cancellation requires the current, active database owner.
-	// Lock the ownership evidence until the same transaction commits.
 	if ownerID != nil {
-		var currentOwner uuid.UUID
-		err := r.queryRowContext(ctx, `
-			SELECT owner_id FROM shops WHERE id = $1 AND is_active = TRUE FOR SHARE
-		`, shopID).Scan(&currentOwner)
-		if errors.Is(err, sql.ErrNoRows) {
-			return repository.ErrRefundOwnerRequired
-		}
-		if err != nil {
-			return fmt.Errorf("verify refund cancellation owner: %w", err)
-		}
-		if currentOwner != *ownerID {
-			return repository.ErrRefundOwnerRequired
+		if err := r.LockRefundRequestOwner(ctx, *ownerID); err != nil {
+			return err
 		}
 	}
 	var orderID, referenceType, referenceID sql.NullString

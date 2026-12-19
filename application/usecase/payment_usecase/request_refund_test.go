@@ -132,3 +132,18 @@ func TestRefundRequest_FailedCommitDoesNotReportAcceptance(t *testing.T) {
 	require.ErrorContains(t, err, "commit uncertain")
 	require.Nil(t, resp)
 }
+
+func TestRefundRequest_OwnerCapabilityRequiredBeforePaymentLookup(t *testing.T) {
+	repo, registry, manager, _ := setupRefundTest(t)
+	uc := paymentusecase.NewRefundPaymentUsecase(repo, registry, manager)
+	ctx := createTestContextForPayment()
+	req := createValidRefundRequest(uuid.NewString())
+	resp, err := uc.ExecuteByOwner(ctx, req, uuid.Nil)
+	require.ErrorIs(t, err, repository.ErrRefundOwnerRequired)
+	require.Nil(t, resp)
+	// The base mock has no owner authorization capability. No lookup or
+	// mutation may happen, even if a tenant is present.
+	resp, err = uc.ExecuteByOwner(ctx, req, uuid.New())
+	require.ErrorContains(t, err, "refund request owner authorization unavailable")
+	require.Nil(t, resp)
+}
