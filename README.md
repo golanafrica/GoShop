@@ -1,9 +1,6 @@
 
 ---
 
-### 📄 Fichier : `README.md`
-*(Copie et remplace **intégralement** le contenu de ce fichier)*
-
 ```markdown
 # 🛒 GoShop - Plateforme E-commerce SaaS Multi-tenant pour l'Afrique
 
