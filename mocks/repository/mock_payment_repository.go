@@ -411,17 +411,17 @@ func (mr *MockPaymentRepositoryMockRecorder) UpdatePaymentMetadata(ctx, paymentI
 }
 
 // UpdatePaymentRefundStatus mocks base method.
-func (m *MockPaymentRepository) UpdatePaymentRefundStatus(ctx context.Context, id uuid.UUID, status entity.PaymentRefundStatus, providerErr string) error {
+func (m *MockPaymentRepository) UpdatePaymentRefundStatus(ctx context.Context, id, shopID, paymentID uuid.UUID, status entity.PaymentRefundStatus, providerErr string) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UpdatePaymentRefundStatus", ctx, id, status, providerErr)
+	ret := m.ctrl.Call(m, "UpdatePaymentRefundStatus", ctx, id, shopID, paymentID, status, providerErr)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // UpdatePaymentRefundStatus indicates an expected call of UpdatePaymentRefundStatus.
-func (mr *MockPaymentRepositoryMockRecorder) UpdatePaymentRefundStatus(ctx, id, status, providerErr any) *gomock.Call {
+func (mr *MockPaymentRepositoryMockRecorder) UpdatePaymentRefundStatus(ctx, id, shopID, paymentID, status, providerErr any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdatePaymentRefundStatus", reflect.TypeOf((*MockPaymentRepository)(nil).UpdatePaymentRefundStatus), ctx, id, status, providerErr)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdatePaymentRefundStatus", reflect.TypeOf((*MockPaymentRepository)(nil).UpdatePaymentRefundStatus), ctx, id, shopID, paymentID, status, providerErr)
 }
 
 // WithTX mocks base method.
