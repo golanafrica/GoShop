@@ -61,3 +61,38 @@ func TestPayment_MarkRefunded_PreservesCompletedAt(t *testing.T) {
 		t.Fatalf("CompletedAt = %v, want unchanged %v", p.CompletedAt, original)
 	}
 }
+func TestPayment_MarkSuccess_ProviderRefImmutable(t *testing.T) {
+	p, err := NewPayment(uuid.New(), uuid.New(), ProviderWave, 1000)
+	if err != nil {
+		t.Fatalf("NewPayment() unexpected error: %v", err)
+	}
+	originalRef := "ref-original-123"
+	p.ProviderRef = &originalRef
+
+	err = p.MarkSuccess("ref-different-456")
+	if !errors.Is(err, ErrInvalidStatus) {
+		t.Fatalf("MarkSuccess(different ref) error = %v, want errors.Is(err, ErrInvalidStatus)", err)
+	}
+	if p.ProviderRef == nil || *p.ProviderRef != originalRef {
+		t.Fatalf("ProviderRef = %v, want unchanged %q", p.ProviderRef, originalRef)
+	}
+	if p.Status != PaymentStatusPending {
+		t.Fatalf("Status = %s, want unchanged %s", p.Status, PaymentStatusPending)
+	}
+}
+
+func TestPayment_MarkSuccess_AllowsSameProviderRefWithWhitespace(t *testing.T) {
+	p, err := NewPayment(uuid.New(), uuid.New(), ProviderWave, 1000)
+	if err != nil {
+		t.Fatalf("NewPayment() unexpected error: %v", err)
+	}
+	originalRef := "ref-original-123"
+	p.ProviderRef = &originalRef
+
+	if err := p.MarkSuccess("  ref-original-123  "); err != nil {
+		t.Fatalf("MarkSuccess(same ref with whitespace) unexpected error: %v", err)
+	}
+	if p.Status != PaymentStatusSuccess {
+		t.Fatalf("Status = %s, want %s", p.Status, PaymentStatusSuccess)
+	}
+}
