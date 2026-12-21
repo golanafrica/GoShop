@@ -5,7 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-
+	"strings"
+	
 	paymentdto "Goshop/application/dto/payment_dto"
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
@@ -99,7 +100,27 @@ func (uc *RefundPaymentUsecase) executeRefundRequest(ctx context.Context, req *p
 		p.RefundedAmountCents < 0 || p.RefundedAmountCents >= p.AmountCents {
 		return nil, repository.ErrRefundRequestConflict
 	}
-	amount := req.AmountCents
+		if p.Provider == entity.ProviderMock {
+		return nil, fmt.Errorf("%w: mock payments are not eligible for refunds", repository.ErrRefundRequestConflict)
+	}
+	if p.Metadata != nil {
+		if seedVal, exists := p.Metadata["seed_fallback"]; exists {
+			isFalse := false
+			switch v := seedVal.(type) {
+			case bool:
+				isFalse = !v
+			case string:
+				isFalse = strings.EqualFold(strings.TrimSpace(v), "false")
+			}
+			if !isFalse {
+				return nil, fmt.Errorf("%w: seed_fallback payments are not eligible for refunds", repository.ErrRefundRequestConflict)
+			}
+		}
+	}
+	if strings.TrimSpace(string(p.Provider)) == "" || p.ProviderRef == nil || strings.TrimSpace(*p.ProviderRef) == "" {
+		return nil, fmt.Errorf("%w: payment provider and provider_ref are required for refunds", repository.ErrRefundRequestConflict)
+	}
+amount := req.AmountCents
 	if amount == 0 {
 		amount = p.AmountCents - p.RefundedAmountCents
 	}
