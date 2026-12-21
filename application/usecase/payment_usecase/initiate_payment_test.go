@@ -272,10 +272,7 @@ func TestInitiatePaymentUsecase_ProviderNotAvailable(t *testing.T) {
 		FindByOrderID(gomock.Any(), orderUUID).
 		Return([]*entity.Payment{}, nil)
 
-	mockPaymentRepo.EXPECT().
-		Create(gomock.Any(), gomock.Any()).
-		Return(nil)
-
+	// No Create or provider initiation is expected when unavailable.
 	mockRegistry.EXPECT().
 		GetAvailable(gomock.Any(), entity.ProviderYengaPay).
 		Return(nil, errors.New("provider not available"))
@@ -619,6 +616,11 @@ func TestInitiatePaymentUsecase_SavePaymentError(t *testing.T) {
 		FindByOrderID(gomock.Any(), orderUUID).
 		Return([]*entity.Payment{}, nil)
 
+	mockProvider := mockusecase.NewMockProvider(ctrl)
+	mockRegistry.EXPECT().
+		GetAvailable(gomock.Any(), entity.ProviderYengaPay).
+		Return(mockProvider, nil)
+
 	mockPaymentRepo.EXPECT().
 		Create(gomock.Any(), gomock.Any()).
 		Return(errors.New("database error"))
@@ -871,4 +873,109 @@ func TestInitiatePaymentUsecase_DatabaseFailure(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, response)
 	assert.Contains(t, err.Error(), "update payment")
+}
+
+// ============================================================
+// TESTS : InitiatePaymentUsecase - ONE_STEP Escrow Failure (PR 4 Audit)
+// ============================================================
+
+func TestInitiatePaymentUsecase_OneStepEscrowCreationFails(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
+	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
+	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockProvider := mockusecase.NewMockProvider(ctrl)
+
+	uc := paymentusecase.NewInitiatePaymentUsecase(
+		mockPaymentRepo,
+		mockOrderRepo,
+		mockRegistry,
+		nil, // shopPaymentRepo
+		mockEscrowRepo,
+	)
+
+	ctx := createTestContextForPayment()
+	orderID := uuid.New().String()
+	orderUUID, _ := uuid.Parse(orderID)
+
+	testOrder := createTestOrderWithItems(orderID, 50000)
+
+	// 🛡️ PR 4 AUDIT : FindByID peut être appelé plusieurs fois (récupération initiale + tentative de confirmation commande)
+	mockOrderRepo.EXPECT().
+		FindByID(gomock.Any(), orderID).
+		Return(testOrder, nil).
+		AnyTimes()
+
+	mockPaymentRepo.EXPECT().
+		FindByOrderID(gomock.Any(), orderUUID).
+		Return([]*entity.Payment{}, nil)
+
+	mockPaymentRepo.EXPECT().
+		Create(gomock.Any(), gomock.Any()).
+		Return(nil)
+
+	mockRegistry.EXPECT().
+		GetAvailable(gomock.Any(), entity.ProviderYengaPay).
+		Return(mockProvider, nil)
+
+	// 🛡️ Le provider retourne un succès immédiat (ONE_STEP)
+	mockProvider.EXPECT().
+		InitiatePayment(gomock.Any(), gomock.Any()).
+		Return(&payment.PaymentResponse{
+			ProviderRef: "YENGA-REF-ONE-STEP",
+			Status:      entity.PaymentStatusSuccess,
+		}, nil)
+
+	// 🛡️ La création de l'escrow ÉCHOUÉ
+	mockEscrowRepo.EXPECT().
+		Create(gomock.Any(), gomock.Any()).
+		Return(errors.New("database connection lost"))
+
+	// 🛡️ PR 4 AUDIT : Le paiement est marqué comme SUCCÈS avec un flag escrow_pending, PAS ÉCHOUÉ.
+	// Cela empêche le double prélèvement et permet une réconciliation ultérieure.
+	mockPaymentRepo.EXPECT().
+		Update(gomock.Any(), gomock.Any()).
+		Return(nil)
+
+	// La confirmation de commande est "best effort", on l'autorise sans bloquer le test
+	mockOrderRepo.EXPECT().
+		UpdateOrder(gomock.Any(), gomock.Any()).
+		Return(nil).
+		AnyTimes()
+
+	req := createValidInitiateRequest(orderID)
+	response, err := uc.Execute(ctx, req)
+
+	// 🛡️ PR 4 AUDIT : Le usecase NE DOIT PAS retourner d'erreur, car le paiement a réussi côté provider.
+	// Il retourne une réponse de succès, et c'est au système de réconciliation de gérer le flag escrow_pending.
+	assert.NoError(t, err)
+	assert.NotNil(t, response)
+	assert.Equal(t, entity.PaymentStatusSuccess, response.Status)
+	assert.Equal(t, "YENGA-REF-ONE-STEP", response.ProviderRef)
+}
+
+func TestInitiatePaymentUsecase_OrangeDirectUnqualifiedDoesNotPersist(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	paymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
+	orderRepo := mockrepo.NewMockOrderRepository(ctrl)
+	escrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	registry := payment.NewRegistry()
+	// Defense in depth: even if wired by mistake, the disabled boundary
+	// must never create a local pending payment or start an external call.
+	assert.NoError(t, registry.Register(&payment.OrangeMoneyBFDirectProvider{}))
+	uc := paymentusecase.NewInitiatePaymentUsecase(paymentRepo, orderRepo, registry, nil, escrowRepo)
+	ctx := createTestContextForPayment()
+	orderID := uuid.NewString()
+	orderRepo.EXPECT().FindByID(gomock.Any(), orderID).Return(createTestOrderWithItems(orderID, 100000), nil)
+	paymentRepo.EXPECT().FindByOrderID(gomock.Any(), uuid.MustParse(orderID)).Return([]*entity.Payment{}, nil)
+	req := createValidInitiateRequest(orderID)
+	req.Provider = entity.ProviderOrangeMoney
+	resp, err := uc.Execute(ctx, req)
+	assert.Nil(t, resp)
+	assert.ErrorContains(t, err, "provider not available")
+	// gomock fails the test on any unexpected write or escrow action.
 }

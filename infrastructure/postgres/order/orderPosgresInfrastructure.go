@@ -85,19 +85,16 @@ func (or *OrderPostgresInfra) CountAll(ctx context.Context, filter orderdto.Orde
 
 	baseQuery := `SELECT COUNT(DISTINCT o.id) FROM orders o WHERE o.shop_id = $1`
 	args := []interface{}{shopID}
-	argPos := 2
 	conditions := []string{}
 
 	if filter.Status != nil {
-		conditions = append(conditions, fmt.Sprintf("o.status = $%d", argPos))
+		conditions = append(conditions, fmt.Sprintf("o.status = $%d", len(args)+1))
 		args = append(args, *filter.Status)
-		argPos++
 	}
 
 	if filter.CustomerID != nil {
-		conditions = append(conditions, fmt.Sprintf("o.customer_id = $%d", argPos))
+		conditions = append(conditions, fmt.Sprintf("o.customer_id = $%d", len(args)+1))
 		args = append(args, *filter.CustomerID)
-		argPos++
 	}
 
 	query := baseQuery
@@ -141,19 +138,16 @@ func (or *OrderPostgresInfra) FindAllWithPagination(ctx context.Context, limit, 
 	`
 
 	args := []interface{}{shopID}
-	argPos := 2
 	conditions := []string{}
 
 	if filter.Status != nil {
-		conditions = append(conditions, fmt.Sprintf("o.status = $%d", argPos))
+		conditions = append(conditions, fmt.Sprintf("o.status = $%d", len(args)+1))
 		args = append(args, *filter.Status)
-		argPos++
 	}
 
 	if filter.CustomerID != nil {
-		conditions = append(conditions, fmt.Sprintf("o.customer_id = $%d", argPos))
+		conditions = append(conditions, fmt.Sprintf("o.customer_id = $%d", len(args)+1))
 		args = append(args, *filter.CustomerID)
-		argPos++
 	}
 
 	whereClause := ""
@@ -161,7 +155,7 @@ func (or *OrderPostgresInfra) FindAllWithPagination(ctx context.Context, limit, 
 		whereClause = " AND " + strings.Join(conditions, " AND ")
 	}
 
-	query := baseQuery + whereClause + " ORDER BY o.created_at DESC LIMIT $" + strconv.Itoa(argPos) + " OFFSET $" + strconv.Itoa(argPos+1)
+	query := baseQuery + whereClause + " ORDER BY o.created_at DESC LIMIT $" + strconv.Itoa(len(args)+1) + " OFFSET $" + strconv.Itoa(len(args)+2)
 	args = append(args, limit, offset)
 
 	rows, err := or.queryContext(ctx, query, args...)
@@ -384,6 +378,15 @@ func (or *OrderPostgresInfra) FindAll(ctx context.Context) ([]*entity.Order, err
 			o.status,
 			o.created_at,
 			o.updated_at,
+			o.payment_method,
+			o.accepted_at,
+			o.rejected_at,
+			o.delivered_at,
+			o.cancelled_at,
+			o.delivery_notes,
+			o.amount_received_cents,
+			o.reserved_until,
+			o.delivery_zone_id,
 			oi.id AS item_id,
 			oi.product_id,
 			oi.quantity,
@@ -405,13 +408,23 @@ func (or *OrderPostgresInfra) FindAll(ctx context.Context) ([]*entity.Order, err
 
 	for rows.Next() {
 		var (
-			orderID       string
-			shopIDVal     string
-			customerID    string
-			totalCents    int64
-			status        string
-			createdAt     time.Time
-			updatedAt     time.Time
+			orderID             string
+			shopIDVal           string
+			customerID          string
+			totalCents          int64
+			status              string
+			createdAt           time.Time
+			updatedAt           time.Time
+			paymentMethod       sql.NullString
+			acceptedAt          sql.NullTime
+			rejectedAt          sql.NullTime
+			deliveredAt         sql.NullTime
+			cancelledAt         sql.NullTime
+			deliveryNotes       sql.NullString
+			amountReceivedCents sql.NullInt64
+			reservedUntil       sql.NullTime
+			deliveryZoneID      sql.NullString
+
 			itemID        sql.NullString
 			productID     sql.NullString
 			quantity      sql.NullInt64
@@ -427,6 +440,15 @@ func (or *OrderPostgresInfra) FindAll(ctx context.Context) ([]*entity.Order, err
 			&status,
 			&createdAt,
 			&updatedAt,
+			&paymentMethod,
+			&acceptedAt,
+			&rejectedAt,
+			&deliveredAt,
+			&cancelledAt,
+			&deliveryNotes,
+			&amountReceivedCents,
+			&reservedUntil,
+			&deliveryZoneID,
 			&itemID,
 			&productID,
 			&quantity,
@@ -449,6 +471,36 @@ func (or *OrderPostgresInfra) FindAll(ctx context.Context) ([]*entity.Order, err
 				UpdatedAt:  updatedAt,
 				Items:      []*entity.OrderItem{},
 			}
+
+			if paymentMethod.Valid {
+				order.PaymentMethod = paymentMethod.String
+			}
+			if acceptedAt.Valid {
+				order.AcceptedAt = &acceptedAt.Time
+			}
+			if rejectedAt.Valid {
+				order.RejectedAt = &rejectedAt.Time
+			}
+			if deliveredAt.Valid {
+				order.DeliveredAt = &deliveredAt.Time
+			}
+			if cancelledAt.Valid {
+				order.CancelledAt = &cancelledAt.Time
+			}
+			if deliveryNotes.Valid {
+				order.DeliveryNotes = &deliveryNotes.String
+			}
+			if amountReceivedCents.Valid {
+				order.AmountReceivedCents = &amountReceivedCents.Int64
+			}
+			if reservedUntil.Valid {
+				order.ReservedUntil = &reservedUntil.Time
+			}
+
+			if deliveryZoneID.Valid {
+				order.DeliveryZoneID = &deliveryZoneID.String
+			}
+
 			orderMap[orderID] = order
 		}
 

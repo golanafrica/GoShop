@@ -224,7 +224,7 @@ func (p *YengaPayProvider) InitiatePayment(ctx context.Context, req *PaymentRequ
 // CashOutRequest représente une demande de retrait
 type CashOutRequest struct {
 	AmountCents       int64
-	PaymentMethod     string // "ORANGE_MONEY", "MOOV_MONEY", etc.
+	PaymentMethod     string
 	DestinationNumber string
 	DestinationName   string
 	DestinationEmail  string
@@ -242,13 +242,12 @@ type CashOutResponse struct {
 }
 
 // CashOut effectue un retrait vers Mobile Money via Yenga Pay
-// Endpoint: POST /api/v1/groups/{organization_id}/cash-out
 func (p *YengaPayProvider) CashOut(ctx context.Context, req *CashOutRequest) (*CashOutResponse, error) {
 	logger := zerolog.Ctx(ctx)
 
 	yengaReq := map[string]interface{}{
 		"cashoutMethod": req.PaymentMethod,
-		"amount":        req.AmountCents / 100, // Yenga Pay attend des FCFA
+		"amount":        float64(req.AmountCents) / 100.0,
 		"destNumber":    req.DestinationNumber,
 		"groupId":       p.organizationID,
 		"projectId":     p.projectID,
@@ -260,14 +259,14 @@ func (p *YengaPayProvider) CashOut(ctx context.Context, req *CashOutRequest) (*C
 
 	reqBody, err := json.Marshal(yengaReq)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
+		return nil, &ErrCashOutUnknown{Cause: fmt.Errorf("failed to marshal request: %w", err)}
 	}
 
 	url := fmt.Sprintf("%s/groups/%s/cash-out", p.baseURL, p.organizationID)
 
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(reqBody))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, &ErrCashOutUnknown{Cause: fmt.Errorf("failed to create request: %w", err)}
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -281,27 +280,43 @@ func (p *YengaPayProvider) CashOut(ctx context.Context, req *CashOutRequest) (*C
 
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, &ErrCashOutUnknown{Cause: fmt.Errorf("failed to send request: %w", err)}
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, &ErrCashOutUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to read response: %w", err)}
 	}
 
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated:
-		// OK
+		// continue
 	default:
-		return nil, fmt.Errorf("Yenga Pay cash-out error (status %d): %s", resp.StatusCode, string(respBody))
+		body := string(respBody)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+			return nil, &ErrCashOutUnknown{
+				HTTPStatus: resp.StatusCode,
+				Cause:      fmt.Errorf("Yenga Pay cash-out error: %s", body),
+			}
+		}
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			return nil, &ErrCashOutDefinitive{
+				HTTPStatus: resp.StatusCode,
+				Message:    body,
+			}
+		}
+		return nil, &ErrCashOutUnknown{
+			HTTPStatus: resp.StatusCode,
+			Cause:      fmt.Errorf("Yenga Pay cash-out error: %s", body),
+		}
 	}
 
 	var yengaResp struct {
 		ID              string  `json:"id"`
-		Amount          int64   `json:"amount"`
-		Fees            int64   `json:"fees"`
-		TotalDebited    int64   `json:"totalDebited"`
+		Amount          float64 `json:"amount"`
+		Fees            float64 `json:"fees"`
+		TotalDebited    float64 `json:"totalDebited"`
 		Status          string  `json:"status"`
 		CreatedAt       string  `json:"createdAt"`
 		DestNumber      string  `json:"destNumber"`
@@ -311,26 +326,34 @@ func (p *YengaPayProvider) CashOut(ctx context.Context, req *CashOutRequest) (*C
 	}
 
 	if err := json.Unmarshal(respBody, &yengaResp); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
+		return nil, &ErrCashOutUnknown{
+			HTTPStatus: resp.StatusCode,
+			Cause:      fmt.Errorf("failed to parse response: %w", err),
+		}
 	}
 
 	logger.Info().
 		Str("provider_ref", yengaResp.ID).
 		Str("status", yengaResp.Status).
-		Int64("fees", yengaResp.Fees).
+		Float64("fees", yengaResp.Fees).
 		Msg("Cash-out successful")
+
+	// Conversion des float64 en int64 cents pour la cohérence interne
+	amountCents := int64(yengaResp.Amount * 100)
+	feesCents := int64(yengaResp.Fees * 100)
+	totalDebitedCents := int64(yengaResp.TotalDebited * 100)
 
 	return &CashOutResponse{
 		ProviderRef:  yengaResp.ID,
 		Status:       yengaResp.Status,
-		Amount:       yengaResp.Amount,
-		Fees:         yengaResp.Fees,
-		TotalDebited: yengaResp.TotalDebited,
+		Amount:       amountCents,
+		Fees:         feesCents,
+		TotalDebited: totalDebitedCents,
 		CreatedAt:    yengaResp.CreatedAt,
 	}, nil
 }
 
-// ============ AUTRES MÉTHODES (inchangées) ============
+// ============ AUTRES MÉTHODES (PAY-IN) ============
 
 func (p *YengaPayProvider) createPaymentIntent(ctx context.Context, amountFCFA int64, req *PaymentRequest) (*yengaPaymentIntentResponse, error) {
 	articles := []map[string]interface{}{
@@ -356,7 +379,7 @@ func (p *YengaPayProvider) createPaymentIntent(ctx context.Context, amountFCFA i
 
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(reqBody))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, &ErrPaymentInitUnknown{Cause: fmt.Errorf("failed to create request: %w", err)}
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -364,24 +387,32 @@ func (p *YengaPayProvider) createPaymentIntent(ctx context.Context, amountFCFA i
 
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, &ErrPaymentInitUnknown{Cause: fmt.Errorf("failed to send request: %w", err)}
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to read response: %w", err)}
 	}
 
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated:
+		// continue
 	default:
-		return nil, fmt.Errorf("Yenga Pay API error (status %d): %s", resp.StatusCode, string(respBody))
+		body := string(respBody)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+			return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", body)}
+		}
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			return nil, &ErrPaymentInitDefinitive{HTTPStatus: resp.StatusCode, Message: body}
+		}
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", body)}
 	}
 
 	var yengaResp yengaPaymentIntentResponse
 	if err := json.Unmarshal(respBody, &yengaResp); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to parse response: %w", err)}
 	}
 
 	yengaResp.PaymentIntentID = yengaResp.ID
@@ -418,7 +449,7 @@ func (p *YengaPayProvider) directPaymentInit(ctx context.Context, amountFCFA int
 
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(reqBody))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, &ErrPaymentInitUnknown{Cause: fmt.Errorf("failed to create request: %w", err)}
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -426,24 +457,32 @@ func (p *YengaPayProvider) directPaymentInit(ctx context.Context, amountFCFA int
 
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, &ErrPaymentInitUnknown{Cause: fmt.Errorf("failed to send request: %w", err)}
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to read response: %w", err)}
 	}
 
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated:
+		// continue
 	default:
-		return nil, fmt.Errorf("Yenga Pay API error (status %d): %s", resp.StatusCode, string(respBody))
+		body := string(respBody)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+			return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", body)}
+		}
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			return nil, &ErrPaymentInitDefinitive{HTTPStatus: resp.StatusCode, Message: body}
+		}
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", body)}
 	}
 
 	var yengaResp yengaDirectInitResponse
 	if err := json.Unmarshal(respBody, &yengaResp); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to parse response: %w", err)}
 	}
 
 	return &yengaResp, nil
@@ -471,7 +510,7 @@ func (p *YengaPayProvider) directPaymentSendOTP(ctx context.Context, paymentInte
 
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(reqBody))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, &ErrPaymentInitUnknown{Cause: fmt.Errorf("failed to create request: %w", err)}
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -479,24 +518,32 @@ func (p *YengaPayProvider) directPaymentSendOTP(ctx context.Context, paymentInte
 
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, &ErrPaymentInitUnknown{Cause: fmt.Errorf("failed to send request: %w", err)}
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to read response: %w", err)}
 	}
 
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated:
+		// continue
 	default:
-		return nil, fmt.Errorf("Yenga Pay API error (status %d): %s", resp.StatusCode, string(respBody))
+		body := string(respBody)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+			return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", body)}
+		}
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			return nil, &ErrPaymentInitDefinitive{HTTPStatus: resp.StatusCode, Message: body}
+		}
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", body)}
 	}
 
 	var yengaResp yengaSendOTPResponse
 	if err := json.Unmarshal(respBody, &yengaResp); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to parse response: %w", err)}
 	}
 
 	return &yengaResp, nil
@@ -539,7 +586,7 @@ func (p *YengaPayProvider) directPaymentInitAndPay(ctx context.Context, amountFC
 
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(reqBody))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, &ErrPaymentInitUnknown{Cause: fmt.Errorf("failed to create request: %w", err)}
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -547,24 +594,32 @@ func (p *YengaPayProvider) directPaymentInitAndPay(ctx context.Context, amountFC
 
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, &ErrPaymentInitUnknown{Cause: fmt.Errorf("failed to send request: %w", err)}
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to read response: %w", err)}
 	}
 
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated:
+		// continue
 	default:
-		return nil, fmt.Errorf("Yenga Pay API error (status %d): %s", resp.StatusCode, string(respBody))
+		body := string(respBody)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+			return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", body)}
+		}
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			return nil, &ErrPaymentInitDefinitive{HTTPStatus: resp.StatusCode, Message: body}
+		}
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", body)}
 	}
 
 	var yengaResp yengaDirectPayResponse
 	if err := json.Unmarshal(respBody, &yengaResp); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to parse response: %w", err)}
 	}
 
 	return &yengaResp, nil
@@ -593,7 +648,7 @@ func (p *YengaPayProvider) CompletePayment(ctx context.Context, paymentIntentID,
 
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(reqBody))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, &ErrPaymentInitUnknown{Cause: fmt.Errorf("failed to create request: %w", err)}
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -601,24 +656,32 @@ func (p *YengaPayProvider) CompletePayment(ctx context.Context, paymentIntentID,
 
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, &ErrPaymentInitUnknown{Cause: fmt.Errorf("failed to send request: %w", err)}
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to read response: %w", err)}
 	}
 
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated:
+		// continue
 	default:
-		return nil, fmt.Errorf("Yenga Pay API error (status %d): %s", resp.StatusCode, string(respBody))
+		body := string(respBody)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+			return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", body)}
+		}
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			return nil, &ErrPaymentInitDefinitive{HTTPStatus: resp.StatusCode, Message: body}
+		}
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", body)}
 	}
 
 	var yengaResp yengaDirectPayResponse
 	if err := json.Unmarshal(respBody, &yengaResp); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to parse response: %w", err)}
 	}
 
 	return &CompletePaymentResponse{
@@ -633,78 +696,84 @@ func (p *YengaPayProvider) CompletePayment(ctx context.Context, paymentIntentID,
 func (p *YengaPayProvider) CheckStatus(ctx context.Context, providerRef string) (*PaymentStatus, error) {
 	logger := zerolog.Ctx(ctx)
 
-	url := fmt.Sprintf("%s/groups/%s/payment-intent/project/%s/intent/%s", p.baseURL, p.organizationID, p.projectID, providerRef)
+	url := fmt.Sprintf("%s/groups/%s/payment-intent/project/%s/intent/%s",
+		p.baseURL, p.organizationID, p.projectID, providerRef)
 
 	httpReq, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
-
 	httpReq.Header.Set("x-api-key", p.apiKey)
 
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, &ErrPaymentInitUnknown{Cause: fmt.Errorf("failed to send request: %w", err)}
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to read response: %w", err)}
 	}
 
 	switch resp.StatusCode {
 	case http.StatusOK:
+		// continue
 	case http.StatusNotFound:
-		url = fmt.Sprintf("%s/groups/%s/merchant-payment/project/%s/payment/%s", p.baseURL, p.organizationID, p.projectID, providerRef)
-
+		url = fmt.Sprintf("%s/groups/%s/merchant-payment/project/%s/payment/%s",
+			p.baseURL, p.organizationID, p.projectID, providerRef)
 		httpReq, err = http.NewRequestWithContext(ctx, "GET", url, nil)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create request: %w", err)
+			return nil, &ErrPaymentInitUnknown{Cause: fmt.Errorf("failed to create request: %w", err)}
 		}
-
 		httpReq.Header.Set("x-api-key", p.apiKey)
-
 		resp, err = p.httpClient.Do(httpReq)
 		if err != nil {
-			return nil, fmt.Errorf("failed to send request: %w", err)
+			return nil, &ErrPaymentInitUnknown{Cause: fmt.Errorf("failed to send request: %w", err)}
 		}
 		defer resp.Body.Close()
-
 		respBody, err = io.ReadAll(resp.Body)
 		if err != nil {
-			return nil, fmt.Errorf("failed to read response: %w", err)
+			return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to read response: %w", err)}
 		}
-
 		if resp.StatusCode != http.StatusOK {
-			logger.Error().
-				Int("status_code", resp.StatusCode).
-				Str("response", string(respBody)).
-				Msg("Yenga Pay API error")
-			return nil, fmt.Errorf("Yenga Pay API error: %s", string(respBody))
+			logger.Error().Int("status_code", resp.StatusCode).Str("response", string(respBody)).Msg("Yenga Pay API error")
+			return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", string(respBody))}
 		}
 	default:
-		logger.Error().
-			Int("status_code", resp.StatusCode).
-			Str("response", string(respBody)).
-			Msg("Yenga Pay API error")
-		return nil, fmt.Errorf("Yenga Pay API error (status %d): %s", resp.StatusCode, string(respBody))
+		logger.Error().Int("status_code", resp.StatusCode).Str("response", string(respBody)).Msg("Yenga Pay API error")
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {
+			return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", string(respBody))}
+		}
+		return nil, &ErrPaymentInitDefinitive{HTTPStatus: resp.StatusCode, Message: string(respBody)}
 	}
 
+	logger.Info().Str("reference", providerRef).Str("raw_body", string(respBody)).Msg("Yenga CheckStatus raw response (debug canal pay-in)")
+
 	var yengaResp struct {
-		ID                string `json:"id"`
-		PaymentIntentID   string `json:"paymentIntentId"`
-		TransactionID     string `json:"transactionId"`
-		TransactionStatus string `json:"transactionStatus"`
-		Status            string `json:"status"`
-		PaymentStatus     string `json:"paymentStatus"`
-		PaymentAmount     int64  `json:"paymentAmount"`
-		Amount            int64  `json:"amount"`
-		Currency          string `json:"currency"`
+		ID                  string `json:"id"`
+		PaymentIntentID     string `json:"paymentIntentId"`
+		TransactionID       string `json:"transactionId"`
+		TransactionStatus   string `json:"transactionStatus"`
+		Status              string `json:"status"`
+		PaymentStatus       string `json:"paymentStatus"`
+		PaymentAmount       int64  `json:"paymentAmount"`
+		Amount              int64  `json:"amount"`
+		PaymentFees         int64  `json:"paymentFees"`
+		Currency            string `json:"currency"`
+		PaymentSource       string `json:"paymentSource"`
+		CustomerNumber      string `json:"customerNumber"`
+		Operator            string `json:"operator"`
+		CustomerPhone       string `json:"customerPhone"`
+		SelectedOperator    string `json:"selectedOperator"`
+		SelectedCountryCode string `json:"selectedCountryCode"`
+		SelectedFees        int64  `json:"selectedFees"`
+		SelectedNetAmount   int64  `json:"selectedNetAmount"`
+		SelectedGrossAmount int64  `json:"selectedGrossAmount"`
 	}
 
 	if err := json.Unmarshal(respBody, &yengaResp); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
+		return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to parse response: %w", err)}
 	}
 
 	statusStr := yengaResp.TransactionStatus
@@ -714,27 +783,156 @@ func (p *YengaPayProvider) CheckStatus(ctx context.Context, providerRef string) 
 	if statusStr == "" {
 		statusStr = yengaResp.PaymentStatus
 	}
-
 	status := mapYengaStatus(statusStr)
 
 	amount := yengaResp.PaymentAmount
 	if amount == 0 {
 		amount = yengaResp.Amount
 	}
+	if amount == 0 {
+		amount = yengaResp.SelectedGrossAmount
+	}
+
+	meta := map[string]interface{}{
+		"currency": yengaResp.Currency,
+	}
+
+	feesXOF := yengaResp.PaymentFees
+	if feesXOF == 0 {
+		feesXOF = yengaResp.SelectedFees
+	}
+	if feesXOF > 0 {
+		meta["payment_fees"] = float64(feesXOF)
+	}
+
+	src := strings.TrimSpace(yengaResp.PaymentSource)
+	opRaw := strings.TrimSpace(yengaResp.SelectedOperator)
+	if opRaw == "" {
+		opRaw = strings.TrimSpace(yengaResp.Operator)
+	}
+	opUpper := strings.ToUpper(opRaw)
+
+	if src == "" && opUpper != "" {
+		switch opUpper {
+		case "ORANGE":
+			src = "OrangeMoneyAPI"
+			meta["operator"] = "ORANGE"
+		case "MOOV":
+			src = "MoovMoneyAPI"
+			meta["operator"] = "MOOV"
+		case "TELECEL":
+			src = "TelecelMoneyAPI"
+			meta["operator"] = "TELECEL"
+		case "CORISM", "CORIS":
+			src = "CorisMoneyAPI"
+			meta["operator"] = "CORIS"
+		case "SANKM", "SANK":
+			src = "SankMoneyAPI"
+			meta["operator"] = "SANK"
+		case "WAVE":
+			src = "WaveMoneyAPI"
+			meta["operator"] = "WAVE"
+		case "MTN":
+			src = "MtnMoneyAPI"
+			meta["operator"] = "MTN"
+		default:
+			src = opUpper + "MoneyAPI"
+			meta["operator"] = opUpper
+		}
+	}
+	if src != "" {
+		meta["payment_source"] = src
+	}
+	if _, ok := meta["operator"]; !ok && opUpper != "" {
+		meta["operator"] = opUpper
+	}
+	if cc := strings.TrimSpace(yengaResp.SelectedCountryCode); cc != "" {
+		meta["selected_country_code"] = cc
+	}
+
+	custNum := strings.TrimSpace(yengaResp.CustomerNumber)
+	if custNum == "" {
+		custNum = strings.TrimSpace(yengaResp.CustomerPhone)
+	}
+
+	isSuccess := status == entity.PaymentStatusSuccess ||
+		strings.EqualFold(statusStr, "DONE") ||
+		strings.EqualFold(statusStr, "SUCCESS") ||
+		strings.EqualFold(statusStr, "COMPLETED") ||
+		strings.EqualFold(statusStr, "paid")
+
+	if custNum == "" && isSuccess {
+		payURL := fmt.Sprintf("%s/groups/%s/merchant-payment/project/%s/payment/%s",
+			p.baseURL, p.organizationID, p.projectID, providerRef)
+
+		httpReq2, err2 := http.NewRequestWithContext(ctx, "GET", payURL, nil)
+		if err2 == nil {
+			httpReq2.Header.Set("x-api-key", p.apiKey)
+			if resp2, err2 := p.httpClient.Do(httpReq2); err2 == nil {
+				body2, readErr := io.ReadAll(resp2.Body)
+				_ = resp2.Body.Close()
+				if readErr == nil && resp2.StatusCode == http.StatusOK {
+					logger.Info().Str("reference", providerRef).Str("raw_body", string(body2)).Msg("Yenga merchant-payment raw (MSISDN fallback)")
+
+					var payDetail struct {
+						CustomerNumber   string `json:"customerNumber"`
+						CustomerPhone    string `json:"customerPhone"`
+						PaymentSource    string `json:"paymentSource"`
+						Operator         string `json:"operator"`
+						SelectedOperator string `json:"selectedOperator"`
+						PaymentFees      int64  `json:"paymentFees"`
+					}
+					if json.Unmarshal(body2, &payDetail) == nil {
+						custNum = strings.TrimSpace(payDetail.CustomerNumber)
+						if custNum == "" {
+							custNum = strings.TrimSpace(payDetail.CustomerPhone)
+						}
+						if src == "" && strings.TrimSpace(payDetail.PaymentSource) != "" {
+							src = strings.TrimSpace(payDetail.PaymentSource)
+							meta["payment_source"] = src
+						}
+						if opUpper == "" {
+							op2 := strings.TrimSpace(payDetail.SelectedOperator)
+							if op2 == "" {
+								op2 = strings.TrimSpace(payDetail.Operator)
+							}
+							if op2 != "" {
+								opUpper = strings.ToUpper(op2)
+								meta["operator"] = opUpper
+							}
+						}
+						if feesXOF == 0 && payDetail.PaymentFees > 0 {
+							feesXOF = payDetail.PaymentFees
+							meta["payment_fees"] = float64(feesXOF)
+						}
+						logger.Info().Str("customer_number", custNum).Str("payment_source", src).Msg("MSISDN enriched from merchant-payment API")
+					}
+				} else if resp2 != nil {
+					logger.Debug().Int("status_code", resp2.StatusCode).Msg("merchant-payment fallback non-OK (ignored)")
+				}
+			}
+		}
+	}
+
+	if custNum != "" {
+		meta["customer_number"] = custNum
+	}
 
 	logger.Debug().
 		Str("reference", providerRef).
 		Str("yenga_status", statusStr).
 		Str("mapped_status", string(status)).
+		Int64("payment_fees_xof", feesXOF).
+		Str("payment_source", src).
+		Str("selected_operator", opRaw).
+		Str("customer_number", custNum).
 		Msg("Payment status checked")
 
 	return &PaymentStatus{
 		ProviderRef: providerRef,
 		Status:      status,
 		AmountCents: amount * 100,
-		Metadata: map[string]interface{}{
-			"currency": yengaResp.Currency,
-		},
+		Metadata:    meta,
 	}, nil
 }
 
@@ -754,10 +952,7 @@ func (p *YengaPayProvider) ValidateWebhook(ctx context.Context, payload []byte, 
 	expectedMAC := hex.EncodeToString(mac.Sum(nil))
 
 	if !hmac.Equal([]byte(signature), []byte(expectedMAC)) {
-		logger.Warn().
-			Str("expected", expectedMAC).
-			Str("received", signature).
-			Msg("Invalid webhook signature")
+		logger.Warn().Str("expected", expectedMAC).Str("received", signature).Msg("Invalid webhook signature")
 		return nil, fmt.Errorf("invalid webhook signature")
 	}
 
@@ -774,6 +969,12 @@ func (p *YengaPayProvider) ValidateWebhook(ctx context.Context, payload []byte, 
 		CountryOrigin   string `json:"contryOrigin"`
 		Reference       string `json:"reference"`
 		Currency        string `json:"currency"`
+
+		ID              string `json:"id"`
+		Status          string `json:"status"`
+		OperatorTransID string `json:"operatorTransId"`
+		Amount          int64  `json:"amount"`
+		Fees            int64  `json:"fees"`
 	}
 
 	if err := json.Unmarshal(payload, &webhookData); err != nil {
@@ -784,16 +985,29 @@ func (p *YengaPayProvider) ValidateWebhook(ctx context.Context, payload []byte, 
 	if providerRef == "" {
 		providerRef = webhookData.PaymentIntentID
 	}
-
+	if providerRef == "" {
+		providerRef = webhookData.ID
+	}
 	if providerRef == "" {
 		return nil, fmt.Errorf("missing transaction ID in webhook")
 	}
 
-	status := mapYengaStatus(webhookData.PaymentStatus)
+	statusRaw := webhookData.PaymentStatus
+	if statusRaw == "" {
+		statusRaw = webhookData.Status
+	}
+	status := mapYengaStatus(statusRaw)
+
+	amountCents := webhookData.PaymentAmount * 100
+	if amountCents == 0 && webhookData.Amount > 0 {
+		amountCents = webhookData.Amount * 100
+	}
 
 	logger.Info().
 		Str("transaction_id", webhookData.TransID).
 		Str("payment_intent_id", webhookData.PaymentIntentID).
+		Str("payout_id", webhookData.ID).
+		Str("operator_trans_id", webhookData.OperatorTransID).
 		Str("status", string(status)).
 		Msg("Webhook validated successfully")
 
@@ -801,125 +1015,53 @@ func (p *YengaPayProvider) ValidateWebhook(ctx context.Context, payload []byte, 
 		Provider:    entity.ProviderYengaPay,
 		EventType:   "payment.completed",
 		ProviderRef: providerRef,
-		ExternalID:  webhookData.TransID,
+		ExternalID:  firstNonEmpty(webhookData.TransID, webhookData.ID),
 		Payload:     payload,
 		Signature:   signature,
 		Status:      status,
-		AmountCents: webhookData.PaymentAmount * 100,
+		AmountCents: amountCents,
 		Metadata: map[string]interface{}{
-			"payment_source":  webhookData.PaymentSource,
-			"customer_number": webhookData.CustomerNumber,
-			"payment_fees":    webhookData.PaymentFees,
-			"country_origin":  webhookData.CountryOrigin,
-			"reference":       webhookData.Reference,
-			"currency":        webhookData.Currency,
-			"api_env":         webhookData.APIEnv,
+			"payment_source":    webhookData.PaymentSource,
+			"customer_number":   webhookData.CustomerNumber,
+			"payment_fees":      float64(webhookData.PaymentFees),
+			"country_origin":    webhookData.CountryOrigin,
+			"reference":         webhookData.Reference,
+			"currency":          webhookData.Currency,
+			"api_env":           webhookData.APIEnv,
+			"id":                webhookData.ID,
+			"operatorTransId":   webhookData.OperatorTransID,
+			"status":            webhookData.Status,
+			"amount":            webhookData.Amount,
+			"fees":              webhookData.Fees,
+			"payment_intent_id": webhookData.PaymentIntentID,
+			"paymentIntentId":   webhookData.PaymentIntentID,
+			"transId":           webhookData.TransID,
+			"transaction_id":    webhookData.TransID,
 		},
 	}, nil
 }
 
-// Refund initie un remboursement via l'API de Yenga Pay
-// Basé sur la structure de l'API YengaPay (voir méthode CheckStatus fallback)
-// Refund initie un remboursement vers le client via l'API Cash-Out de Yenga Pay
-// Refund initie un remboursement vers le client via l'API Cash-Out de Yenga Pay
-// Refund initie un remboursement vers le client via l'API Cash-Out de Yenga Pay
-func (p *YengaPayProvider) Refund(ctx context.Context, providerRef string, amountCents int64, customerPhone string, operator string) error {
-	logger := zerolog.Ctx(ctx)
-
-	amountFCFA := float64(amountCents) / 100.0
-
-	// ✅ FORMATAGE DU NUMÉRO : YengaPay Cash-Out exige le format international avec '+'
-	destNumber := customerPhone
-	if len(destNumber) > 0 && destNumber[0] != '+' {
-		destNumber = "+" + destNumber
-	}
-
-	// ✅ DÉTERMINATION DYNAMIQUE DE L'OPÉRATEUR POUR LE CASH-OUT
-	cashoutMethod := "ORANGE_MONEY" // Valeur par défaut de secours
-	if operator != "" {
-		switch strings.ToUpper(operator) {
-		case "ORANGE", "ORANGE_MONEY":
-			cashoutMethod = "ORANGE_MONEY"
-		case "MOOV", "MOOV_MONEY":
-			cashoutMethod = "MOOV_MONEY"
-		case "TELECEL":
-			cashoutMethod = "TELECEL"
-		case "CORIS", "CORIS_MONEY":
-			cashoutMethod = "CORIS_MONEY"
-		case "SANK", "SANK_MONEY":
-			cashoutMethod = "SANK_MONEY"
-		default:
-			cashoutMethod = strings.ToUpper(operator)
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
 		}
 	}
+	return ""
+}
 
-	yengaReq := map[string]interface{}{
-		"cashoutMethod": cashoutMethod,
-		"amount":        amountFCFA,
-		"destNumber":    destNumber,
-		"groupId":       p.organizationID,
-		"projectId":     p.projectID,
-		"description":   fmt.Sprintf("Refund for payment %s", providerRef),
-	}
-
-	reqBody, err := json.Marshal(yengaReq)
-	if err != nil {
-		return fmt.Errorf("failed to marshal refund request: %w", err)
-	}
-
-	url := fmt.Sprintf("%s/groups/%s/cash-out", p.baseURL, p.organizationID)
-
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(reqBody))
-	if err != nil {
-		return fmt.Errorf("failed to create refund request: %w", err)
-	}
-
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", p.apiKey)
-
-	logger.Info().
-		Str("url", url).
-		Str("provider_ref", providerRef).
-		Int64("amount_cents", amountCents).
-		Str("dest_number", destNumber).
-		Str("cashout_method", cashoutMethod).
-		Msg("Calling Yenga Pay cash-out for refund")
-
-	resp, err := p.httpClient.Do(httpReq)
-	if err != nil {
-		return fmt.Errorf("failed to send refund request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read refund response: %w", err)
-	}
-
-	switch resp.StatusCode {
-	case http.StatusOK, http.StatusCreated, http.StatusAccepted:
-		// Succès
-	default:
-		logger.Error().
-			Int("status_code", resp.StatusCode).
-			Str("response", string(respBody)).
-			Msg("Yenga Pay refund API error")
-		return fmt.Errorf("Yenga Pay refund error (status %d): %s", resp.StatusCode, string(respBody))
-	}
-
-	logger.Info().
-		Str("provider_ref", providerRef).
-		Msg("Refund (cash-out) initiated successfully via Yenga Pay")
-
-	return nil
+// Refund must not issue a cash-out until the refund accounting reservation
+// and provider-specific finalization contract are implemented. Withdrawals
+// use their separate cash-out path and are not changed by this guard.
+func (p *YengaPayProvider) Refund(_ context.Context, _ string, _ int64, _ string, _ string) error {
+	return &ErrRefundDefinitive{Message: "refund cash-out disabled until verified settlement is implemented"}
 }
 
 func (p *YengaPayProvider) IsAvailable(ctx context.Context) bool {
 	return p.apiKey != "" && p.organizationID != "" && p.projectID != ""
 }
 
-// ============ Helpers ============
-
+// mapOperatorCode : pay-in direct (codes Yenga operatorCode)
 func mapOperatorCode(operator string) string {
 	switch operator {
 	case "orange_money", "ORANGE":
@@ -959,8 +1101,6 @@ func mapYengaStatus(yengaStatus string) entity.PaymentStatus {
 		return entity.PaymentStatusPending
 	}
 }
-
-// ============ Types de réponse Yenga Pay ============
 
 type yengaPaymentIntentResponse struct {
 	ID                              string `json:"id"`

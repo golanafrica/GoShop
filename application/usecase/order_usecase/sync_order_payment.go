@@ -2,6 +2,8 @@ package orderusecase
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -95,41 +97,76 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 		return nil, fmt.Errorf("access denied: order does not belong to tenant shop")
 	}
 
-	// 4. Récupérer les payments associés
+	// 4. Récupérer le paiement le plus pertinent
 	orderUUID, err := uuid.Parse(req.OrderID)
 	if err != nil {
 		return nil, fmt.Errorf("invalid order ID format: %w", err)
 	}
 
-	payments, err := uc.paymentRepo.FindByOrderID(ctx, orderUUID)
+	payment, err := uc.paymentRepo.FindBestPaymentForOrder(ctx, orderUUID)
 	if err != nil {
-		return nil, fmt.Errorf("payment not found for order: %w", err)
+		if errors.Is(err, repository.ErrPaymentNotFound) {
+			return nil, fmt.Errorf("no payment found for order %s", req.OrderID)
+		}
+		return nil, fmt.Errorf("failed to find best payment for order: %w", err)
 	}
-
-	if len(payments) == 0 {
-		return nil, fmt.Errorf("no payment found for order %s", req.OrderID)
-	}
-
-	payment := payments[0]
 
 	// 5. Si le payment est déjà success, vérifier l'escrow
 	if payment.Status == entity.PaymentStatusSuccess {
 		escrow, escrowErr := uc.escrowRepo.FindByOrderID(ctx, req.OrderID)
-		if escrowErr == nil && escrow != nil {
-			if order.Status == string(entity.OrderStatusPending) {
-				if markErr := order.MarkAccepted(); markErr == nil {
-					_ = uc.orderRepo.UpdateOrder(ctx, order)
-					logger.Info().Str("order_id", req.OrderID).Msg("✅ Order confirmed (already-success path)")
-				}
+		if escrowErr != nil {
+			// 🆕 PR-5 FIX : Erreur SQL ≠ escrow absent (fail-closed)
+			if !errors.Is(escrowErr, sql.ErrNoRows) {
+				logger.Error().Err(escrowErr).Str("order_id", req.OrderID).Msg("Failed to check escrow existence")
+				return nil, fmt.Errorf("failed to check escrow status for order %s: %w", req.OrderID, escrowErr)
 			}
+			// sql.ErrNoRows → escrow vraiment absent
+			escrow = nil
+		}
+
+		if escrow != nil {
+			synced := false
+
+			if order.Status == string(entity.OrderStatusPending) || order.Status == string(entity.OrderStatusPendingConfirmation) {
+				if markErr := order.MarkAccepted(); markErr != nil {
+					return nil, fmt.Errorf("failed to mark order accepted: %w", markErr)
+				}
+				if updateErr := uc.orderRepo.UpdateOrder(ctx, order); updateErr != nil {
+					return nil, fmt.Errorf("failed to persist accepted order: %w", updateErr)
+				}
+				synced = true
+				logger.Info().Str("order_id", req.OrderID).Msg("Order confirmed (already-success path)")
+			}
+
 			return &SyncOrderPaymentResponse{
 				OrderID:       req.OrderID,
 				PaymentID:     payment.ID.String(),
 				OrderStatus:   order.Status,
 				PaymentStatus: string(payment.Status),
 				EscrowStatus:  string(escrow.Status),
-				Synced:        false,
+				Synced:        synced,
 				Message:       "Payment already confirmed, escrow exists",
+			}, nil
+		}
+
+		// 🆕 PR-D : Paiement déjà success + commande déjà confirmée + escrow absent → réparer
+		if order.Status == string(entity.OrderStatusConfirmed) {
+			logger.Warn().
+				Str("order_id", req.OrderID).
+				Msg("Order confirmed but escrow missing — repairing")
+
+			if err := uc.repairMissingEscrow(ctx, order, payment, shop); err != nil {
+				return nil, fmt.Errorf("failed to repair missing escrow: %w", err)
+			}
+
+			return &SyncOrderPaymentResponse{
+				OrderID:       req.OrderID,
+				PaymentID:     payment.ID.String(),
+				OrderStatus:   order.Status,
+				PaymentStatus: string(payment.Status),
+				EscrowStatus:  string(entity.EscrowAccountFundsHeld),
+				Synced:        true,
+				Message:       "Missing escrow repaired for already-confirmed order",
 			}, nil
 		}
 	}
@@ -193,14 +230,9 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 
 		now := time.Now().UTC()
 
-		// --------------------------------------------------------
-		// Phase 2 : même settlement que process_webhook
-		// - ProviderFees : déjà connus sur payment, sinon 0 (sync)
-		// - Commission GoShop : commission_rates / fallback 250 bps
-		// --------------------------------------------------------
 		shopIDStr := shop.ID.String()
 		rateBps := paymentusecase.ResolveOnlineCommissionBps(ctx, uc.commissionRateRepo, shopIDStr, logger)
-		providerFeesCents := payment.ProviderFeesCents // 0 si jamais reçu via webhook
+		providerFeesCents := payment.ProviderFeesCents
 
 		settlement := paymentusecase.ComputeOrderSettlement(
 			payment.AmountCents,
@@ -208,7 +240,7 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 			rateBps,
 		)
 
-		// 8.1. Mettre à jour le payment (+ traçabilité commission)
+		// 8.1. Mettre à jour le payment
 		payment.Status = entity.PaymentStatusSuccess
 		payment.CompletedAt = &now
 		payment.UpdatedAt = now
@@ -227,7 +259,7 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 			return nil, fmt.Errorf("failed to update order: %w", err)
 		}
 
-		// 8.3. Créer l'escrow (aligné webhook)
+		// 8.3. Créer l'escrow
 		logger.Info().
 			Str("shop_id", shopIDStr).
 			Int64("gross_cents", settlement.GrossCents).
@@ -303,4 +335,80 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 		Synced:        false,
 		Message:       fmt.Sprintf("Payment status is %s, no action needed", statusResp.Status),
 	}, nil
+}
+
+// 🆕 PR-D : Répare un escrow manquant pour une commande déjà confirmée
+func (uc *SyncOrderPaymentUsecase) repairMissingEscrow(
+	ctx context.Context,
+	order *entity.Order,
+	payment *entity.Payment,
+	shop *entity.Shop,
+) error {
+	logger := zerolog.Ctx(ctx)
+
+	tx, err := uc.txManager.BeginTx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin repair tx: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	escrowRepoTx := uc.escrowRepo.WithTX(tx)
+	deliveryProofRepoTx := uc.deliveryProofRepo.WithTX(tx)
+
+	now := time.Now().UTC()
+	shopIDStr := shop.ID.String()
+	rateBps := paymentusecase.ResolveOnlineCommissionBps(ctx, uc.commissionRateRepo, shopIDStr, logger)
+	providerFeesCents := payment.ProviderFeesCents
+
+	settlement := paymentusecase.ComputeOrderSettlement(
+		payment.AmountCents,
+		providerFeesCents,
+		rateBps,
+	)
+
+	// ✅ FIX : order.ID est déjà un string, pas besoin de .String()
+	orderIDStr := order.ID
+	escrow := &entity.EscrowAccount{
+		ID:                  uuid.New().String(),
+		OrderID:             &orderIDStr,
+		SourceType:          entity.EscrowSourceOrder,
+		TotalAmountCents:    settlement.EscrowTotalCents,
+		CommissionCents:     settlement.CommissionCents,
+		ReleasedAmountCents: 0,
+		Status:              entity.EscrowAccountFundsHeld,
+		FundsHeldAt:         now,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+	}
+
+	if err = escrowRepoTx.Create(ctx, escrow); err != nil {
+		return fmt.Errorf("create escrow during repair: %w", err)
+	}
+
+	proof := &entity.DeliveryProof{
+		ID:           uuid.New().String(),
+		OrderID:      &orderIDStr,
+		EscrowStatus: entity.EscrowPendingShipment,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err = deliveryProofRepoTx.Create(ctx, proof); err != nil {
+		return fmt.Errorf("create delivery proof during repair: %w", err)
+	}
+
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("commit escrow repair: %w", err)
+	}
+	err = nil
+
+	logger.Info().
+		Str("order_id", orderIDStr).
+		Str("escrow_id", escrow.ID).
+		Msg("Missing escrow repaired successfully")
+
+	return nil
 }

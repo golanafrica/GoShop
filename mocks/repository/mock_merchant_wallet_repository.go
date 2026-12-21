@@ -235,6 +235,21 @@ func (mr *MockMerchantWalletRepositoryMockRecorder) FindGracePeriodExpired(ctx a
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindGracePeriodExpired", reflect.TypeOf((*MockMerchantWalletRepository)(nil).FindGracePeriodExpired), ctx)
 }
 
+// FindGracePeriodExpiredPaginated mocks base method.
+func (m *MockMerchantWalletRepository) FindGracePeriodExpiredPaginated(ctx context.Context, limit, offset int) ([]*entity.MerchantWallet, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FindGracePeriodExpiredPaginated", ctx, limit, offset)
+	ret0, _ := ret[0].([]*entity.MerchantWallet)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FindGracePeriodExpiredPaginated indicates an expected call of FindGracePeriodExpiredPaginated.
+func (mr *MockMerchantWalletRepositoryMockRecorder) FindGracePeriodExpiredPaginated(ctx, limit, offset any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindGracePeriodExpiredPaginated", reflect.TypeOf((*MockMerchantWalletRepository)(nil).FindGracePeriodExpiredPaginated), ctx, limit, offset)
+}
+
 // FindGracePeriodExpiringSoon mocks base method.
 func (m *MockMerchantWalletRepository) FindGracePeriodExpiringSoon(ctx context.Context, daysRemaining int) ([]*entity.MerchantWallet, error) {
 	m.ctrl.T.Helper()
@@ -278,6 +293,50 @@ func (m *MockMerchantWalletRepository) FindPositiveBalance(ctx context.Context) 
 func (mr *MockMerchantWalletRepositoryMockRecorder) FindPositiveBalance(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindPositiveBalance", reflect.TypeOf((*MockMerchantWalletRepository)(nil).FindPositiveBalance), ctx)
+}
+
+// GetLedgerSum mocks base method.
+func (m *MockMerchantWalletRepository) GetLedgerSum(ctx context.Context, shopID string) (*repository.LedgerSum, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetLedgerSum", ctx, shopID)
+	ret0, _ := ret[0].(*repository.LedgerSum)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetLedgerSum indicates an expected call of GetLedgerSum.
+func (mr *MockMerchantWalletRepositoryMockRecorder) GetLedgerSum(ctx, shopID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLedgerSum", reflect.TypeOf((*MockMerchantWalletRepository)(nil).GetLedgerSum), ctx, shopID)
+}
+
+// GetReconciliationSnapshot mocks base method.
+func (m *MockMerchantWalletRepository) GetReconciliationSnapshot(ctx context.Context, shopID string) (*repository.ReconciliationSnapshot, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetReconciliationSnapshot", ctx, shopID)
+	ret0, _ := ret[0].(*repository.ReconciliationSnapshot)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetReconciliationSnapshot indicates an expected call of GetReconciliationSnapshot.
+func (mr *MockMerchantWalletRepositoryMockRecorder) GetReconciliationSnapshot(ctx, shopID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetReconciliationSnapshot", reflect.TypeOf((*MockMerchantWalletRepository)(nil).GetReconciliationSnapshot), ctx, shopID)
+}
+
+// ReleaseHeld mocks base method.
+func (m *MockMerchantWalletRepository) ReleaseHeld(ctx context.Context, shopID string, amountCents int64) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReleaseHeld", ctx, shopID, amountCents)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ReleaseHeld indicates an expected call of ReleaseHeld.
+func (mr *MockMerchantWalletRepositoryMockRecorder) ReleaseHeld(ctx, shopID, amountCents any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReleaseHeld", reflect.TypeOf((*MockMerchantWalletRepository)(nil).ReleaseHeld), ctx, shopID, amountCents)
 }
 
 // SumFrozenBalance mocks base method.

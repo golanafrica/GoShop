@@ -2,11 +2,13 @@ package walletusecase_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
 	walletusecase "Goshop/application/usecase/wallet_usecase"
 	"Goshop/domain/entity"
+	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
 	mockrepo "Goshop/mocks/repository"
 
@@ -16,7 +18,7 @@ import (
 )
 
 // ============================================================
-// HELPERS PARTAGÉS (wallet_usecase package)
+// HELPERS PARTAGÉS
 // ============================================================
 
 func walletTestContext() (context.Context, uuid.UUID) {
@@ -33,17 +35,16 @@ func creditWalletValidRequest(shopID string) *walletusecase.CreditWalletRequest 
 	}
 }
 
-// 🆕 v4.8.0 : Ajout de MockEscrowAccountRepository
 func newCreditWalletUsecase(ctrl *gomock.Controller) (
 	*walletusecase.CreditWalletUsecase,
 	*mockrepo.MockMerchantWalletRepository,
 	*mockrepo.MockWalletTransactionRepository,
-	*mockrepo.MockEscrowAccountRepository, // 🆕 v4.8.0
+	*mockrepo.MockEscrowAccountRepository,
 	*mockrepo.MockTxManager,
 ) {
 	walletRepo := mockrepo.NewMockMerchantWalletRepository(ctrl)
 	txnRepo := mockrepo.NewMockWalletTransactionRepository(ctrl)
-	escrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl) // 🆕 v4.8.0
+	escrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
 	txManager := mockrepo.NewMockTxManager(ctrl)
 
 	uc := walletusecase.NewCreditWalletUsecase(walletRepo, txnRepo, escrowRepo, txManager)
@@ -143,7 +144,9 @@ func TestCreditWalletUsecase_WalletNotFound_AutoCreates_Success(t *testing.T) {
 	expectTxnRepoWithTXSelf(txnRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(nil, errors.New("merchant wallet not found"))
+
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(nil, repository.ErrWalletNotFound)
+
 	walletRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	txnRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
@@ -172,7 +175,9 @@ func TestCreditWalletUsecase_WalletNotFound_CreateError(t *testing.T) {
 	expectTxnRepoWithTXSelf(txnRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(nil, errors.New("merchant wallet not found"))
+
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(nil, repository.ErrWalletNotFound)
+
 	walletRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(errors.New("db error"))
 	mockTx.EXPECT().Rollback().Return(nil)
 
@@ -197,6 +202,7 @@ func TestCreditWalletUsecase_FindWalletError_Other(t *testing.T) {
 	expectTxnRepoWithTXSelf(txnRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+
 	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(nil, errors.New("connection reset"))
 	mockTx.EXPECT().Rollback().Return(nil)
 
@@ -355,7 +361,6 @@ func TestCreditWalletUsecase_CreditFromSale_SetsCorrectFields(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	// 🆕 v4.8.0 : Récupérer escrowRepo (au lieu de _)
 	uc, walletRepo, txnRepo, escrowRepo, txManager := newCreditWalletUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
@@ -365,9 +370,13 @@ func TestCreditWalletUsecase_CreditFromSale_SetsCorrectFields(t *testing.T) {
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectTxnRepoWithTXSelf(txnRepo, mockTx)
 
-	// 🆕 v4.8.0 : Mock pour la vérification escrow (CreditFromSale passe ReferenceType="order")
+	txnRepo.EXPECT().
+		FindByReferenceID(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(nil, sql.ErrNoRows).
+		AnyTimes()
+
 	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
-	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), gomock.Any()).Return(nil, errors.New("not found")).AnyTimes()
+	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), gomock.Any()).Return(nil, sql.ErrNoRows).AnyTimes()
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID.String()).Return(wallet, nil)
@@ -392,7 +401,6 @@ func TestCreditWalletUsecase_CreditFromCOD_SetsCorrectFields(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	// 🆕 v4.8.0 : Récupérer escrowRepo (au lieu de _)
 	uc, walletRepo, txnRepo, escrowRepo, txManager := newCreditWalletUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
@@ -402,9 +410,13 @@ func TestCreditWalletUsecase_CreditFromCOD_SetsCorrectFields(t *testing.T) {
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectTxnRepoWithTXSelf(txnRepo, mockTx)
 
-	// 🆕 v4.8.0 : Mock pour la vérification escrow (CreditFromCOD passe ReferenceType="order")
+	txnRepo.EXPECT().
+		FindByReferenceID(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(nil, sql.ErrNoRows).
+		AnyTimes()
+
 	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
-	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), gomock.Any()).Return(nil, errors.New("not found")).AnyTimes()
+	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), gomock.Any()).Return(nil, sql.ErrNoRows).AnyTimes()
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID.String()).Return(wallet, nil)
@@ -418,4 +430,273 @@ func TestCreditWalletUsecase_CreditFromCOD_SetsCorrectFields(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, resp)
 	assert.Equal(t, entity.WalletTxCOD, resp.TransactionType)
+}
+
+// ============================================================
+// 🛡️ TESTS : Idempotence Lookup Error, Skip & Mismatch
+// ============================================================
+
+func TestCreditWalletUsecase_IdempotencyLookupError_Aborts(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	uc, walletRepo, txnRepo, escrowRepo, txManager := newCreditWalletUsecase(ctrl)
+
+	ctx, shopID := walletTestContext()
+	refType := "order"
+	refID := "order-xyz"
+	req := &walletusecase.CreditWalletRequest{
+		ShopID:          shopID.String(),
+		AmountCents:     10000,
+		TransactionType: entity.WalletTxSaleCredit,
+		ReferenceType:   &refType,
+		ReferenceID:     &refID,
+	}
+	mockTx := mockrepo.NewMockTx(ctrl)
+	wallet := entity.NewMerchantWallet(req.ShopID)
+
+	expectWalletRepoWithTXSelf(walletRepo, mockTx)
+	expectTxnRepoWithTXSelf(txnRepo, mockTx)
+
+	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+
+	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
+	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), refID).Return(nil, sql.ErrNoRows).AnyTimes()
+
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+
+	txnRepo.EXPECT().
+		FindByReferenceID(gomock.Any(), refType, refID).
+		Return(nil, errors.New("connection reset by peer"))
+
+	mockTx.EXPECT().Rollback().Return(nil)
+
+	resp, err := uc.Execute(ctx, req)
+
+	assert.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Contains(t, err.Error(), "failed to check existing wallet transaction")
+}
+
+func TestCreditWalletUsecase_IdempotencySkip_WhenCompletedExists(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	uc, walletRepo, txnRepo, escrowRepo, txManager := newCreditWalletUsecase(ctrl)
+
+	ctx, shopID := walletTestContext()
+	refType := "order"
+	refID := "order-abc"
+	req := &walletusecase.CreditWalletRequest{
+		ShopID:          shopID.String(),
+		AmountCents:     10000,
+		TransactionType: entity.WalletTxSaleCredit,
+		ReferenceType:   &refType,
+		ReferenceID:     &refID,
+	}
+	mockTx := mockrepo.NewMockTx(ctrl)
+	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet.BalanceCents = 25000
+
+	gross := int64(10000)
+	existing := &entity.WalletTransaction{
+		ID:                "txn-already",
+		ShopID:            req.ShopID,
+		TransactionType:   entity.WalletTxSaleCredit,
+		AmountCents:       10000,
+		GrossAmountCents:  &gross,
+		BalanceAfterCents: 25000,
+		Status:            entity.WalletTxCompleted,
+	}
+
+	expectWalletRepoWithTXSelf(walletRepo, mockTx)
+	expectTxnRepoWithTXSelf(txnRepo, mockTx)
+
+	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+
+	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
+	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), refID).Return(nil, sql.ErrNoRows).AnyTimes()
+
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+
+	txnRepo.EXPECT().FindByReferenceID(gomock.Any(), refType, refID).Return(existing, nil)
+
+	mockTx.EXPECT().Commit().Return(nil)
+	mockTx.EXPECT().Rollback().Return(nil)
+
+	resp, err := uc.Execute(ctx, req)
+
+	assert.NoError(t, err)
+	assert.NotNil(t, resp)
+	assert.Equal(t, "txn-already", resp.TransactionID)
+	assert.Equal(t, int64(10000), resp.AmountCents)
+}
+
+func TestCreditWalletUsecase_IdempotencyMismatch_ReturnsError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	uc, walletRepo, txnRepo, escrowRepo, txManager := newCreditWalletUsecase(ctrl)
+
+	ctx, shopID := walletTestContext()
+	refType := "order"
+	refID := "order-mismatch"
+
+	req := &walletusecase.CreditWalletRequest{
+		ShopID:          shopID.String(),
+		AmountCents:     15000,
+		TransactionType: entity.WalletTxSaleCredit,
+		ReferenceType:   &refType,
+		ReferenceID:     &refID,
+	}
+
+	mockTx := mockrepo.NewMockTx(ctrl)
+	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet.BalanceCents = 25000
+
+	gross := int64(10000)
+	existing := &entity.WalletTransaction{
+		ID:                "txn-already",
+		ShopID:            req.ShopID,
+		TransactionType:   entity.WalletTxSaleCredit,
+		AmountCents:       10000,
+		GrossAmountCents:  &gross,
+		BalanceAfterCents: 25000,
+		Status:            entity.WalletTxCompleted,
+	}
+
+	expectWalletRepoWithTXSelf(walletRepo, mockTx)
+	expectTxnRepoWithTXSelf(txnRepo, mockTx)
+
+	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+
+	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
+	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), refID).Return(nil, sql.ErrNoRows).AnyTimes()
+
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+
+	txnRepo.EXPECT().FindByReferenceID(gomock.Any(), refType, refID).Return(existing, nil)
+
+	mockTx.EXPECT().Rollback().Return(nil)
+
+	resp, err := uc.Execute(ctx, req)
+
+	assert.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Contains(t, err.Error(), "idempotency conflict: gross amount mismatch")
+}
+
+// ============================================================
+// 🆕 PR-119 FIX : Teste le rejet sur mismatch de montant pour les transactions legacy
+// ============================================================
+func TestCreditWalletUsecase_IdempotencyMismatch_Legacy_ReturnsError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	uc, walletRepo, txnRepo, escrowRepo, txManager := newCreditWalletUsecase(ctrl)
+
+	ctx, shopID := walletTestContext()
+	refType := "order"
+	refID := "order-legacy-mismatch"
+
+	// La requête demande 15000, mais la transaction legacy existante a un AmountCents de 10000 et GrossAmountCents est nil
+	req := &walletusecase.CreditWalletRequest{
+		ShopID:          shopID.String(),
+		AmountCents:     15000,
+		TransactionType: entity.WalletTxSaleCredit,
+		ReferenceType:   &refType,
+		ReferenceID:     &refID,
+	}
+
+	mockTx := mockrepo.NewMockTx(ctrl)
+	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet.BalanceCents = 25000
+
+	// Legacy transaction : GrossAmountCents est nil
+	existing := &entity.WalletTransaction{
+		ID:                "txn-legacy",
+		ShopID:            req.ShopID,
+		TransactionType:   entity.WalletTxSaleCredit,
+		AmountCents:       10000,
+		GrossAmountCents:  nil, // 🆕 PR-119 : Transaction legacy
+		BalanceAfterCents: 25000,
+		Status:            entity.WalletTxCompleted,
+	}
+
+	expectWalletRepoWithTXSelf(walletRepo, mockTx)
+	expectTxnRepoWithTXSelf(txnRepo, mockTx)
+
+	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+
+	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
+	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), refID).Return(nil, sql.ErrNoRows).AnyTimes()
+
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+
+	txnRepo.EXPECT().FindByReferenceID(gomock.Any(), refType, refID).Return(existing, nil)
+
+	mockTx.EXPECT().Rollback().Return(nil)
+
+	resp, err := uc.Execute(ctx, req)
+
+	assert.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Contains(t, err.Error(), "idempotency conflict: missing gross amount on legacy transaction")
+	assert.Contains(t, err.Error(), "manual reconciliation required")
+}
+
+func TestCreditWalletUsecase_IdempotencyEqualNet_Legacy_ReturnsError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	uc, walletRepo, txnRepo, escrowRepo, txManager := newCreditWalletUsecase(ctrl)
+
+	ctx, shopID := walletTestContext()
+	refType := "order"
+	refID := "order-legacy-equal-net"
+
+	// Equal net does not prove gross: a larger historical credit may have swept debt.
+	req := &walletusecase.CreditWalletRequest{
+		ShopID:          shopID.String(),
+		AmountCents:     10000,
+		TransactionType: entity.WalletTxSaleCredit,
+		ReferenceType:   &refType,
+		ReferenceID:     &refID,
+	}
+
+	mockTx := mockrepo.NewMockTx(ctrl)
+	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet.BalanceCents = 25000
+
+	// Legacy transaction : GrossAmountCents est nil
+	existing := &entity.WalletTransaction{
+		ID:                "txn-legacy",
+		ShopID:            req.ShopID,
+		TransactionType:   entity.WalletTxSaleCredit,
+		AmountCents:       10000,
+		GrossAmountCents:  nil, // 🆕 PR-119 : Transaction legacy
+		BalanceAfterCents: 25000,
+		Status:            entity.WalletTxCompleted,
+	}
+
+	expectWalletRepoWithTXSelf(walletRepo, mockTx)
+	expectTxnRepoWithTXSelf(txnRepo, mockTx)
+
+	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+
+	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
+	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), refID).Return(nil, sql.ErrNoRows).AnyTimes()
+
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+
+	txnRepo.EXPECT().FindByReferenceID(gomock.Any(), refType, refID).Return(existing, nil)
+
+	mockTx.EXPECT().Rollback().Return(nil)
+
+	resp, err := uc.Execute(ctx, req)
+
+	assert.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Contains(t, err.Error(), "idempotency conflict: missing gross amount on legacy transaction")
+	assert.Contains(t, err.Error(), "manual reconciliation required")
 }

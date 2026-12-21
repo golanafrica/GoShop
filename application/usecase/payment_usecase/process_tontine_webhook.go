@@ -3,7 +3,9 @@ package paymentusecase
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -18,7 +20,7 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// TontineWalletCreditor abstrait le crédit wallet (évite import circulaire usecase→usecase)
+// TontineWalletCreditor abstrait le crédit wallet
 type TontineWalletCreditor interface {
 	CreditFromTontine(ctx context.Context, shopID string, amountCents int64, groupID string, cycleNumber int) (*walletusecase.CreditWalletResponse, error)
 }
@@ -30,15 +32,15 @@ type ProcessTontineWebhookUsecase struct {
 	tontineParticipantRepo repository.TontineParticipantRepository
 	tontineVoucherRepo     repository.TontineVoucherRepository
 	shopRepo               repository.ShopRepository
+	txManager              repository.TxManager
 
 	notificationSvc    service.NotificationService
 	customerRepo       repository.CustomerRepositoryInterface
-	walletCreditor     TontineWalletCreditor               // optionnel (nil-safe)
-	commissionRateRepo repository.CommissionRateRepository // Phase 4 : optionnel (nil-safe)
+	walletCreditor     TontineWalletCreditor
+	commissionRateRepo repository.CommissionRateRepository
 }
 
 // NewProcessTontineWebhookUsecase crée une nouvelle instance
-// Signature inchangée pour ne pas casser app.go / tests.
 func NewProcessTontineWebhookUsecase(
 	tontinePaymentRepo repository.TontinePaymentRepository,
 	tontineGroupRepo repository.TontineGroupRepository,
@@ -47,6 +49,7 @@ func NewProcessTontineWebhookUsecase(
 	shopRepo repository.ShopRepository,
 	notificationSvc service.NotificationService,
 	customerRepo repository.CustomerRepositoryInterface,
+	txManager repository.TxManager,
 ) *ProcessTontineWebhookUsecase {
 	return &ProcessTontineWebhookUsecase{
 		tontinePaymentRepo:     tontinePaymentRepo,
@@ -54,29 +57,26 @@ func NewProcessTontineWebhookUsecase(
 		tontineParticipantRepo: tontineParticipantRepo,
 		tontineVoucherRepo:     tontineVoucherRepo,
 		shopRepo:               shopRepo,
+		txManager:              txManager,
 		notificationSvc:        notificationSvc,
 		customerRepo:           customerRepo,
 	}
 }
 
-// WithWalletCreditor injecte le crédit wallet
 func (uc *ProcessTontineWebhookUsecase) WithWalletCreditor(c TontineWalletCreditor) *ProcessTontineWebhookUsecase {
 	uc.walletCreditor = c
 	return uc
 }
 
-// WithCommissionRateRepo injecte le repo des taux boutique (Phase 4)
 func (uc *ProcessTontineWebhookUsecase) WithCommissionRateRepo(r repository.CommissionRateRepository) *ProcessTontineWebhookUsecase {
 	uc.commissionRateRepo = r
 	return uc
 }
 
-// IsTontineReference vérifie si une référence est un paiement tontine
 func IsTontineReference(reference string) bool {
 	return strings.HasPrefix(reference, "TONTINE:")
 }
 
-// ParseTontineReference parse TONTINE:{groupID[:8]}:{cycle}:{participantID[:8]}
 func ParseTontineReference(reference string) (string, int, string, error) {
 	if !IsTontineReference(reference) {
 		return "", 0, "", fmt.Errorf("not a tontine reference: %s", reference)
@@ -96,7 +96,6 @@ func ParseTontineReference(reference string) (string, int, string, error) {
 	return groupPrefix, cycleNumber, parts[3], nil
 }
 
-// tontineCircleToTransactionType mappe le cercle vers le type commission_rates
 func tontineCircleToTransactionType(circleType string) string {
 	switch circleType {
 	case entity.TontineCircleCommercial:
@@ -110,7 +109,6 @@ func tontineCircleToTransactionType(circleType string) string {
 	}
 }
 
-// tontineCycleRateBps fallback plateforme si aucun taux boutique
 func tontineCycleRateBps(circleType string) int {
 	switch circleType {
 	case entity.TontineCircleCommercial:
@@ -124,27 +122,59 @@ func tontineCycleRateBps(circleType string) int {
 	}
 }
 
-// resolveTontineRateBps : taux boutique si présent et actif, sinon défaut plateforme
+// ✅ PR-B FIX : Retourne (int, error) avec détection typée.
+// Distingue "absence confirmée" (fallback autorisé) des "vraies erreurs SQL" (propagation).
+// Utilise errors.Is pour une détection robuste, avec fallback texte pour compatibilité mocks.
 func (uc *ProcessTontineWebhookUsecase) resolveTontineRateBps(
 	ctx context.Context,
 	shopID string,
 	circleType string,
 	logger *zerolog.Logger,
-) int {
+) (int, error) {
 	fallback := tontineCycleRateBps(circleType)
 	if uc.commissionRateRepo == nil {
-		return fallback
+		return fallback, nil
 	}
 
 	txType := tontineCircleToTransactionType(circleType)
 	rate, err := uc.commissionRateRepo.FindByShopAndType(ctx, shopID, txType)
-	if err != nil || rate == nil || !rate.IsActive {
+	if err != nil {
+		// ✅ PR-B FIX : détection typée en priorité
+		isNotFound := errors.Is(err, sql.ErrNoRows)
+
+		// Fallback texte pour compatibilité avec mocks et cas legacy
+		if !isNotFound {
+			errMsg := strings.ToLower(err.Error())
+			isNotFound = strings.Contains(errMsg, "not found") || strings.Contains(errMsg, "no rows")
+		}
+
+		if isNotFound {
+			logger.Debug().
+				Str("shop_id", shopID).
+				Str("tx_type", txType).
+				Int("fallback_bps", fallback).
+				Msg("Phase 4: commission rate not found for shop — using platform default")
+			return fallback, nil
+		}
+
+		// Erreur SQL réelle (ex: perte de connexion, timeout) -> on propage l'erreur
+		return 0, fmt.Errorf("failed to fetch commission rate: %w", err)
+	}
+	if rate == nil {
 		logger.Debug().
 			Str("shop_id", shopID).
 			Str("tx_type", txType).
 			Int("fallback_bps", fallback).
 			Msg("Phase 4: no active shop commission rate — using platform default")
-		return fallback
+		return fallback, nil
+	}
+	if !rate.IsActive {
+		logger.Debug().
+			Str("shop_id", shopID).
+			Str("tx_type", txType).
+			Int("fallback_bps", fallback).
+			Msg("Phase 4: shop commission rate is inactive — using platform default")
+		return fallback, nil
 	}
 
 	logger.Info().
@@ -152,10 +182,10 @@ func (uc *ProcessTontineWebhookUsecase) resolveTontineRateBps(
 		Str("tx_type", txType).
 		Int("rate_bps", rate.RateBps).
 		Msg("Phase 4: using shop-specific commission rate")
-	return rate.RateBps
+	return rate.RateBps, nil
 }
 
-// Execute traite un webhook tontine
+// Execute traite un webhook tontine avec protection anti-race condition et récupérabilité
 func (uc *ProcessTontineWebhookUsecase) Execute(
 	ctx context.Context,
 	reference string,
@@ -175,14 +205,22 @@ func (uc *ProcessTontineWebhookUsecase) Execute(
 		Str("status", string(status)).
 		Msg("Processing tontine webhook")
 
-	payment, err := uc.tontinePaymentRepo.FindByReferenceUnscoped(ctx, reference)
+	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
-		return fmt.Errorf("tontine payment not found for reference %s: %w", reference, err)
+		return fmt.Errorf("failed to start transaction: %w", err)
 	}
 
-	if payment.IsDone() {
-		logger.Info().Str("payment_id", payment.ID).Msg("Tontine payment already done, ignoring webhook")
-		return nil
+	defer func() {
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			logger.Error().Err(err).Msg("unexpected error during transaction rollback")
+		}
+	}()
+
+	tontinePaymentRepoTx := uc.tontinePaymentRepo.WithTX(tx)
+
+	payment, err := tontinePaymentRepoTx.FindByReferenceUnscopedForUpdate(ctx, reference)
+	if err != nil {
+		return fmt.Errorf("tontine payment not found for reference %s: %w", reference, err)
 	}
 
 	group, err := uc.tontineGroupRepo.FindByIDUnscoped(ctx, payment.GroupID)
@@ -202,32 +240,42 @@ func (uc *ProcessTontineWebhookUsecase) Execute(
 
 	ctx = tenant.WithTenant(ctx, shop)
 
-	switch status {
-	case entity.PaymentStatusSuccess:
-		if err := uc.tontinePaymentRepo.MarkDone(ctx, payment.ID, transactionID); err != nil {
-			return fmt.Errorf("mark tontine payment done: %w", err)
+	var alreadyDone bool
+	if payment.IsDone() {
+		alreadyDone = true
+		logger.Info().Str("payment_id", payment.ID).Msg("Tontine payment already done, ensuring cycle completion (recovery)")
+	} else {
+		switch status {
+		case entity.PaymentStatusSuccess:
+			if err := tontinePaymentRepoTx.MarkDone(ctx, payment.ID, transactionID); err != nil {
+				return fmt.Errorf("mark tontine payment done: %w", err)
+			}
+		case entity.PaymentStatusFailed:
+			if err := tontinePaymentRepoTx.UpdateStatus(ctx, payment.ID, entity.TontinePaymentFailed); err != nil {
+				return fmt.Errorf("mark tontine payment failed: %w", err)
+			}
+		default:
+			logger.Warn().Str("status", string(status)).Msg("Unknown tontine webhook status, ignoring")
+			return nil
 		}
+
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("failed to commit transaction: %w", err)
+		}
+
 		logger.Info().
 			Str("payment_id", payment.ID).
 			Str("transaction_id", transactionID).
-			Msg("Tontine payment marked as DONE")
+			Str("new_status", string(status)).
+			Msg("Tontine payment status updated and committed")
 
-		uc.notifyGroupMembers(ctx, group, cycleNumber, payment.CustomerID, logger)
-
-	case entity.PaymentStatusFailed:
-		if err := uc.tontinePaymentRepo.UpdateStatus(ctx, payment.ID, entity.TontinePaymentFailed); err != nil {
-			return fmt.Errorf("mark tontine payment failed: %w", err)
+		if status == entity.PaymentStatusSuccess {
+			uc.notifyGroupMembers(ctx, group, cycleNumber, payment.CustomerID, logger)
 		}
-		logger.Info().Str("payment_id", payment.ID).Msg("Tontine payment marked as FAILED")
-		return nil
-
-	default:
-		logger.Warn().Str("status", string(status)).Msg("Unknown tontine webhook status, ignoring")
-		return nil
 	}
 
-	if status == entity.PaymentStatusSuccess {
-		return uc.checkAndCompleteCycle(ctx, group, cycleNumber, shop)
+	if status == entity.PaymentStatusSuccess || alreadyDone {
+		return uc.ensureCycleSettled(ctx, group, cycleNumber, shop)
 	}
 
 	return nil
@@ -272,7 +320,8 @@ func (uc *ProcessTontineWebhookUsecase) notifyGroupMembers(
 	logger.Info().Int("notified_count", len(participants)).Str("payer", payerName).Msg("Tontine cycle paid notifications dispatched")
 }
 
-func (uc *ProcessTontineWebhookUsecase) checkAndCompleteCycle(
+// ensureCycleSettled est idempotent et récupérable
+func (uc *ProcessTontineWebhookUsecase) ensureCycleSettled(
 	ctx context.Context,
 	group *entity.TontineGroup,
 	cycleNumber int,
@@ -297,43 +346,77 @@ func (uc *ProcessTontineWebhookUsecase) checkAndCompleteCycle(
 		return fmt.Errorf("count done payments: %w", err)
 	}
 
-	logger.Info().
-		Str("group_id", groupID).
-		Int("cycle", cycleNumber).
-		Int("done_count", doneCount).
-		Int("total_cycles", group.TotalCycles).
-		Msg("Checking cycle completion")
-
 	if doneCount < group.TotalCycles {
 		logger.Info().Int("remaining", group.TotalCycles-doneCount).Msg("Waiting for remaining participants to pay")
 		return nil
 	}
 
-	logger.Info().Str("group_id", groupID).Int("cycle", cycleNumber).Msg("All participants paid, generating voucher")
+	// Vérification des vouchers existants
+	existingVouchers, err := uc.tontineVoucherRepo.FindByGroupAndCycle(ctx, groupID, cycleNumber)
+	if err != nil {
+		return fmt.Errorf("failed to check existing vouchers for cycle %d: %w", cycleNumber, err)
+	}
+
+	if len(existingVouchers) > 0 {
+		logger.Info().
+			Str("group_id", groupID).
+			Int("cycle", cycleNumber).
+			Msg("Cycle voucher already exists — ensuring wallet credit then group advancement")
+
+		grossCents := group.AmountPerCycleCents * int64(group.TotalCycles)
+
+		rateBps, err := uc.resolveTontineRateBps(ctx, group.ShopID, group.CircleType, logger)
+		if err != nil {
+			return fmt.Errorf("failed to resolve tontine rate on recovery: %w", err)
+		}
+
+		commissionCents := entity.CalculateCommission(grossCents, rateBps)
+		netCents := grossCents - commissionCents
+		if netCents < 0 {
+			netCents = 0
+		}
+
+		if uc.walletCreditor != nil && netCents > 0 {
+			if _, err := uc.walletCreditor.CreditFromTontine(ctx, group.ShopID, netCents, groupID, cycleNumber); err != nil {
+				logger.Error().Err(err).
+					Str("shop_id", group.ShopID).
+					Int64("net_cents", netCents).
+					Msg("Failed to credit merchant wallet on recovery path — will retry on next webhook")
+				return fmt.Errorf("failed to credit merchant wallet (recovery): %w", err)
+			}
+			logger.Info().
+				Str("shop_id", group.ShopID).
+				Int64("net_cents", netCents).
+				Msg("💰 Merchant wallet credit ensured (idempotent recovery)")
+		}
+
+		if err := uc.markCycleCommissionsCollected(ctx, groupID, cycleNumber); err != nil {
+			logger.Error().Err(err).Msg("Failed to mark cycle commissions collected on recovery path")
+			return fmt.Errorf("failed to mark cycle commissions collected (recovery): %w", err)
+		}
+
+		return uc.advanceGroupCycle(ctx, group, cycleNumber)
+	}
+
+	logger.Info().Str("group_id", groupID).Int("cycle", cycleNumber).Msg("All participants paid, generating voucher and settling")
 
 	beneficiary, err := uc.tontineParticipantRepo.FindByPosition(ctx, groupID, cycleNumber)
 	if err != nil {
 		return fmt.Errorf("beneficiary not found for cycle %d: %w", cycleNumber, err)
 	}
 
-	// ── Phase 5 : calculer net AVANT le voucher pour stocker held_amount_cents ──
 	grossCents := group.AmountPerCycleCents * int64(group.TotalCycles)
-	rateBps := uc.resolveTontineRateBps(ctx, group.ShopID, group.CircleType, logger)
+
+	rateBps, err := uc.resolveTontineRateBps(ctx, group.ShopID, group.CircleType, logger)
+	if err != nil {
+		return fmt.Errorf("failed to resolve tontine rate: %w", err)
+	}
+
 	commissionCents := entity.CalculateCommission(grossCents, rateBps)
 	netCents := grossCents - commissionCents
 	if netCents < 0 {
 		netCents = 0
 	}
-
-	logger.Info().
-		Str("group_id", groupID).
-		Int("cycle", cycleNumber).
-		Str("circle_type", group.CircleType).
-		Int("rate_bps", rateBps).
-		Int64("gross_cents", grossCents).
-		Int64("commission_cents", commissionCents).
-		Int64("net_cents", netCents).
-		Msg("Tontine cycle settlement amounts (Phase 5: shop-aware rate + held on voucher)")
 
 	voucherCode, err := generateVoucherCode(12)
 	if err != nil {
@@ -353,10 +436,41 @@ func (uc *ProcessTontineWebhookUsecase) checkAndCompleteCycle(
 		return fmt.Errorf("create voucher entity: %w", err)
 	}
 
-	// Phase 5 : montant exact à libérer au redeem
 	voucher.HeldAmountCents = netCents
 
 	if err := uc.tontineVoucherRepo.Create(ctx, voucher); err != nil {
+		// ✅ CORRECTION PR4 : Ne traiter comme course concurrente que si c'est une violation d'unicité
+		if isUniqueViolation(err) {
+			existingList, findErr := uc.tontineVoucherRepo.FindByGroupAndCycle(ctx, groupID, cycleNumber)
+			if findErr != nil {
+				return fmt.Errorf("failed to check existing vouchers after unique violation: %w", findErr)
+			}
+			if len(existingList) == 0 {
+				return fmt.Errorf("unique violation but no existing voucher found: %w", err)
+			}
+
+			existingVoucher := existingList[0]
+			// Vérification stricte du voucher existant
+			if existingVoucher.GroupID != groupID || existingVoucher.CycleNumber != cycleNumber {
+				return fmt.Errorf("voucher collision mismatch: group or cycle mismatch")
+			}
+
+			logger.Warn().
+				Str("group_id", groupID).
+				Int("cycle", cycleNumber).
+				Msg("Voucher create race — using existing voucher")
+
+			if uc.walletCreditor != nil && netCents > 0 {
+				if _, cErr := uc.walletCreditor.CreditFromTontine(ctx, group.ShopID, netCents, groupID, cycleNumber); cErr != nil {
+					return fmt.Errorf("failed to credit merchant wallet after voucher race: %w", cErr)
+				}
+			}
+
+			if err := uc.markCycleCommissionsCollected(ctx, groupID, cycleNumber); err != nil {
+				return fmt.Errorf("failed to mark cycle commissions collected after voucher race: %w", err)
+			}
+			return uc.advanceGroupCycle(ctx, group, cycleNumber)
+		}
 		return fmt.Errorf("save voucher: %w", err)
 	}
 
@@ -367,53 +481,72 @@ func (uc *ProcessTontineWebhookUsecase) checkAndCompleteCycle(
 		Int64("held_amount_cents", voucher.HeldAmountCents).
 		Msg("✅ Voucher generated for beneficiary")
 
-	// Crédit NET + hold sur le wallet marchand
 	if uc.walletCreditor != nil && netCents > 0 {
 		if _, err := uc.walletCreditor.CreditFromTontine(ctx, group.ShopID, netCents, groupID, cycleNumber); err != nil {
 			logger.Error().Err(err).
 				Str("shop_id", group.ShopID).
 				Int64("net_cents", netCents).
-				Msg("Failed to credit merchant wallet from tontine cycle (net)")
-		} else {
-			logger.Info().
-				Str("shop_id", group.ShopID).
-				Int64("gross_cents", grossCents).
-				Int64("commission_cents", commissionCents).
-				Int64("net_cents", netCents).
-				Msg("💰 Merchant wallet credited NET from tontine cycle (held until redeem)")
+				Msg("Failed to credit merchant wallet from tontine cycle (net) - will retry on next webhook")
+			return fmt.Errorf("failed to credit merchant wallet: %w", err)
 		}
+		logger.Info().
+			Str("shop_id", group.ShopID).
+			Int64("gross_cents", grossCents).
+			Int64("commission_cents", commissionCents).
+			Int64("net_cents", netCents).
+			Msg("💰 Merchant wallet credited NET from tontine cycle (held until redeem)")
 	}
 
-	uc.markCycleCommissionsCollected(ctx, groupID, cycleNumber, commissionCents, logger)
+	if err := uc.markCycleCommissionsCollected(ctx, groupID, cycleNumber); err != nil {
+		logger.Error().Err(err).Msg("Failed to mark cycle commissions collected on nominal path")
+		return fmt.Errorf("failed to mark cycle commissions collected: %w", err)
+	}
+
 	uc.notifyBeneficiaryAndMerchant(ctx, group, beneficiary, voucherCode, netCents, cycleNumber, shop, logger)
 
+	return uc.advanceGroupCycle(ctx, group, cycleNumber)
+}
+
+// advanceGroupCycle utilise les méthodes conditionnelles pour garantir l'idempotence.
+func (uc *ProcessTontineWebhookUsecase) advanceGroupCycle(ctx context.Context, group *entity.TontineGroup, cycleNumber int) error {
+	logger := zerolog.Ctx(ctx)
+
 	if group.IsLastCycle() {
-		if err := uc.tontineGroupRepo.Complete(ctx, groupID); err != nil {
+		advanced, err := uc.tontineGroupRepo.CompleteIfCurrentCycle(ctx, group.ID, cycleNumber)
+		if err != nil {
 			return fmt.Errorf("complete group: %w", err)
 		}
-		logger.Info().Str("group_id", groupID).Msg("🎉 Tontine group completed!")
+		if !advanced {
+			logger.Warn().Str("group_id", group.ID).Int("cycle", cycleNumber).Msg("Group was already completed or state is inconsistent")
+		} else {
+			logger.Info().Str("group_id", group.ID).Msg("🎉 Tontine group completed!")
+		}
 		return nil
 	}
 
-	if err := uc.tontineGroupRepo.IncrementCycle(ctx, groupID); err != nil {
+	advanced, err := uc.tontineGroupRepo.AdvanceCycleIfCurrent(ctx, group.ID, cycleNumber)
+	if err != nil {
 		return fmt.Errorf("increment cycle: %w", err)
 	}
 
-	logger.Info().Str("group_id", groupID).Int("new_cycle", cycleNumber+1).Msg("Moved to next cycle")
+	if !advanced {
+		logger.Warn().Str("group_id", group.ID).Int("cycle", cycleNumber).Msg("Group cycle was already advanced or state is inconsistent")
+	} else {
+		logger.Info().Str("group_id", group.ID).Int("new_cycle", cycleNumber+1).Msg("Moved to next cycle")
+	}
+
 	return nil
 }
 
+// 🛡️ A02 FIX : markCycleCommissionsCollected retourne désormais une erreur.
 func (uc *ProcessTontineWebhookUsecase) markCycleCommissionsCollected(
 	ctx context.Context,
 	groupID string,
 	cycleNumber int,
-	_ int64,
-	logger *zerolog.Logger,
-) {
+) error {
 	payments, err := uc.tontinePaymentRepo.FindByGroupAndCycle(ctx, groupID, cycleNumber)
 	if err != nil {
-		logger.Warn().Err(err).Msg("Phase 3: could not list cycle payments for commission mark")
-		return
+		return fmt.Errorf("failed to list cycle payments for commission mark: %w", err)
 	}
 
 	for _, p := range payments {
@@ -423,9 +556,10 @@ func (uc *ProcessTontineWebhookUsecase) markCycleCommissionsCollected(
 		if err := uc.tontinePaymentRepo.UpdateTontineCommissionStatus(
 			ctx, p.ID, entity.CommissionStatusCollected, nil,
 		); err != nil {
-			logger.Warn().Err(err).Str("payment_id", p.ID).Msg("Phase 3: failed to mark payment commission collected")
+			return fmt.Errorf("failed to mark payment %s commission collected: %w", p.ID, err)
 		}
 	}
+	return nil
 }
 
 func (uc *ProcessTontineWebhookUsecase) notifyBeneficiaryAndMerchant(
@@ -473,4 +607,15 @@ func generateVoucherCode(length int) (string, error) {
 		return "", err
 	}
 	return strings.ToUpper(hex.EncodeToString(bytes))[:length], nil
+}
+
+// isUniqueViolation détecte une violation de contrainte unique PostgreSQL (23505)
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "duplicate key") ||
+		strings.Contains(msg, "unique constraint") ||
+		strings.Contains(msg, "23505")
 }

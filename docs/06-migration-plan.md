@@ -1,161 +1,133 @@
+# Plan de migration PostgreSQL — GoShop
 
+État de la chaîne proposée : 93 fichiers SQL,
+001 à 090 (variantes historiques comprises). Le manifeste
+`migrations/manifest.txt` énumère tous les fichiers attendus.
+Les numéros historiques ne sont pas renumérotés et les SQL appliqués ne sont
+pas modifiés. Les PR de remboursements restent empilées et non fusionnées.
 
-```markdown
-# 🗄️ Plan de Migration de Base de Données (GoShop)
+## Runner unique
 
-**Version** : v4.5.0  
-**Dernière mise à jour** : 2026-07-21  
-**Outil** : `golang-migrate/migrate`  
-**SGBD** : PostgreSQL 16
+- `tests/loadtest/scripts/migrate.sh` est utilisé par Docker Compose,
+  Docker Compose test, la CI et Kubernetes (Job et initContainer).
+- La CI vérifie l'installation fraîche complète et une seconde exécution.
+  Le serveur Go de test vérifie l'historique et les empreintes en lecture
+  seule ; il n'exécute plus de migration.
+- Ordre lexicographique strict du manifeste complet ; les fichiers absents
+  ou supplémentaires sont bloquants. Ne pas filtrer à partir d'un numéro.
+- Un seul verrou de session PostgreSQL (987654321) pour empêcher les
+  déploiements concurrents. Aucun identifiant alternatif autorisé.
+- SHA-256 des octets originaux de chaque fichier ; une migration et la
+  ligne correspondante dans `public.schema_migrations` sont enregistrées
+  dans la même transaction.
+- Les 26 enveloppes historiques autonomes `BEGIN;` / `COMMIT;` sont retirées
+  uniquement dans une copie temporaire d'exécution. Les fichiers Git
+  restent identiques. Écrire les futurs SQL sans contrôle transactionnel
+  explicite ni méta-commandes psql. Les commandes incompatibles avec une
+  transaction (p. ex. CREATE INDEX CONCURRENTLY) nécessiteront un design
+  spécifique avant adoption.
+- `ON_ERROR_STOP` met fin à la session à la première erreur ; le fichier
+  échoué et sa ligne d'historique sont annulés ensemble. Les migrations
+  antérieures déjà commit sont conservées.
+- Un schéma existant non suivi, une version inconnue, un trou, un checksum
+  absent ou différent provoquent un refus. Aucune reconstruction implicite.
 
----
+## Installation neuve (Docker Compose)
 
-## 📋 Table des matières
-
-1. [Vue d'ensemble](#1-vue-densemble)
-2. [Convention de nommage](#2-convention-de-nommage)
-3. [Workflow de développement (Local)](#3-workflow-de-développement-local)
-4. [Règles d'Or (Best Practices)](#4-règles-dor-best-practices)
-5. [Déploiement en Production](#5-déploiement-en-production)
-6. [Stratégie de Rollback](#6-stratégie-de-rollback)
-7. [Historique des migrations récentes (v4.x)](#7-historique-des-migrations-récentes-v4x)
-
----
-
-## 1. Vue d'ensemble
-
-Ce document définit les standards et le processus pour gérer les évolutions du schéma de la base de données PostgreSQL de GoShop. 
-
-L'objectif est de garantir :
-- ✅ **Zéro temps d'arrêt** (Zero-downtime deployments).
-- ✅ **Réversibilité** (Possibilité de rollback en cas d'échec).
-- ✅ **Idempotence** (Exécuter une migration plusieurs fois ne doit pas causer d'erreur).
-- ✅ **Traçabilité** (Chaque changement est versionné dans Git).
-
----
-
-## 2. Convention de nommage
-
-Nous utilisons le format standard de `golang-migrate` avec des fichiers séparés pour la montée (`up`) et la descente (`down`) en version.
-
-**Format** : `VERSION_NUMÉRIQUE_nom_descriptif.{up|down}.sql`
-
-**Exemples** :
-- `033_add_user_id_to_customers.up.sql`
-- `033_add_user_id_to_customers.down.sql`
-- `034_fix_users_role_check.up.sql`
-- `034_fix_users_role_check.down.sql`
-
-> ⚠️ **Règle** : La version numérique doit être séquentielle et unique. Ne jamais réutiliser un numéro de version, même si une migration a été annulée.
-
----
-
-## 3. Workflow de développement (Local)
-
-### Étape 1 : Créer les fichiers de migration
-Utiliser la CLI `migrate` pour générer les fichiers vides :
-
-```bash
-# Installer la CLI (si ce n'est pas déjà fait)
-# go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
-
-# Créer une nouvelle migration (ex: ajout d'un index)
-migrate create -ext sql -dir migrations -seq add_index_on_customer_email
+```sh
+docker compose up -d
+docker compose logs migrate
 ```
 
-### Étape 2 : Rédiger le SQL
-Remplir les fichiers `.up.sql` (application) et `.down.sql` (annulation).
+L'API Compose dépend de la réussite du service one-shot `migrate`.
+Pour relancer uniquement le runner sur la base configurée :
 
-**Exemple (`035_add_index.up.sql`)** :
-```sql
--- Utilisation de CONCURRENTLY pour éviter de verrouiller la table en production
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_customers_email_lower 
-ON customers (LOWER(email));
+```sh
+docker compose run --rm migrate
 ```
 
-**Exemple (`035_add_index.down.sql`)** :
-```sql
-DROP INDEX IF EXISTS idx_customers_email_lower;
+Les versions déjà vérifiées sont réellement ignorées. Pour le stack test :
+
+```sh
+docker compose -f docker-compose.test.yml up -d
+docker compose -f docker-compose.test.yml logs migrate-test
 ```
 
-### Étape 3 : Tester localement
-Appliquer la migration sur ta base de développement (`goshop_db`) :
+Ne jamais supprimer un volume de production pour résoudre une erreur.
 
-```bash
-migrate -path migrations -database "postgres://postgres:password@localhost:5432/goshop_db?sslmode=disable" up
+## Kubernetes
+
+Avant le Job ou le Deployment, construire le ConfigMap à partir de
+**la même version Git que l'image** et du dossier complet, manifeste inclus.
+Exemple pour un environnement approuvé (ne pas exécuter sans backup et
+validation de l'historique) :
+
+```sh
+kubectl create configmap goshop-migrations -n goshop \
+  --from-file=migrations/ \
+  --from-file=migrate.sh=tests/loadtest/scripts/migrate.sh \
+  --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-Vérifier que les tests passent toujours :
-```bash
-go test ./... -v
-```
+Le Job et l'initContainer utilisent l'image client PostgreSQL et le même
+script sous le même verrou, pas `001_init.sql` seul ni le faux argument
+`--migrate` du binaire API. Créer le ConfigMap avant les workloads.
+Ne pas modifier le ConfigMap d'une release en cours ; coordonner les
+rollouts avec l'image correspondante. Un démarrage manuel du binaire hors
+des chemins orchestrés n'applique aucune migration.
 
-### Étape 4 : Commit et Push
-Une fois validé, commiter les deux fichiers (`.up` et `.down`) dans Git.
+## Bases existantes : transition de l'ancien runner
 
----
+**ATTENTION :** l'ancien script pouvait rejouer les fichiers même quand il
+affichait SKIP. La migration 056 créait alors de nouveaux comptes de trésorerie
+et de fonds de garantie (UUID aléatoires), même si des comptes existaient.
+Le nouveau runner refuse les doublons ou l'absence de compte après 056 ;
+il ne sélectionne, fusionne ni supprime automatiquement aucun compte.
+Le solde initial historique d'un fonds n'est pas une preuve de trésorerie
+externe.
 
-## 4. Règles d'Or (Best Practices)
+1. Faire et vérifier un backup restaurable, puis arrêter les écritures de
+   l'application pendant le contrôle.
+2. Identifier la release effectivement déployée, les fichiers SQL originaux
+   et la liste `schema_migrations.version`. Exécuter
+   `scripts/audit_migration_state.sql` sur la copie de contrôle.
+3. Contrôler le schéma et les contraintes ainsi que toutes les écritures,
+   notamment les comptes plateforme, wallet, escrow, commandes, paiements,
+   litiges et remboursements. Réconcilier toute anomalie manuellement avec
+   des preuves comptables ; ne pas déduire le solde à partir du nombre de
+   comptes. Les fonds de garantie ne peuvent pas financer automatiquement
+   le remboursement d'un marchand fautif.
+4. Les historiques hérités ne contiennent pas SHA-256. Le runner les
+   bloque par défaut. Après validation documentée de **chaque** version
+   réellement appliquée, l'opérateur habilité peut préparer une adoption
+   contrôlée : ajouter la colonne nullable
+   `checksum_sha256 text` si nécessaire, et attester individuellement
+   l'empreinte des octets de la version vérifiée. Ne jamais remplir en masse
+   à partir des fichiers du HEAD ni fabriquer les lignes absentes. Une
+   base non suivie ou un historique partiel exige une procédure de
+   récupération spécifique, pas une relance forcée.
+5. Rejouer d'abord le runner sur la copie restaurée et contrôler les
+   invariants, puis planifier le déploiement réel après revue humaine.
 
-Pour garantir la stabilité d'une application Fintech, respectez scrupuleusement ces règles :
+Cette PR n'a pas interrogé les données d'une base de production et
+n'entreprend aucune adoption de l'historique existant.
 
-1. **Idempotence** : Utilisez toujours `IF NOT EXISTS` pour les `CREATE TABLE`, `CREATE INDEX`, ou `ALTER TABLE ADD COLUMN`.
-2. **Pas de verrouillage de table (Locking)** : Pour les grosses tables, utilisez toujours `CREATE INDEX CONCURRENTLY`.
-3. **Éviter les opérations destructives** : 
-   - Ne jamais faire de `DROP COLUMN` ou `DROP TABLE` dans une première migration. 
-   - Procéder en 2 étapes : 1) L'application ignore la colonne. 2) Une migration ultérieure la supprime après vérification.
-4. **Valeurs par défaut** : Lors de l'ajout d'une colonne `NOT NULL` sur une table existante, fournir toujours une `DEFAULT VALUE` pour éviter les erreurs sur les lignes existantes.
-5. **Pas de logique métier complexe en SQL** : Les migrations de données (Data Migrations) lourdes doivent être faites via des scripts Go externes ou des batchs, pas dans une transaction SQL unique qui pourrait timeout.
-6. **Contraintes de vérification (CHECK)** : Toujours nommer explicitement les contraintes (ex: `CONSTRAINT users_role_check CHECK (...)`) pour faciliter leur modification ou suppression future.
+## Ajouter une migration
 
----
+- Ajouter le prochain fichier (091 après 090 dans cette branche) ET sa
+  ligne dans `migrations/manifest.txt`, dans l'ordre lexicographique.
+- Ne pas changer les bytes des fichiers déjà appliqués (y compris les fins
+  de ligne). Utiliser une migration corrective additive.
+- Tester la chaîne complète sur base vide, le second passage sans effet,
+  une montée de version depuis un dump représentatif et le rollback du
+  fichier en échec. Les tests CI contrôlent les scénarios synthétiques
+  et la chaîne complète ; ils ne remplacent pas la restauration de
+  véritables données historiques.
 
-## 5. Déploiement en Production
+## Rollback
 
-Le déploiement des migrations en production (`goshop_db` de prod) doit suivre ce processus strict :
+Pas de down automatisé. Si une migration appliquée est incorrecte, créer
+une migration corrective revue ou restaurer la sauvegarde coordonnée avec
+l'application. Ne pas effacer une ligne de suivi pour forcer une réexécution.
 
-1. **Backup** : Effectuer un snapshot/backup complet de la base de données avant toute opération.
-2. **Fenêtre de maintenance** : Si la migration touche à des tables critiques (ex: `orders`, `payments`), la lancer pendant une période de faible trafic.
-3. **Exécution via CI/CD ou Job Kubernetes** : 
-   ```bash
-   migrate -path migrations -database "postgres://USER:PASS@HOST:5432/goshop_db?sslmode=require" up
-   ```
-4. **Vérification** : Vérifier les logs pour s'assurer que le statut est `SUCCESS` et que la version de la table `schema_migrations` a été incrémentée.
-
----
-
-## 6. Stratégie de Rollback
-
-Si une migration `.up.sql` échoue en production :
-
-1. **Ne pas paniquer** : `golang-migrate` annule automatiquement la transaction si une erreur survient *pendant* l'exécution du fichier `.up.sql`.
-2. **Si la migration est marquée comme "applied" mais est corrompue** :
-   - Corriger le fichier `.up.sql` localement.
-   - Créer une **nouvelle** migration corrective (ex: `036_fix_previous_migration.sql`). Ne jamais modifier une migration déjà poussée en production.
-3. **Rollback manuel (Dernier recours)** :
-   ```bash
-   migrate -path migrations -database "postgres://..." down 1
-   ```
-   > ⚠️ **Attention** : La commande `down` n'est fiable que si le fichier `.down.sql` a été rigoureusement testé en local et qu'aucune donnée n'a été corrompue entre-temps.
-
----
-
-## 7. Historique des migrations récentes (v4.x)
-
-| Version | Fichier | Description | Impact |
-|---------|---------|-------------|--------|
-| `032` | `add_product_full_text_search` | Ajout d'index GIN pour la recherche plein texte sur les produits. | Performance |
-| `033` | `add_user_id_to_customers` | Ajout de la colonne `user_id` (VARCHAR) pour lier l'entité Customer à l'entité User authentifiée. | Architecture / Sécurité |
-| `034` | `fix_users_role_check` | Correction de la contrainte `CHECK` sur la table `users` pour autoriser explicitement le rôle `'user'` lors des inscriptions publiques. | Sécurité / Bugfix |
-
----
-
-## 📚 Références
-
-- [Documentation officielle golang-migrate](https://github.com/golang-migrate/migrate)
-- [PostgreSQL: Safe Operations For High Volume PostgreSQL](https://www.braintreepayments.com/blog/safe-operations-for-high-volume-postgresql/)
-- [Zero Downtime Migrations](https://github.com/golang-migrate/migrate/blob/master/FAQ.md#how-do-i-migrate-a-database-with-zero-downtime)
-```
-
----
-
+Voir [l'inventaire et les risques constatés](audit/migration-integrity-2026-12-18.md).

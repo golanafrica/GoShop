@@ -171,11 +171,11 @@ func NewEscrowAccountForTontineGroup(groupID string, totalAmountCents int64, com
 
 // ReleaseFunds marque les fonds comme débloqués (totalement)
 func (a *EscrowAccount) ReleaseFunds() error {
-	if a.Status == EscrowAccountFullyReleased {
-		return errors.New("funds already fully released")
+	if a.Status == EscrowAccountDisputed {
+		return fmt.Errorf("%w: cannot release funds while escrow account is disputed", ErrInvalidStatus)
 	}
-	if a.Status == EscrowAccountRefunded {
-		return errors.New("funds already refunded")
+	if a.Status != EscrowAccountFundsHeld && a.Status != EscrowAccountPartialRelease {
+		return fmt.Errorf("%w: cannot release funds from status %s", ErrInvalidStatus, a.Status)
 	}
 
 	now := time.Now().UTC()

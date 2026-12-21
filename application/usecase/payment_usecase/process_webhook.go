@@ -2,6 +2,7 @@ package paymentusecase
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +22,11 @@ var (
 	ErrWebhookValidation       = errors.New("webhook validation failed")
 	ErrWebhookProcessing       = errors.New("webhook processing failed")
 	ErrWebhookAlreadyProcessed = errors.New("webhook already processed")
+	ErrWebhookClaimLost        = errors.New("webhook claim lost to another worker")
+	ErrWebhookProviderMismatch = errors.New("webhook provider does not match payment provider")
 )
+
+const webhookClaimLease = 5 * time.Minute
 
 type CreditUpdater interface {
 	MarkInstallmentPaid(ctx context.Context, installmentID string, paymentID string) error
@@ -32,6 +37,7 @@ type CreditUpdater interface {
 type ProcessWebhookUsecase struct {
 	paymentRepo        repository.PaymentRepository
 	registry           PaymentRegistry
+	txManager          repository.TxManager
 	db                 repository.DBExecutor
 	shopRepo           repository.ShopRepository
 	shopSettingsRepo   ShopPaymentSettingsRepository
@@ -45,6 +51,7 @@ type ProcessWebhookUsecase struct {
 func NewProcessWebhookUsecase(
 	paymentRepo repository.PaymentRepository,
 	registry PaymentRegistry,
+	txManager repository.TxManager,
 	db repository.DBExecutor,
 	shopRepo repository.ShopRepository,
 	shopSettingsRepo ShopPaymentSettingsRepository,
@@ -56,6 +63,7 @@ func NewProcessWebhookUsecase(
 	return &ProcessWebhookUsecase{
 		paymentRepo:      paymentRepo,
 		registry:         registry,
+		txManager:        txManager,
 		db:               db,
 		shopRepo:         shopRepo,
 		shopSettingsRepo: shopSettingsRepo,
@@ -66,13 +74,13 @@ func NewProcessWebhookUsecase(
 	}
 }
 
-// WithCommissionRateRepo injecte les taux boutique pour online_payment (Phase 1)
 func (uc *ProcessWebhookUsecase) WithCommissionRateRepo(r repository.CommissionRateRepository) *ProcessWebhookUsecase {
 	uc.commissionRateRepo = r
 	return uc
 }
 
-func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entity.PaymentProvider, payload []byte, signature string) error {
+// Execute traite les webhooks de paiement.
+func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entity.PaymentProvider, payload []byte, signature string) (err error) {
 	logger := zerolog.Ctx(ctx)
 
 	logger.Info().
@@ -80,25 +88,53 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		Int("payload_size", len(payload)).
 		Msg("Processing webhook")
 
-	provider, err := uc.registry.Get(providerCode)
-	if err != nil {
-		return fmt.Errorf("provider not found: %w", err)
+	provider, getErr := uc.registry.Get(providerCode)
+	if getErr != nil {
+		return fmt.Errorf("provider not found: %w", getErr)
 	}
 
-	event, err := provider.ValidateWebhook(ctx, payload, signature)
-	if err != nil {
-		logger.Warn().Err(err).Msg("Invalid webhook")
-		_ = uc.recordWebhook(ctx, providerCode, nil, payload, signature, false, err.Error())
-		return fmt.Errorf("%w: %v", ErrWebhookValidation, err)
+	var event *payment.WebhookEvent
+	var claimID string
+
+	defer func() {
+		if err != nil {
+			if event != nil && claimID != "" {
+				if markErr := uc.markWebhookFailed(ctx, providerCode, event, err.Error(), claimID); markErr != nil {
+					logger.Error().Err(markErr).Str("external_id", event.ExternalID).
+						Msg("CRITICAL: webhook business failed AND markWebhookFailed failed")
+				}
+			}
+			return
+		}
+
+		if event != nil && claimID != "" {
+			if markErr := uc.markWebhookProcessed(ctx, providerCode, event, claimID); markErr != nil {
+				logger.Error().Err(markErr).Str("external_id", event.ExternalID).
+					Msg("CRITICAL: webhook business OK but markWebhookProcessed failed — returning error to trigger provider retry")
+				err = fmt.Errorf("webhook business OK but markWebhookProcessed failed: %w", markErr)
+			}
+		}
+	}()
+
+	event, validateErr := provider.ValidateWebhook(ctx, payload, signature)
+	if validateErr != nil {
+		logger.Warn().Err(validateErr).Msg("Invalid webhook")
+		_, _ = uc.recordWebhook(ctx, providerCode, nil, payload, signature, false, validateErr.Error())
+		return fmt.Errorf("%w: %v", ErrWebhookValidation, validateErr)
 	}
 
-	err = uc.recordWebhook(ctx, providerCode, event, payload, signature, true, "")
-	if err != nil {
-		if errors.Is(err, ErrWebhookAlreadyProcessed) {
-			logger.Info().Msg("🛡️ Webhook already processed (idempotent)")
+	if event == nil || strings.TrimSpace(event.ExternalID) == "" {
+		return fmt.Errorf("%w: missing webhook external ID", ErrWebhookValidation)
+	}
+
+	claimID, claimErr := uc.recordWebhook(ctx, providerCode, event, payload, signature, true, "")
+	if claimErr != nil {
+		if errors.Is(claimErr, ErrWebhookAlreadyProcessed) {
+			logger.Info().Msg("Webhook already processed or claimed by another instance (idempotent)")
 			return ErrWebhookAlreadyProcessed
 		}
-		logger.Error().Err(err).Msg("Failed to record webhook audit")
+		logger.Error().Err(claimErr).Msg("Failed to record/claim webhook audit, aborting processing to allow provider retry")
+		return fmt.Errorf("%w: failed to persist webhook inbox", ErrWebhookProcessing)
 	}
 
 	if reference, ok := event.Metadata["reference"].(string); ok && IsTontineReference(reference) {
@@ -106,85 +142,98 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 			Str("reference", reference).
 			Str("transaction_id", event.ExternalID).
 			Str("status", string(event.Status)).
-			Msg("🎯 Tontine webhook detected, delegating to ProcessTontineWebhookUsecase")
+			Msg("Tontine webhook detected, delegating to ProcessTontineWebhookUsecase")
 
 		if uc.tontineWebhookUC == nil {
 			return fmt.Errorf("%w: tontine webhook handler not configured", ErrWebhookProcessing)
 		}
 
-		err := uc.tontineWebhookUC.Execute(ctx, reference, event.ExternalID, event.Status)
-		if err != nil {
-			logger.Error().Err(err).Msg("Tontine webhook processing failed")
-			return fmt.Errorf("%w: tontine webhook: %v", ErrWebhookProcessing, err)
+		if tontineErr := uc.tontineWebhookUC.Execute(ctx, reference, event.ExternalID, event.Status); tontineErr != nil {
+			logger.Error().Err(tontineErr).Msg("Tontine webhook processing failed")
+			return fmt.Errorf("%w: tontine webhook: %v", ErrWebhookProcessing, tontineErr)
 		}
 
-		logger.Info().Str("reference", reference).Msg("✅ Tontine webhook processed successfully")
+		logger.Info().Str("reference", reference).Msg("Tontine webhook processed successfully")
 		return nil
 	}
 
-	var paymentEntity *entity.Payment
-	var findErr error
-
-	if event.ProviderRef != "" {
-		paymentEntity, findErr = uc.paymentRepo.FindByProviderRef(ctx, providerCode, event.ProviderRef)
-	}
-
+	paymentEntity, matchedBy, findErr := uc.resolvePaymentFromWebhookEvent(ctx, providerCode, event)
 	if findErr != nil || paymentEntity == nil {
 		logger.Warn().
 			Err(findErr).
 			Str("provider_ref", event.ProviderRef).
 			Interface("metadata_debug", event.Metadata).
-			Msg("Payment not found by provider_ref, attempting fallback via metadata")
-
-		var orderIDStr string
-
-		if oid, ok := event.Metadata["order_id"].(string); ok && oid != "" {
-			orderIDStr = oid
-			logger.Info().Str("found_order_id", orderIDStr).Msg("DEBUG: Found order_id directly in metadata")
-		} else if ref, ok := event.Metadata["reference"].(string); ok {
-			logger.Info().Str("found_reference", ref).Msg("DEBUG: Found reference in metadata")
-			if strings.HasPrefix(ref, "ORDER-") {
-				orderIDStr = strings.TrimPrefix(ref, "ORDER-")
-				logger.Info().Str("extracted_order_id", orderIDStr).Msg("DEBUG: Extracted order_id from reference")
-			}
-		}
-
-		if orderIDStr != "" {
-			logger.Info().Str("fallback_order_id", orderIDStr).Msg("Tentative de fallback par order_id")
-			if orderUUID, parseErr := uuid.Parse(orderIDStr); parseErr == nil {
-				payments, searchErr := uc.paymentRepo.FindByOrderIDUnscoped(ctx, orderUUID)
-				if searchErr != nil {
-					logger.Error().Err(searchErr).Msg("DEBUG: FindByOrderIDUnscoped returned an error")
-				} else if len(payments) > 0 {
-					paymentEntity = payments[0]
-					findErr = nil
-					logger.Info().Str("payment_id", paymentEntity.ID.String()).Msg("✅ Payment retrouvé avec succès via fallback order_id (Unscoped)")
-				} else {
-					logger.Warn().Msg("DEBUG: FindByOrderIDUnscoped returned 0 payments (empty slice)")
-				}
-			} else {
-				logger.Error().Err(parseErr).Str("order_id_str", orderIDStr).Msg("DEBUG: Failed to parse orderUUID")
-			}
-		} else {
-			logger.Warn().Msg("DEBUG: orderIDStr is empty, skipping fallback")
-		}
-	}
-
-	if findErr != nil || paymentEntity == nil {
-		logger.Warn().
-			Err(findErr).
-			Str("provider_ref", event.ProviderRef).
 			Msg("Payment definitively not found for webhook")
 		return fmt.Errorf("%w: payment not found for provider_ref %s", ErrWebhookProcessing, event.ProviderRef)
 	}
 
-	shop, err := uc.shopRepo.FindByID(ctx, paymentEntity.ShopID)
-	if err != nil {
-		return fmt.Errorf("%w: shop not found for payment: %v", ErrWebhookProcessing, err)
+	if paymentEntity.Provider != providerCode {
+		logger.Error().
+			Str("payment_id", paymentEntity.ID.String()).
+			Str("payment_provider", string(paymentEntity.Provider)).
+			Str("webhook_provider", string(providerCode)).
+			Str("matched_by", matchedBy).
+			Msg("BLOCKED: webhook provider does not match payment provider")
+		return fmt.Errorf("%w: payment %s belongs to %s, webhook from %s",
+			ErrWebhookProviderMismatch, paymentEntity.ID, paymentEntity.Provider, providerCode)
+	}
+
+	logger.Info().
+		Str("payment_id", paymentEntity.ID.String()).
+		Str("matched_by", matchedBy).
+		Msg("Payment resolved for webhook")
+
+	shop, shopErr := uc.shopRepo.FindByID(ctx, paymentEntity.ShopID)
+	if shopErr != nil {
+		return fmt.Errorf("%w: shop not found for payment: %v", ErrWebhookProcessing, shopErr)
 	}
 	ctx = tenant.WithTenant(ctx, shop)
 
 	logger.Debug().Str("shop_id", shop.ID.String()).Str("shop_slug", shop.Slug).Msg("Tenant context injected for webhook processing")
+
+	persistYengaIDs(paymentEntity, event)
+
+	// 🆕 PR-126 FIX (Option B) : Retour anticipé AVANT BeginTx pour éviter les transactions inutiles
+	if paymentEntity.IsTerminal() {
+		escrowAlreadyCreated := false
+		if paymentEntity.Metadata != nil {
+			if created, ok := paymentEntity.Metadata["escrow_created"].(bool); ok && created {
+				escrowAlreadyCreated = true
+			}
+		}
+
+		// Si l'escrow est déjà créé, ou si le statut est identique et qu'il n'y a pas de commande liée
+		if escrowAlreadyCreated || (event.Status == paymentEntity.Status && paymentEntity.OrderID == uuid.Nil) {
+			logger.Info().Str("payment_id", paymentEntity.ID.String()).Msg("Payment already terminal, ignoring webhook")
+			return nil
+		}
+	}
+
+	// Verrouiller uniquement si on a réellement besoin de modifier quelque chose
+	tx, txErr := uc.txManager.BeginTx(ctx)
+	if txErr != nil {
+		return fmt.Errorf("failed to begin tx: %w", txErr)
+	}
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			logger.Error().Err(rbErr).Msg("unexpected error during transaction rollback")
+		}
+	}()
+
+	paymentRepoTx := uc.paymentRepo.WithTX(tx)
+	paymentEntity, err = paymentRepoTx.FindByProviderRefForUpdate(ctx, providerCode, event.ProviderRef)
+	if err != nil {
+		return fmt.Errorf("failed to lock payment: %w", err)
+	}
+
+	// Re-vérifier sous verrou
+	if paymentEntity.IsTerminal() && event.Status != paymentEntity.Status {
+		logger.Info().
+			Str("payment_id", paymentEntity.ID.String()).
+			Str("current_status", string(paymentEntity.Status)).
+			Msg("Payment already terminal under lock, ignoring conflicting webhook")
+		return nil
+	}
 
 	needsEscrowCreation := false
 
@@ -197,8 +246,20 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		}
 
 		if escrowAlreadyCreated {
+			channelChanged := ApplyPayInChannelFromMeta(paymentEntity, event.Metadata, logger)
+			if channelChanged {
+				if updateErr := paymentRepoTx.Update(ctx, paymentEntity); updateErr != nil {
+					logger.Error().Err(updateErr).Msg("Failed to persist pay-in channel on already-processed payment")
+				}
+			}
 			logger.Info().Str("payment_id", paymentEntity.ID.String()).Msg("Payment already terminal and escrow already created, ignoring webhook")
-			uc.ensureOrderConfirmed(ctx, paymentEntity, logger)
+
+			if ensureErr := uc.ensureOrderConfirmed(ctx, paymentEntity, logger); ensureErr != nil {
+				return fmt.Errorf("failed to ensure order confirmed on retry: %w", ensureErr)
+			}
+			if commitErr := tx.Commit(); commitErr != nil {
+				return fmt.Errorf("failed to commit: %w", commitErr)
+			}
 			return nil
 		}
 
@@ -207,9 +268,11 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 	} else {
 		switch event.Status {
 		case entity.PaymentStatusSuccess:
-			if err := paymentEntity.MarkSuccess(event.ProviderRef); err != nil {
-				return fmt.Errorf("%w: mark success: %v", ErrWebhookProcessing, err)
+			successRef := markSuccessProviderRef(paymentEntity, event)
+			if markErr := paymentEntity.MarkSuccess(successRef); markErr != nil {
+				return fmt.Errorf("%w: mark success: %v", ErrWebhookProcessing, markErr)
 			}
+			ApplyPayInChannelFromMeta(paymentEntity, event.Metadata, logger)
 			logger.Info().Str("payment_id", paymentEntity.ID.String()).Msg("Payment marked as SUCCESS")
 			needsEscrowCreation = true
 
@@ -220,20 +283,20 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 					reason = s
 				}
 			}
-			if err := paymentEntity.MarkFailed(reason); err != nil {
-				return fmt.Errorf("%w: mark failed: %v", ErrWebhookProcessing, err)
+			if markErr := paymentEntity.MarkFailed(reason); markErr != nil {
+				return fmt.Errorf("%w: mark failed: %v", ErrWebhookProcessing, markErr)
 			}
 			logger.Info().Str("payment_id", paymentEntity.ID.String()).Str("reason", reason).Msg("Payment marked as FAILED")
 
 		case entity.PaymentStatusCancelled:
-			if err := paymentEntity.MarkCancelled(); err != nil {
-				return fmt.Errorf("%w: mark cancelled: %v", ErrWebhookProcessing, err)
+			if markErr := paymentEntity.MarkCancelled(); markErr != nil {
+				return fmt.Errorf("%w: mark cancelled: %v", ErrWebhookProcessing, markErr)
 			}
 			logger.Info().Str("payment_id", paymentEntity.ID.String()).Msg("Payment marked as CANCELLED")
 
 		case entity.PaymentStatusRefunded:
-			if err := paymentEntity.MarkRefunded(); err != nil {
-				return fmt.Errorf("%w: mark refunded: %v", ErrWebhookProcessing, err)
+			if markErr := paymentEntity.MarkRefunded(); markErr != nil {
+				return fmt.Errorf("%w: mark refunded: %v", ErrWebhookProcessing, markErr)
 			}
 			logger.Info().Str("payment_id", paymentEntity.ID.String()).Msg("Payment marked as REFUNDED")
 
@@ -243,20 +306,25 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		}
 	}
 
-	if needsEscrowCreation && (event.Status == entity.PaymentStatusSuccess || paymentEntity.Status == entity.PaymentStatusSuccess) {
+	shouldCreateEscrow := needsEscrowCreation &&
+		event.Status == entity.PaymentStatusSuccess &&
+		paymentEntity.Status == entity.PaymentStatusSuccess &&
+		paymentEntity.Status != entity.PaymentStatusRefunded &&
+		paymentEntity.Status != entity.PaymentStatusExpired &&
+		paymentEntity.Status != entity.PaymentStatusFailed &&
+		paymentEntity.Status != entity.PaymentStatusCancelled
+
+	if shouldCreateEscrow {
+		ApplyPayInChannelFromMeta(paymentEntity, event.Metadata, logger)
+
 		isCredit := paymentEntity.ReferenceType != nil && (*paymentEntity.ReferenceType == "credit_installment" || *paymentEntity.ReferenceType == "credit_down_payment")
 
 		if !isCredit && paymentEntity.OrderID != uuid.Nil {
-			// --------------------------------------------------------
-			// Phase 2 : settlement unique (frais Yenga + commission GoShop)
-			// --------------------------------------------------------
 			shopIDStr := paymentEntity.ShopID.String()
 			rateBps := ResolveOnlineCommissionBps(ctx, uc.commissionRateRepo, shopIDStr, logger)
 
-			// Frais PSP (Yenga) — metadata webhook ; 0 si absent
 			providerFeesCents := int64(0)
 			if fees, ok := event.Metadata["payment_fees"].(float64); ok {
-				// Yenga envoie souvent les frais en unités monétaires (XOF), pas en centimes
 				providerFeesCents = int64(fees * 100)
 			}
 
@@ -266,38 +334,48 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 				rateBps,
 			)
 
-			// Persister sur le payment (traçabilité audit / commission_scheduler)
 			paymentEntity.ProviderFeesCents = settlement.ProviderFeesCents
 			paymentEntity.CommissionRateBps = settlement.CommissionRateBps
 			paymentEntity.CommissionCents = settlement.CommissionCents
 
 			if settlement.MerchantNetCents > 0 && uc.escrowRepo != nil {
+				if uc.txManager == nil {
+					return fmt.Errorf(
+						"txManager is required for atomic escrow creation (payment=%s): refusing non-transactional path to prevent duplicate escrow",
+						paymentEntity.ID,
+					)
+				}
+
 				orderIDStr := paymentEntity.OrderID.String()
 				now := time.Now().UTC()
 
 				escrow := &entity.EscrowAccount{
 					OrderID:             &orderIDStr,
 					SourceType:          entity.EscrowSourceOrder,
-					TotalAmountCents:    settlement.EscrowTotalCents, // brut - frais PSP
+					TotalAmountCents:    settlement.EscrowTotalCents,
 					ReleasedAmountCents: 0,
-					CommissionCents:     settlement.CommissionCents, // commission GoShop
+					CommissionCents:     settlement.CommissionCents,
 					Status:              entity.EscrowAccountFundsHeld,
 					FundsHeldAt:         now,
 					CreatedAt:           now,
 					UpdatedAt:           now,
 				}
 
-				if err := uc.escrowRepo.Create(ctx, escrow); err != nil {
-					logger.Error().Err(err).Msg("Failed to create escrow account")
-					return fmt.Errorf("failed to create escrow: %w", err)
+				if createErr := uc.escrowRepo.WithTX(tx).Create(ctx, escrow); createErr != nil {
+					return fmt.Errorf("failed to create escrow: %w", createErr)
 				}
 
 				if paymentEntity.Metadata == nil {
 					paymentEntity.Metadata = make(map[string]interface{})
 				}
 				paymentEntity.Metadata["escrow_created"] = true
-				if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
-					logger.Error().Err(updateErr).Msg("Failed to update payment metadata with escrow_created flag")
+
+				if updateErr := paymentRepoTx.Update(ctx, paymentEntity); updateErr != nil {
+					return fmt.Errorf("failed to update payment with escrow flag: %w", updateErr)
+				}
+
+				if commitErr := tx.Commit(); commitErr != nil {
+					return fmt.Errorf("failed to commit tx: %w", commitErr)
 				}
 
 				logger.Info().
@@ -308,25 +386,180 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 					Int64("escrow_total_cents", settlement.EscrowTotalCents).
 					Int64("merchant_net_cents", settlement.MerchantNetCents).
 					Str("escrow_id", escrow.ID).
-					Msg("✅ Funds locked in Escrow (Phase 2 settlement)")
-			}
+					Msg("Funds locked in Escrow atomically (Phase 2 settlement)")
 
-			uc.ensureOrderConfirmed(ctx, paymentEntity, logger)
+				if ensureErr := uc.ensureOrderConfirmed(ctx, paymentEntity, logger); ensureErr != nil {
+					return fmt.Errorf("failed to ensure order confirmed: %w", ensureErr)
+				}
+
+				return nil
+			}
 		}
 	}
 
-	if err := uc.paymentRepo.Update(ctx, paymentEntity); err != nil {
-		return fmt.Errorf("%w: update payment: %v", ErrWebhookProcessing, err)
+	if updateErr := paymentRepoTx.Update(ctx, paymentEntity); updateErr != nil {
+		return fmt.Errorf("%w: update payment: %v", ErrWebhookProcessing, updateErr)
+	}
+
+	if commitErr := tx.Commit(); commitErr != nil {
+		return fmt.Errorf("failed to commit: %w", commitErr)
 	}
 
 	logger.Info().Str("payment_id", paymentEntity.ID.String()).Str("status", string(paymentEntity.Status)).Msg("Webhook processed successfully")
 	return nil
 }
 
-// ensureOrderConfirmed passe l'order de pending → confirmed si nécessaire (idempotent).
-func (uc *ProcessWebhookUsecase) ensureOrderConfirmed(ctx context.Context, paymentEntity *entity.Payment, logger *zerolog.Logger) {
+// ============================================================
+// ✅ PR-B FIX : MATCHING FAIL-CLOSED AVEC ERREURS TYPÉES
+// ============================================================
+func (uc *ProcessWebhookUsecase) resolvePaymentFromWebhookEvent(
+	ctx context.Context,
+	providerCode entity.PaymentProvider,
+	event *payment.WebhookEvent,
+) (*entity.Payment, string, error) {
+
+	tryRef := func(ref, label string) (*entity.Payment, string, error) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return nil, "", nil
+		}
+		p, err := uc.paymentRepo.FindByProviderRef(ctx, providerCode, ref)
+		if err != nil {
+			if !errors.Is(err, repository.ErrPaymentNotFound) {
+				return nil, "", fmt.Errorf("DB error looking up %s: %w", label, err)
+			}
+			return nil, "", nil
+		}
+		if p != nil {
+			return p, label, nil
+		}
+		return nil, "", nil
+	}
+
+	if p, label, err := tryRef(event.ProviderRef, "provider_ref"); err != nil {
+		return nil, "", err
+	} else if p != nil {
+		return p, label, nil
+	}
+
+	intentKeys := []string{
+		"payment_intent_id", "paymentIntentId", "paymentIntentID",
+		"payment_intent", "intent_id", "intentId",
+		"transId", "transaction_id", "transactionId",
+		"id",
+	}
+
+	for _, k := range intentKeys {
+		v := metaString(event.Metadata, k)
+		if v == "" {
+			continue
+		}
+		if p, label, err := tryRef(v, "metadata."+k); err != nil {
+			return nil, "", err
+		} else if p != nil {
+			return p, label, nil
+		}
+	}
+
+	if ref := metaString(event.Metadata, "reference"); ref != "" {
+		if pid, parseErr := uuid.Parse(ref); parseErr == nil {
+			if _, tenantErr := tenant.FromContext(ctx); tenantErr == nil {
+				p, err := uc.paymentRepo.FindByID(ctx, pid)
+				if err != nil {
+					if !errors.Is(err, repository.ErrPaymentNotFound) {
+						return nil, "", fmt.Errorf("DB error looking up payment by ID: %w", err)
+					}
+				} else if p != nil && p.Provider == providerCode {
+					return p, "reference_as_payment_id", nil
+				}
+			}
+		}
+	}
+
+	orderIDStr := metaString(event.Metadata, "order_id")
+	if orderIDStr == "" {
+		if ref := metaString(event.Metadata, "reference"); strings.HasPrefix(ref, "ORDER-") {
+			orderIDStr = strings.TrimPrefix(ref, "ORDER-")
+		}
+	}
+	if orderIDStr != "" {
+		if orderUUID, parseErr := uuid.Parse(orderIDStr); parseErr == nil {
+			payments, searchErr := uc.paymentRepo.FindByOrderIDUnscoped(ctx, orderUUID)
+			if searchErr != nil {
+				if !errors.Is(searchErr, repository.ErrPaymentNotFound) {
+					return nil, "", fmt.Errorf("DB error looking up payments by order ID: %w", searchErr)
+				}
+			} else if len(payments) > 0 {
+				sameProvider := filterPaymentsByProvider(payments, providerCode)
+				if len(sameProvider) == 0 {
+					return nil, "", fmt.Errorf(
+						"no %s payment for order %s (%d payment(s) exist for other providers)",
+						providerCode, orderUUID, len(payments),
+					)
+				}
+				chosen, err := pickBestPaymentForOrder(sameProvider)
+				if err != nil {
+					return nil, "", err
+				}
+				return chosen, "order_id_fallback", nil
+			}
+		}
+	}
+
+	return nil, "", fmt.Errorf("no payment matched webhook identifiers")
+}
+
+func filterPaymentsByProvider(payments []*entity.Payment, provider entity.PaymentProvider) []*entity.Payment {
+	out := make([]*entity.Payment, 0, len(payments))
+	for _, p := range payments {
+		if p != nil && p.Provider == provider {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func pickBestPaymentForOrder(payments []*entity.Payment) (*entity.Payment, error) {
+	if len(payments) == 0 {
+		return nil, fmt.Errorf("no payments found for order")
+	}
+	if len(payments) == 1 {
+		return payments[0], nil
+	}
+	return nil, fmt.Errorf("ambiguous payment state: %d payments exist for this order, and webhook lacks specific payment identifier. Manual reconciliation required", len(payments))
+}
+
+func persistYengaIDs(p *entity.Payment, event *payment.WebhookEvent) {
+	if p.Metadata == nil {
+		p.Metadata = make(map[string]interface{})
+	}
+	if p.ProviderRef != nil && *p.ProviderRef != "" {
+		if _, ok := p.Metadata["payment_intent_id"]; !ok {
+			p.Metadata["payment_intent_id"] = *p.ProviderRef
+		}
+	}
+	ref := strings.TrimSpace(event.ProviderRef)
+	if ref != "" && strings.HasPrefix(strings.ToUpper(ref), "YP") {
+		p.Metadata["yenga_trans_id"] = ref
+	}
+	if intent := metaString(event.Metadata, "payment_intent_id", "paymentIntentId"); intent != "" {
+		p.Metadata["payment_intent_id"] = intent
+	}
+}
+
+func markSuccessProviderRef(p *entity.Payment, event *payment.WebhookEvent) string {
+	if p.ProviderRef != nil && strings.TrimSpace(*p.ProviderRef) != "" {
+		return *p.ProviderRef
+	}
+	if intent := metaString(event.Metadata, "payment_intent_id", "paymentIntentId"); intent != "" {
+		return intent
+	}
+	return event.ProviderRef
+}
+
+func (uc *ProcessWebhookUsecase) ensureOrderConfirmed(ctx context.Context, paymentEntity *entity.Payment, logger *zerolog.Logger) error {
 	if uc.orderRepo == nil || paymentEntity.OrderID == uuid.Nil {
-		return
+		return nil
 	}
 
 	orderIDStr := paymentEntity.OrderID.String()
@@ -335,24 +568,31 @@ func (uc *ProcessWebhookUsecase) ensureOrderConfirmed(ctx context.Context, payme
 		if logger != nil {
 			logger.Warn().Err(err).Str("order_id", orderIDStr).Msg("ensureOrderConfirmed: order not found")
 		}
-		return
+		return fmt.Errorf("order not found for payment: %w", err)
 	}
 
 	if order.Status != string(entity.OrderStatusPending) {
-		return
+		return nil
 	}
 
-	order.MarkAccepted()
-	if err := uc.orderRepo.UpdateOrder(ctx, order); err != nil {
+	if markErr := order.MarkAccepted(); markErr != nil {
 		if logger != nil {
-			logger.Error().Err(err).Str("order_id", orderIDStr).Msg("ensureOrderConfirmed: failed to update order")
+			logger.Error().Err(markErr).Str("order_id", orderIDStr).Msg("ensureOrderConfirmed: failed to mark order as accepted")
 		}
-		return
+		return fmt.Errorf("failed to mark order accepted: %w", markErr)
+	}
+
+	if updateErr := uc.orderRepo.UpdateOrder(ctx, order); updateErr != nil {
+		if logger != nil {
+			logger.Error().Err(updateErr).Str("order_id", orderIDStr).Msg("ensureOrderConfirmed: failed to update order")
+		}
+		return fmt.Errorf("failed to update order status: %w", updateErr)
 	}
 
 	if logger != nil {
-		logger.Info().Str("order_id", orderIDStr).Msg("✅ Order confirmed after payment SUCCESS (webhook)")
+		logger.Info().Str("order_id", orderIDStr).Msg("Order confirmed after payment SUCCESS (webhook)")
 	}
+	return nil
 }
 
 func (uc *ProcessWebhookUsecase) recordWebhook(
@@ -362,10 +602,10 @@ func (uc *ProcessWebhookUsecase) recordWebhook(
 	payload []byte,
 	signature string,
 	signatureValid bool,
-	processingError string,
-) error {
+	_ string,
+) (string, error) {
 	if uc.db == nil {
-		return nil
+		return "", fmt.Errorf("webhook inbox DB required")
 	}
 
 	var eventType, externalID string
@@ -378,36 +618,117 @@ func (uc *ProcessWebhookUsecase) recordWebhook(
 		"raw": string(payload),
 	})
 
+	claimID := uuid.New().String()
+
 	query := `
 		INSERT INTO payment_webhooks (
 			provider, event_type, external_id, payload, signature,
-			signature_validated, processing_error, processed
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		ON CONFLICT (provider, external_id) DO NOTHING
+			signature_validated, processing_error, processed, claim_id, claimed_at
+		) VALUES ($1, $2, $3, $4, $5, $6, 'PROCESSING', false, $7, NOW())
+		ON CONFLICT (provider, external_id) DO UPDATE SET
+			processing_error = 'PROCESSING',
+			processed = false,
+			claim_id = $7,
+			claimed_at = NOW(),
+			payload = EXCLUDED.payload,
+			signature = EXCLUDED.signature,
+			signature_validated = EXCLUDED.signature_validated
+		WHERE payment_webhooks.processed = false
+		  AND payment_webhooks.dead_lettered = false
+		  AND (
+		        payment_webhooks.processing_error IS NULL
+		     OR payment_webhooks.processing_error <> 'PROCESSING'
+		     OR payment_webhooks.claim_id IS NULL
+		     OR COALESCE(payment_webhooks.claimed_at, payment_webhooks.received_at) < NOW() - ($8::text || ' seconds')::interval
+		  )
 	`
 
-	processed := signatureValid && processingError == ""
-
 	res, err := uc.db.ExecContext(ctx, query,
-		provider,
-		eventType,
-		externalID,
-		payloadJSON,
-		signature,
-		signatureValid,
-		processingError,
-		processed,
+		provider, eventType, externalID, payloadJSON, signature, signatureValid, claimID, int(webhookClaimLease.Seconds()),
 	)
-
 	if err != nil {
-		zerolog.Ctx(ctx).Error().Err(err).Msg("Failed to record webhook")
+		return "", err
+	}
+
+	rowsAffected, err := res.RowsAffected()
+	if err != nil {
+		return "", fmt.Errorf("webhook claim rows affected: %w", err)
+	}
+	if rowsAffected == 0 {
+		return "", ErrWebhookAlreadyProcessed
+	}
+
+	return claimID, nil
+}
+
+func (uc *ProcessWebhookUsecase) markWebhookProcessed(ctx context.Context, provider entity.PaymentProvider, event *payment.WebhookEvent, claimID string) error {
+	if uc.db == nil || event == nil || strings.TrimSpace(event.ExternalID) == "" {
+		return nil
+	}
+	res, err := uc.db.ExecContext(ctx, `
+		UPDATE payment_webhooks
+		SET processed = true,
+		    processing_error = NULL,
+		    claim_id = NULL
+		WHERE provider = $1 AND external_id = $2 AND claim_id = $3
+		  AND processed = false AND dead_lettered = false
+	`, provider, event.ExternalID, claimID)
+	if err != nil {
+		zerolog.Ctx(ctx).Error().Err(err).
+			Str("external_id", event.ExternalID).
+			Msg("Failed to mark webhook processed")
 		return err
 	}
 
-	rowsAffected, _ := res.RowsAffected()
-	if rowsAffected == 0 && externalID != "" {
-		return ErrWebhookAlreadyProcessed
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("webhook finalization rows affected: %w", err)
+	}
+	if rows != 1 {
+		return ErrWebhookClaimLost
+	}
+	return nil
+}
+
+func (uc *ProcessWebhookUsecase) markWebhookFailed(ctx context.Context, provider entity.PaymentProvider, event *payment.WebhookEvent, errMsg string, claimID string) error {
+	if uc.db == nil || event == nil || strings.TrimSpace(event.ExternalID) == "" {
+		return nil
+	}
+	res, err := uc.db.ExecContext(ctx, `
+		UPDATE payment_webhooks
+		SET processed = false,
+		    processing_error = $3,
+		    claim_id = NULL
+		WHERE provider = $1 AND external_id = $2 AND claim_id = $4
+		  AND processed = false AND dead_lettered = false
+	`, provider, event.ExternalID, truncateErr(errMsg, 500), claimID)
+	if err != nil {
+		zerolog.Ctx(ctx).Error().Err(err).
+			Str("external_id", event.ExternalID).
+			Msg("Failed to mark webhook processing_error")
+		return err
 	}
 
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("webhook finalization rows affected: %w", err)
+	}
+	if rows != 1 {
+		return ErrWebhookClaimLost
+	}
 	return nil
+}
+
+func nullIfEmpty(s string) interface{} {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return s
+}
+
+func truncateErr(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max]
 }

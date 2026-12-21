@@ -3,6 +3,7 @@ package withdrawalusecase_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	withdrawaldto "Goshop/application/dto/withdrawal_dto"
@@ -18,10 +19,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/mock/gomock"
 )
-
-// ============================================================
-// 🆕 v4.4.10 : TESTS UNITAIRES - CREATE WITHDRAWAL USECASE
-// ============================================================
 
 // ============================================================
 // HELPERS
@@ -59,7 +56,7 @@ func mockCashOutProviderFactoryWithError(err error) withdrawalusecase.YengaPayPr
 	}
 }
 
-// Helper mis à jour : FindByShopID + HeldCents pour le pré-check available
+// createMockDebitWalletUsecase : FindByShopID + FOR UPDATE pour pré-check + débit
 func createMockDebitWalletUsecase(ctrl *gomock.Controller) (*walletusecase.DebitWalletUsecase, *mockrepo.MockMerchantWalletRepository) {
 	mockWalletRepo := mockrepo.NewMockMerchantWalletRepository(ctrl)
 	mockTxnRepo := mockrepo.NewMockWalletTransactionRepository(ctrl)
@@ -69,26 +66,26 @@ func createMockDebitWalletUsecase(ctrl *gomock.Controller) (*walletusecase.Debit
 	mockTxManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil).AnyTimes()
 	mockWalletRepo.EXPECT().WithTX(mockTx).Return(mockWalletRepo).AnyTimes()
 
-	// Phase 1 : pré-check available (FindByShopID hors TX)
 	mockWalletRepo.EXPECT().FindByShopID(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
 			return &entity.MerchantWallet{
 				ShopID:                  shopID,
 				BalanceCents:            1_000_000,
 				HeldCents:               0,
+				DebtCents:               0,
 				IsFrozen:                false,
 				MaxNegativeBalanceCents: -500_000,
 			}, nil
 		},
 	).AnyTimes()
 
-	// Débit réel sous FOR UPDATE
 	mockWalletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
 			return &entity.MerchantWallet{
 				ShopID:                  shopID,
 				BalanceCents:            1_000_000,
 				HeldCents:               0,
+				DebtCents:               0,
 				IsFrozen:                false,
 				MaxNegativeBalanceCents: -500_000,
 			}, nil
@@ -104,8 +101,12 @@ func createMockDebitWalletUsecase(ctrl *gomock.Controller) (*walletusecase.Debit
 	return walletusecase.NewDebitWalletUsecase(mockWalletRepo, mockTxnRepo, mockTxManager), mockWalletRepo
 }
 
+// creditWalletUC nil : reverse non testé (log CRITICAL si cash-out fail).
+// Pour un test P0-A reverse, injecter un vrai CreditWalletUsecase mocké.
+var nilCreditWalletUC *walletusecase.CreditWalletUsecase = nil
+
 // ============================================================
-// TESTS : CreateWithdrawalUsecase - Multi-tenant
+// Multi-tenant
 // ============================================================
 
 func TestCreateWithdrawalUsecase_MultiTenantError(t *testing.T) {
@@ -123,6 +124,7 @@ func TestCreateWithdrawalUsecase_MultiTenantError(t *testing.T) {
 		mockWalletRepo,
 		mockRegistry,
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := context.Background()
@@ -136,7 +138,7 @@ func TestCreateWithdrawalUsecase_MultiTenantError(t *testing.T) {
 }
 
 // ============================================================
-// TESTS : CreateWithdrawalUsecase - KYC Verification
+// KYC (messages FR du usecase)
 // ============================================================
 
 func TestCreateWithdrawalUsecase_KYC_Unverified(t *testing.T) {
@@ -154,6 +156,7 @@ func TestCreateWithdrawalUsecase_KYC_Unverified(t *testing.T) {
 		mockWalletRepo,
 		mockRegistry,
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusUnverified, nil)
@@ -163,7 +166,7 @@ func TestCreateWithdrawalUsecase_KYC_Unverified(t *testing.T) {
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
-	assert.Contains(t, err.Error(), "KYC verification required")
+	assert.Contains(t, err.Error(), "KYC")
 	assert.Contains(t, err.Error(), "unverified")
 }
 
@@ -182,6 +185,7 @@ func TestCreateWithdrawalUsecase_KYC_Pending(t *testing.T) {
 		mockWalletRepo,
 		mockRegistry,
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusPending, nil)
@@ -191,7 +195,7 @@ func TestCreateWithdrawalUsecase_KYC_Pending(t *testing.T) {
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
-	assert.Contains(t, err.Error(), "under review")
+	assert.Contains(t, err.Error(), "KYC")
 	assert.Contains(t, err.Error(), "pending")
 }
 
@@ -210,6 +214,7 @@ func TestCreateWithdrawalUsecase_KYC_Rejected(t *testing.T) {
 		mockWalletRepo,
 		mockRegistry,
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusRejected, nil)
@@ -219,7 +224,7 @@ func TestCreateWithdrawalUsecase_KYC_Rejected(t *testing.T) {
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
-	assert.Contains(t, err.Error(), "rejected")
+	assert.Contains(t, err.Error(), "rejete")
 }
 
 func TestCreateWithdrawalUsecase_KYC_RejectedWithReason(t *testing.T) {
@@ -237,6 +242,7 @@ func TestCreateWithdrawalUsecase_KYC_RejectedWithReason(t *testing.T) {
 		mockWalletRepo,
 		mockRegistry,
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	reason := "Document illisible"
@@ -251,7 +257,7 @@ func TestCreateWithdrawalUsecase_KYC_RejectedWithReason(t *testing.T) {
 }
 
 // ============================================================
-// TESTS : CreateWithdrawalUsecase - Entity Creation Error
+// Entity / validation
 // ============================================================
 
 func TestCreateWithdrawalUsecase_EntityCreationError(t *testing.T) {
@@ -269,6 +275,7 @@ func TestCreateWithdrawalUsecase_EntityCreationError(t *testing.T) {
 		mockWalletRepo,
 		mockRegistry,
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
@@ -282,11 +289,11 @@ func TestCreateWithdrawalUsecase_EntityCreationError(t *testing.T) {
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
-	assert.Contains(t, err.Error(), "amount_cents must be positive")
+	assert.Contains(t, err.Error(), "positif")
 }
 
 // ============================================================
-// TESTS : CreateWithdrawalUsecase - Repository errors
+// Repository errors
 // ============================================================
 
 func TestCreateWithdrawalUsecase_SaveError(t *testing.T) {
@@ -304,6 +311,7 @@ func TestCreateWithdrawalUsecase_SaveError(t *testing.T) {
 		mockWalletRepo,
 		mockRegistry,
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
@@ -337,6 +345,7 @@ func TestCreateWithdrawalUsecase_UpdateError(t *testing.T) {
 		mockRegistry,
 		mockCashOutProviderFactory(mockCashOut),
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
@@ -349,9 +358,7 @@ func TestCreateWithdrawalUsecase_UpdateError(t *testing.T) {
 	mockShopRepo.EXPECT().
 		GetPaymentSettings(gomock.Any(), shop.ID).
 		Return(&entity.ShopPaymentSettings{
-			YengaPay: entity.YengaPayShopSettings{
-				Enabled: false,
-			},
+			YengaPay: entity.YengaPayShopSettings{Enabled: false},
 		}, nil)
 
 	mockCashOut.EXPECT().
@@ -376,7 +383,7 @@ func TestCreateWithdrawalUsecase_UpdateError(t *testing.T) {
 }
 
 // ============================================================
-// TESTS : CreateWithdrawalUsecase - Provider errors
+// Provider errors (P0-A : reverse tenté si creditUC non nil)
 // ============================================================
 
 func TestCreateWithdrawalUsecase_ProviderFactoryError(t *testing.T) {
@@ -395,6 +402,7 @@ func TestCreateWithdrawalUsecase_ProviderFactoryError(t *testing.T) {
 		mockRegistry,
 		mockCashOutProviderFactoryWithError(errors.New("invalid config")),
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
@@ -407,9 +415,7 @@ func TestCreateWithdrawalUsecase_ProviderFactoryError(t *testing.T) {
 	mockShopRepo.EXPECT().
 		GetPaymentSettings(gomock.Any(), shop.ID).
 		Return(&entity.ShopPaymentSettings{
-			YengaPay: entity.YengaPayShopSettings{
-				Enabled: false,
-			},
+			YengaPay: entity.YengaPayShopSettings{Enabled: false},
 		}, nil)
 
 	mockWithdrawalRepo.EXPECT().
@@ -424,6 +430,7 @@ func TestCreateWithdrawalUsecase_ProviderFactoryError(t *testing.T) {
 	assert.Contains(t, err.Error(), "create yenga provider")
 }
 
+// 🆕 C2 AUDIT : Test pour une erreur ambiguë (inconnue)
 func TestCreateWithdrawalUsecase_CashOutError(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -441,6 +448,7 @@ func TestCreateWithdrawalUsecase_CashOutError(t *testing.T) {
 		mockRegistry,
 		mockCashOutProviderFactory(mockCashOut),
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
@@ -453,17 +461,79 @@ func TestCreateWithdrawalUsecase_CashOutError(t *testing.T) {
 	mockShopRepo.EXPECT().
 		GetPaymentSettings(gomock.Any(), shop.ID).
 		Return(&entity.ShopPaymentSettings{
-			YengaPay: entity.YengaPayShopSettings{
-				Enabled: false,
-			},
+			YengaPay: entity.YengaPayShopSettings{Enabled: false},
 		}, nil)
 
+	// 🆕 C2 AUDIT : Utilisation d'une erreur typée ambiguë (503)
 	mockCashOut.EXPECT().
 		CashOut(gomock.Any(), gomock.Any()).
-		Return(nil, errors.New("insufficient funds"))
+		Return(nil, &payment.ErrCashOutUnknown{
+			HTTPStatus: 503,
+			Cause:      errors.New("service unavailable"),
+		})
+
+	// Le usecase doit donc appeler TransitionToReconciliationRequired au lieu de faire un reverse
+	mockWithdrawalRepo.EXPECT().
+		TransitionToReconciliationRequired(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(true, nil)
+
+	req := createValidWithdrawalRequest()
+	response, err := uc.Execute(ctx, req)
+
+	assert.Error(t, err)
+	assert.Nil(t, response)
+
+	// ✅ Vérification du nouveau comportement : chemin de réconciliation pour erreur ambiguë
+	assert.Contains(t, err.Error(), "vérification auprès du fournisseur")
+	assert.Contains(t, strings.ToLower(err.Error()), "réponse ambiguë")
+}
+
+// 🆕 C2 AUDIT : Test pour un rejet définitif (4xx)
+func TestCreateWithdrawalUsecase_CashOutDefinitiveRejection(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockWithdrawalRepo := mockrepo.NewMockWithdrawalRepository(ctrl)
+	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
+	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockCashOut := mockusecase.NewMockCashOutProvider(ctrl)
+	mockDebitWalletUC, mockWalletRepo := createMockDebitWalletUsecase(ctrl)
+	mockCreditWalletUC := createMockCreditWalletUsecase(ctrl, false) // Pour tester le reverse
+
+	uc := withdrawalusecase.NewCreateWithdrawalUsecaseWithFactory(
+		mockWithdrawalRepo,
+		mockShopRepo,
+		mockWalletRepo,
+		mockRegistry,
+		mockCashOutProviderFactory(mockCashOut),
+		mockDebitWalletUC,
+		mockCreditWalletUC,
+	)
+
+	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
+	shop, _ := tenant.FromContext(ctx)
 
 	mockWithdrawalRepo.EXPECT().
-		Update(gomock.Any(), gomock.Any()).
+		Create(gomock.Any(), gomock.Any()).
+		Return(nil)
+
+	mockShopRepo.EXPECT().
+		GetPaymentSettings(gomock.Any(), shop.ID).
+		Return(&entity.ShopPaymentSettings{
+			YengaPay: entity.YengaPayShopSettings{Enabled: false},
+		}, nil)
+
+	// 🆕 C2 AUDIT : Utilisation d'une erreur typée définitive (400)
+	mockCashOut.EXPECT().
+		CashOut(gomock.Any(), gomock.Any()).
+		Return(nil, &payment.ErrCashOutDefinitive{
+			HTTPStatus: 400,
+			Message:    `{"message":"insufficient funds"}`,
+		})
+
+	// Le usecase doit appeler le reverse du débit
+	mockWithdrawalRepo.EXPECT().
+		Update(gomock.Any(), gomock.Any()). // MarkFailed
 		Return(nil)
 
 	req := createValidWithdrawalRequest()
@@ -471,11 +541,16 @@ func TestCreateWithdrawalUsecase_CashOutError(t *testing.T) {
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
-	assert.Contains(t, err.Error(), "cash-out with Yenga Pay")
+
+	// ✅ Vérification du nouveau comportement : reverse et statut failed
+	var outcome *withdrawalusecase.ErrWithdrawalOutcome
+	assert.ErrorAs(t, err, &outcome)
+	assert.Equal(t, "failed", outcome.Status)
+	assert.Contains(t, outcome.Message, "cash-out definitively rejected by provider")
 }
 
 // ============================================================
-// TESTS : CreateWithdrawalUsecase - Shop Settings
+// Shop settings
 // ============================================================
 
 func TestCreateWithdrawalUsecase_ShopSettingsError(t *testing.T) {
@@ -495,6 +570,7 @@ func TestCreateWithdrawalUsecase_ShopSettingsError(t *testing.T) {
 		mockRegistry,
 		mockCashOutProviderFactory(mockCashOut),
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
@@ -545,6 +621,7 @@ func TestCreateWithdrawalUsecase_ShopSettingsDisabled(t *testing.T) {
 		mockRegistry,
 		mockCashOutProviderFactory(mockCashOut),
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
@@ -557,9 +634,7 @@ func TestCreateWithdrawalUsecase_ShopSettingsDisabled(t *testing.T) {
 	mockShopRepo.EXPECT().
 		GetPaymentSettings(gomock.Any(), shop.ID).
 		Return(&entity.ShopPaymentSettings{
-			YengaPay: entity.YengaPayShopSettings{
-				Enabled: false,
-			},
+			YengaPay: entity.YengaPayShopSettings{Enabled: false},
 		}, nil)
 
 	mockCashOut.EXPECT().
@@ -583,7 +658,7 @@ func TestCreateWithdrawalUsecase_ShopSettingsDisabled(t *testing.T) {
 }
 
 // ============================================================
-// TESTS : CreateWithdrawalUsecase - Happy paths
+// Happy paths
 // ============================================================
 
 func TestCreateWithdrawalUsecase_Success_Processing(t *testing.T) {
@@ -603,6 +678,7 @@ func TestCreateWithdrawalUsecase_Success_Processing(t *testing.T) {
 		mockRegistry,
 		mockCashOutProviderFactory(mockCashOut),
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
@@ -615,9 +691,7 @@ func TestCreateWithdrawalUsecase_Success_Processing(t *testing.T) {
 	mockShopRepo.EXPECT().
 		GetPaymentSettings(gomock.Any(), shop.ID).
 		Return(&entity.ShopPaymentSettings{
-			YengaPay: entity.YengaPayShopSettings{
-				Enabled: false,
-			},
+			YengaPay: entity.YengaPayShopSettings{Enabled: false},
 		}, nil)
 
 	mockCashOut.EXPECT().
@@ -660,6 +734,7 @@ func TestCreateWithdrawalUsecase_Success_ImmediateSuccess(t *testing.T) {
 		mockRegistry,
 		mockCashOutProviderFactory(mockCashOut),
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
@@ -672,9 +747,7 @@ func TestCreateWithdrawalUsecase_Success_ImmediateSuccess(t *testing.T) {
 	mockShopRepo.EXPECT().
 		GetPaymentSettings(gomock.Any(), shop.ID).
 		Return(&entity.ShopPaymentSettings{
-			YengaPay: entity.YengaPayShopSettings{
-				Enabled: false,
-			},
+			YengaPay: entity.YengaPayShopSettings{Enabled: false},
 		}, nil)
 
 	mockCashOut.EXPECT().
@@ -715,6 +788,7 @@ func TestCreateWithdrawalUsecase_Success_WithOptionalFields(t *testing.T) {
 		mockRegistry,
 		mockCashOutProviderFactory(mockCashOut),
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
@@ -727,9 +801,7 @@ func TestCreateWithdrawalUsecase_Success_WithOptionalFields(t *testing.T) {
 	mockShopRepo.EXPECT().
 		GetPaymentSettings(gomock.Any(), shop.ID).
 		Return(&entity.ShopPaymentSettings{
-			YengaPay: entity.YengaPayShopSettings{
-				Enabled: false,
-			},
+			YengaPay: entity.YengaPayShopSettings{Enabled: false},
 		}, nil)
 
 	mockCashOut.EXPECT().
@@ -776,6 +848,7 @@ func TestCreateWithdrawalUsecase_Success_ShopSpecificConfig(t *testing.T) {
 		mockRegistry,
 		mockCashOutProviderFactory(mockCashOut),
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
@@ -834,6 +907,7 @@ func TestNewCreateWithdrawalUsecase_Success(t *testing.T) {
 		mockWalletRepo,
 		mockRegistry,
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	assert.NotNil(t, uc)
@@ -854,6 +928,7 @@ func TestNewCreateWithdrawalUsecase_UsesDefaultFactory_ConfigMissing(t *testing.
 		mockWalletRepo,
 		mockRegistry,
 		mockDebitWalletUC,
+		nilCreditWalletUC,
 	)
 
 	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
@@ -879,4 +954,116 @@ func TestNewCreateWithdrawalUsecase_UsesDefaultFactory_ConfigMissing(t *testing.
 	assert.Error(t, err)
 	assert.Nil(t, response)
 	assert.Contains(t, err.Error(), "create yenga provider")
+}
+
+// ============================================================
+// P0-A : Tests de la logique de Compensation (Reverse)
+// ============================================================
+
+// createMockCreditWalletUsecase : Helper pour mocker le usecase de crédit
+func createMockCreditWalletUsecase(ctrl *gomock.Controller, shouldFail bool) *walletusecase.CreditWalletUsecase {
+	mockWalletRepo := mockrepo.NewMockMerchantWalletRepository(ctrl)
+	mockTxnRepo := mockrepo.NewMockWalletTransactionRepository(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockTxManager := mockrepo.NewMockTxManager(ctrl)
+	mockTx := mockrepo.NewMockTx(ctrl)
+
+	mockTxManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil).AnyTimes()
+	mockWalletRepo.EXPECT().WithTX(mockTx).Return(mockWalletRepo).AnyTimes()
+	mockTxnRepo.EXPECT().WithTX(mockTx).Return(mockTxnRepo).AnyTimes()
+
+	// 1. Verrouillage FOR UPDATE
+	mockWalletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
+			return &entity.MerchantWallet{
+				ShopID:                  shopID,
+				BalanceCents:            1_000_000,
+				HeldCents:               0,
+				DebtCents:               0,
+				IsFrozen:                false,
+				MaxNegativeBalanceCents: -500_000,
+			}, nil
+		},
+	).AnyTimes()
+
+	// 🆕 2. Vérification d'idempotence (le reverse ne doit pas créditer 2 fois)
+	// On retourne (nil, nil) pour simuler qu'aucune transaction n'existe encore pour cette référence.
+	mockTxnRepo.EXPECT().FindByReferenceID(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+
+	if shouldFail {
+		mockWalletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(errors.New("database locked")).AnyTimes()
+	} else {
+		mockWalletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+		mockTxnRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	}
+
+	mockTx.EXPECT().Commit().Return(nil).AnyTimes()
+	mockTx.EXPECT().Rollback().AnyTimes()
+
+	return walletusecase.NewCreditWalletUsecase(mockWalletRepo, mockTxnRepo, mockEscrowRepo, mockTxManager)
+}
+
+// TestCreateWithdrawalUsecase_ReversePayoutDebit_Success vérifie que le reverse fonctionne
+func TestCreateWithdrawalUsecase_ReversePayoutDebit_Success(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	creditUC := createMockCreditWalletUsecase(ctrl, false)
+
+	mockWithdrawalRepo := mockrepo.NewMockWithdrawalRepository(ctrl)
+	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
+	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockDebitWalletUC, mockWalletRepo := createMockDebitWalletUsecase(ctrl)
+
+	uc := withdrawalusecase.NewCreateWithdrawalUsecase(
+		mockWithdrawalRepo,
+		mockShopRepo,
+		mockWalletRepo,
+		mockRegistry,
+		mockDebitWalletUC,
+		creditUC,
+	)
+
+	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
+	shop, _ := tenant.FromContext(ctx)
+
+	amount := int64(50000)
+	withdrawalID := "550e8400-e29b-41d4-a716-446655440000"
+
+	err := uc.ReversePayoutDebitForTest(ctx, shop.ID.String(), amount, withdrawalID, "test reason")
+	assert.NoError(t, err)
+}
+
+// TestCreateWithdrawalUsecase_ReversePayoutDebit_Fails_ReturnsError vérifie la propagation de l'erreur
+func TestCreateWithdrawalUsecase_ReversePayoutDebit_Fails_ReturnsError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	creditUC := createMockCreditWalletUsecase(ctrl, true) // true = simule l'échec
+
+	mockWithdrawalRepo := mockrepo.NewMockWithdrawalRepository(ctrl)
+	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
+	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockDebitWalletUC, mockWalletRepo := createMockDebitWalletUsecase(ctrl)
+
+	uc := withdrawalusecase.NewCreateWithdrawalUsecase(
+		mockWithdrawalRepo,
+		mockShopRepo,
+		mockWalletRepo,
+		mockRegistry,
+		mockDebitWalletUC,
+		creditUC,
+	)
+
+	ctx := createTestContextForWithdrawalWithKYC(entity.ShopKYCStatusVerified, nil)
+	shop, _ := tenant.FromContext(ctx)
+
+	amount := int64(50000)
+	withdrawalID := "550e8400-e29b-41d4-a716-446655440000"
+
+	err := uc.ReversePayoutDebitForTest(ctx, shop.ID.String(), amount, withdrawalID, "test reason")
+
+	// On s'attend à ce que l'erreur soit propagée pour déclencher "compensation_pending"
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "credit reverse failed")
 }

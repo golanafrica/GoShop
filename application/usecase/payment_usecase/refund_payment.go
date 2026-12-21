@@ -2,135 +2,87 @@ package paymentusecase
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 
-	paymentdto "Goshop/application/dto/payment_dto"
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
-	"Goshop/domain/tenant"
 
-	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 )
 
 // RefundPaymentUsecase gère les remboursements
 type RefundPaymentUsecase struct {
 	paymentRepo repository.PaymentRepository
-	registry    PaymentRegistry // ✅ Interface
+	registry    PaymentRegistry
+	txManager   repository.TxManager
 }
 
 // NewRefundPaymentUsecase crée une nouvelle instance
 func NewRefundPaymentUsecase(
 	paymentRepo repository.PaymentRepository,
-	registry PaymentRegistry, // ✅ Interface
+	registry PaymentRegistry,
+	txManager repository.TxManager,
 ) *RefundPaymentUsecase {
 	return &RefundPaymentUsecase{
 		paymentRepo: paymentRepo,
 		registry:    registry,
+		txManager:   txManager,
 	}
 }
 
-// Execute effectue le remboursement
-func (uc *RefundPaymentUsecase) Execute(ctx context.Context, req *paymentdto.RefundPaymentRequest) (*paymentdto.PaymentResponse, error) {
-	logger := zerolog.Ctx(ctx)
+// reverseRejectedRefund may only be called when no cash-out was submitted or
+// the provider definitively rejected it. Never call it for uncertain outcomes.
+func (uc *RefundPaymentUsecase) reverseRejectedRefund(ctx context.Context, refund *entity.PaymentRefund, reason string) error {
+	if err := uc.reverseRejectedRefundTx(ctx, refund, reason); err != nil {
+		zerolog.Ctx(ctx).Error().Err(err).
+			Str("refund_id", refund.ID.String()).
+			Str("payment_id", refund.PaymentID.String()).
+			Msg("CRITICAL: refund compensation unresolved; manual reconciliation required")
 
-	// 1. Vérifier le shop (multi-tenant)
-	shop, err := tenant.FromContext(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("multi-tenant: %w", err)
-	}
-
-	// 2. Valider la requête
-	if err := req.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid request: %w", err)
-	}
-
-	// 3. Récupérer le paiement
-	paymentID, err := uuid.Parse(req.PaymentID)
-	if err != nil {
-		return nil, fmt.Errorf("invalid payment_id: %w", err)
-	}
-
-	paymentEntity, err := uc.paymentRepo.FindByID(ctx, paymentID)
-	if err != nil {
-		return nil, fmt.Errorf("payment not found: %w", err)
-	}
-
-	// 4. Vérifier que le paiement appartient au shop courant
-	if paymentEntity.ShopID != shop.ID {
-		return nil, fmt.Errorf("payment does not belong to current shop")
-	}
-
-	// 5. Vérifier que le paiement est remboursable
-	if paymentEntity.Status != entity.PaymentStatusSuccess {
-		return nil, fmt.Errorf("only successful payments can be refunded (current status: %s)", paymentEntity.Status)
-	}
-
-	// 6. Déterminer le montant du remboursement
-	refundAmount := req.AmountCents
-	if refundAmount == 0 {
-		// Remboursement complet
-		refundAmount = paymentEntity.AmountCents
-	}
-
-	if refundAmount > paymentEntity.AmountCents {
-		return nil, fmt.Errorf("refund amount (%d) exceeds original payment (%d)", refundAmount, paymentEntity.AmountCents)
-	}
-
-	logger.Info().
-		Str("payment_id", paymentID.String()).
-		Int64("refund_amount", refundAmount).
-		Str("reason", req.Reason).
-		Msg("Initiating refund")
-
-	// 7. Appeler le provider pour le remboursement
-	if paymentEntity.ProviderRef != nil {
-		provider, err := uc.registry.Get(paymentEntity.Provider)
-		if err != nil {
-			return nil, fmt.Errorf("provider not found: %w", err)
+		// The compensation transaction has exited. The repository's terminal
+		// status guard prevents overwriting a committed/terminal refund if a
+		// commit outcome was ambiguous or another operation resolved it.
+		cause := fmt.Errorf("refund reversal unresolved — manual reconciliation required: %w", err)
+		if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refund.ID, refund.ShopID, refund.PaymentID, entity.PaymentRefundReconciliationRequired, cause.Error()); stErr != nil {
+			zerolog.Ctx(ctx).Error().Err(stErr).Str("refund_id", refund.ID.String()).
+				Msg("CRITICAL: failed to persist refund reconciliation requirement")
+			return errors.Join(cause, fmt.Errorf("failed to flag refund for reconciliation: %w", stErr))
 		}
-
-		// ✅ Récupérer le numéro de téléphone du client pour le cash-out
-		customerPhone := ""
-		if paymentEntity.CustomerPhone != nil {
-			customerPhone = *paymentEntity.CustomerPhone
-		}
-
-		// 🆕 Récupérer l'opérateur utilisé pour le paiement initial (pour le cash-out dynamique)
-		operator := ""
-		if paymentEntity.Metadata != nil {
-			if op, ok := paymentEntity.Metadata["operator"].(string); ok {
-				operator = op
-			}
-		}
-
-		// ✅ Appel corrigé avec le 5ème paramètre (operator)
-		if err := provider.Refund(ctx, *paymentEntity.ProviderRef, refundAmount, customerPhone, operator); err != nil {
-			return nil, fmt.Errorf("refund failed at provider: %w", err)
-		}
+		return cause
 	}
-
-	// 8. Mettre à jour le statut du paiement
-	if err := paymentEntity.MarkRefunded(); err != nil {
-		return nil, fmt.Errorf("mark refunded: %w", err)
-	}
-
-	// Ajouter la raison du remboursement dans les métadonnées
-	if paymentEntity.Metadata == nil {
-		paymentEntity.Metadata = make(map[string]interface{})
-	}
-	paymentEntity.Metadata["refund_reason"] = req.Reason
-	paymentEntity.Metadata["refund_amount"] = refundAmount
-
-	if err := uc.paymentRepo.Update(ctx, paymentEntity); err != nil {
-		return nil, fmt.Errorf("update payment: %w", err)
-	}
-
-	logger.Info().
-		Str("payment_id", paymentID.String()).
-		Int64("refund_amount", refundAmount).
-		Msg("Refund completed successfully")
-
-	// 9. Retourner la réponse
-	return mapPaymentToResponse(paymentEntity), nil
+	return nil
 }
+
+func (uc *RefundPaymentUsecase) reverseRejectedRefundTx(ctx context.Context, refund *entity.PaymentRefund, reason string) (err error) {
+	tx, err := uc.txManager.BeginTx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin refund reversal transaction: %w", err)
+	}
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			err = errors.Join(err, fmt.Errorf("rollback refund reversal transaction: %w", rbErr))
+		}
+	}()
+
+	txRepo := uc.paymentRepo.WithTX(tx)
+	// Claim the individual refund row via its guarded status transition before
+	// subtracting the reservation. A terminal row cannot be reversed twice.
+	// Both operations roll back together if either fails.
+	if err := txRepo.UpdatePaymentRefundStatus(ctx, refund.ID, refund.ShopID, refund.PaymentID, entity.PaymentRefundFailed, reason); err != nil {
+		return fmt.Errorf("claim refund failure for reversal: %w", err)
+	}
+	ok, err := txRepo.ReverseRefundAmountAndRecompute(ctx, refund.PaymentID, refund.AmountCents)
+	if err != nil {
+		return fmt.Errorf("reverse refund reservation: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("reverse refund reservation affected no row")
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit refund reversal: %w", err)
+	}
+	return nil
+}
+

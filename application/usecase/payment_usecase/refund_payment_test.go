@@ -9,6 +9,7 @@ import (
 	paymentusecase "Goshop/application/usecase/payment_usecase"
 	"Goshop/domain/entity"
 	"Goshop/domain/tenant"
+	"Goshop/infrastructure/payment"
 	mockrepo "Goshop/mocks/repository"
 	mockusecase "Goshop/mocks/usecase"
 
@@ -18,32 +19,18 @@ import (
 )
 
 // ============================================================
-// 🆕 v4.4.9 : TESTS UNITAIRES - REFUND PAYMENT USECASE
-// ============================================================
-//
-// 🎯 Stratégie :
-//   - Validation de la requête
-//   - Multi-tenant validation
-//   - Règles métier (statut, montant, propriétaire)
-//   - Provider errors
-//   - Happy paths (remboursement complet/partiel)
-//
-// ============================================================
-
-// ============================================================
 // HELPERS
 // ============================================================
 
-// createValidRefundRequest crée une requête de remboursement valide
 func createValidRefundRequest(paymentID string) *paymentdto.RefundPaymentRequest {
 	return &paymentdto.RefundPaymentRequest{
-		PaymentID:   paymentID,
-		AmountCents: 0, // 0 = remboursement complet
-		Reason:      "Customer request",
+		PaymentID:      paymentID,
+		AmountCents:    0,
+		Reason:         "Customer request",
+		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(),
 	}
 }
 
-// createSuccessfulPayment crée un paiement réussi pour les tests
 func createSuccessfulPayment(shopID uuid.UUID, amountCents int64) *entity.Payment {
 	payment, _ := entity.NewPayment(shopID, uuid.New(), entity.ProviderYengaPay, amountCents)
 	payment.MarkProcessing()
@@ -51,286 +38,295 @@ func createSuccessfulPayment(shopID uuid.UUID, amountCents int64) *entity.Paymen
 	return payment
 }
 
-// ============================================================
-// TESTS : RefundPaymentUsecase - Validation
-// ============================================================
+func createPartiallyRefundedPayment(shopID uuid.UUID, amountCents, alreadyRefunded int64) *entity.Payment {
+	payment := createSuccessfulPayment(shopID, amountCents)
+	payment.MarkPartiallyRefunded(alreadyRefunded)
+	return payment
+}
 
-func TestRefundPaymentUsecase_Validation_InvalidPaymentID(t *testing.T) {
+func paymentAfterReserve(base *entity.Payment, refundAmount int64, newStatus entity.PaymentStatus) *entity.Payment {
+	clone := *base
+	clone.RefundedAmountCents = base.RefundedAmountCents + refundAmount
+	clone.Status = newStatus
+	if clone.Metadata == nil {
+		clone.Metadata = make(map[string]interface{})
+	} else {
+		md := make(map[string]interface{}, len(base.Metadata)+3)
+		for k, v := range base.Metadata {
+			md[k] = v
+		}
+		clone.Metadata = md
+	}
+	return &clone
+}
+
+func setupRefundTest(t *testing.T) (*mockrepo.MockPaymentRepository, *mockusecase.MockPaymentRegistry, *mockrepo.MockTxManager, *mockrepo.MockTx) {
 	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
 	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockTxManager := mockrepo.NewMockTxManager(ctrl)
+	mockTx := mockrepo.NewMockTx(ctrl)
 
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry)
+	mockTxManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil).AnyTimes()
+	mockTx.EXPECT().Rollback().Return(nil).AnyTimes()
+	mockTx.EXPECT().Commit().Return(nil).AnyTimes()
+	mockPaymentRepo.EXPECT().WithTX(gomock.Any()).Return(mockPaymentRepo).AnyTimes()
 
-	ctx := createTestContextForPayment()
-	req := &paymentdto.RefundPaymentRequest{
-		PaymentID:   "invalid-uuid", // ❌ UUID invalide
-		AmountCents: 0,
-		Reason:      "Customer request",
-	}
-
-	response, err := uc.Execute(ctx, req)
-
-	assert.Error(t, err)
-	assert.Nil(t, response)
-	assert.Contains(t, err.Error(), "invalid payment_id")
+	t.Cleanup(ctrl.Finish)
+	return mockPaymentRepo, mockRegistry, mockTxManager, mockTx
 }
 
 // ============================================================
-// TESTS : RefundPaymentUsecase - Multi-tenant
+// TESTS : Validation & Multi-tenant
 // ============================================================
 
+func TestRefundPaymentUsecase_Validation_InvalidPaymentID(t *testing.T) {
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
+	ctx := createTestContextForPayment()
+	req := &paymentdto.RefundPaymentRequest{
+		PaymentID:      "invalid-uuid",
+		AmountCents:    0,
+		Reason:         "test",
+		IdempotencyKey: "test-key",
+	}
+	_, err := uc.Execute(ctx, req)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid payment_id")
+}
+
 func TestRefundPaymentUsecase_MultiTenantError(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry)
-
-	// Contexte SANS tenant
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := context.Background()
 	req := createValidRefundRequest(uuid.New().String())
-
-	response, err := uc.Execute(ctx, req)
-
+	_, err := uc.Execute(ctx, req)
 	assert.Error(t, err)
-	assert.Nil(t, response)
 	assert.Contains(t, err.Error(), "multi-tenant")
 }
 
 // ============================================================
-// TESTS : RefundPaymentUsecase - Repository errors
+// TESTS : Règles métier
 // ============================================================
 
 func TestRefundPaymentUsecase_PaymentNotFound(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry)
-
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	paymentID := uuid.New()
-
-	// Mock : Payment non trouvé
-	mockPaymentRepo.EXPECT().
-		FindByID(gomock.Any(), paymentID).
-		Return(nil, errors.New("payment not found"))
-
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), paymentID).Return(nil, errors.New("payment not found"))
 	req := createValidRefundRequest(paymentID.String())
-	response, err := uc.Execute(ctx, req)
-
+	_, err := uc.Execute(ctx, req)
 	assert.Error(t, err)
-	assert.Nil(t, response)
 	assert.Contains(t, err.Error(), "payment not found")
 }
 
-// ============================================================
-// TESTS : RefundPaymentUsecase - Règles métier
-// ============================================================
-
 func TestRefundPaymentUsecase_PaymentNotBelongToShop(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry)
-
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
-	shop, _ := tenant.FromContext(ctx)
-
-	// Créer un paiement pour un AUTRE shop
-	otherShopID := uuid.New()
-	wrongShopPayment := createSuccessfulPayment(otherShopID, 50000)
-
-	mockPaymentRepo.EXPECT().
-		FindByID(gomock.Any(), wrongShopPayment.ID).
-		Return(wrongShopPayment, nil)
-
+	wrongShopPayment := createSuccessfulPayment(uuid.New(), 50000)
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), wrongShopPayment.ID).Return(wrongShopPayment, nil)
 	req := createValidRefundRequest(wrongShopPayment.ID.String())
-	response, err := uc.Execute(ctx, req)
-
+	_, err := uc.Execute(ctx, req)
 	assert.Error(t, err)
-	assert.Nil(t, response)
 	assert.Contains(t, err.Error(), "does not belong to current shop")
-	_ = shop
 }
 
-func TestRefundPaymentUsecase_PaymentNotSuccessful(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry)
-
+func TestRefundPaymentUsecase_PaymentNotRefundable(t *testing.T) {
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
-
-	// Créer un paiement PENDING (pas SUCCESS)
 	pendingPayment, _ := entity.NewPayment(shop.ID, uuid.New(), entity.ProviderYengaPay, 50000)
-	// Statut = PENDING (pas SUCCESS)
-
-	mockPaymentRepo.EXPECT().
-		FindByID(gomock.Any(), pendingPayment.ID).
-		Return(pendingPayment, nil)
-
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), pendingPayment.ID).Return(pendingPayment, nil)
 	req := createValidRefundRequest(pendingPayment.ID.String())
-	response, err := uc.Execute(ctx, req)
-
+	_, err := uc.Execute(ctx, req)
 	assert.Error(t, err)
-	assert.Nil(t, response)
-	assert.Contains(t, err.Error(), "only successful payments can be refunded")
+	assert.Contains(t, err.Error(), "only successful or partially refunded payments can be refunded")
 }
 
-func TestRefundPaymentUsecase_RefundAmountExceedsOriginal(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+func TestRefundPaymentUsecase_AlreadyFullyRefunded(t *testing.T) {
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
+	ctx := createTestContextForPayment()
+	shop, _ := tenant.FromContext(ctx)
+	refundedPayment := createSuccessfulPayment(shop.ID, 50000)
+	refundedPayment.MarkRefunded()
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), refundedPayment.ID).Return(refundedPayment, nil)
+	req := createValidRefundRequest(refundedPayment.ID.String())
+	_, err := uc.Execute(ctx, req)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "already been fully refunded")
+}
 
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry)
-
+func TestRefundPaymentUsecase_RefundAmountExceedsRemaining(t *testing.T) {
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 
-	// Créer un paiement réussi de 50000
-	successPayment := createSuccessfulPayment(shop.ID, 50000)
+	partialPayment := createPartiallyRefundedPayment(shop.ID, 50000, 30000)
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), partialPayment.ID).Return(partialPayment, nil)
 
-	mockPaymentRepo.EXPECT().
-		FindByID(gomock.Any(), successPayment.ID).
-		Return(successPayment, nil)
-
-	// Demander un remboursement de 60000 (> 50000)
 	req := &paymentdto.RefundPaymentRequest{
-		PaymentID:   successPayment.ID.String(),
-		AmountCents: 60000, // ❌ Dépasse le montant original
-		Reason:      "Customer request",
+		PaymentID:      partialPayment.ID.String(),
+		AmountCents:    25000,
+		Reason:         "Customer request",
+		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(),
 	}
-
-	response, err := uc.Execute(ctx, req)
-
+	_, err := uc.Execute(ctx, req)
 	assert.Error(t, err)
-	assert.Nil(t, response)
-	assert.Contains(t, err.Error(), "exceeds original payment")
+	assert.Contains(t, err.Error(), "exceeds remaining refundable amount")
 }
 
 // ============================================================
-// TESTS : RefundPaymentUsecase - Provider errors
+// TESTS : Provider errors
 // ============================================================
 
 func TestRefundPaymentUsecase_ProviderNotFound(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry)
-
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
-
 	successPayment := createSuccessfulPayment(shop.ID, 50000)
 
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(successPayment, nil)
 	mockPaymentRepo.EXPECT().
-		FindByID(gomock.Any(), successPayment.ID).
-		Return(successPayment, nil)
+		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, gomock.Any()).
+		Return(nil, nil)
+	mockPaymentRepo.EXPECT().
+		CreatePaymentRefund(gomock.Any(), gomock.Any()).
+		Return(nil)
+	mockPaymentRepo.EXPECT().
+		AddRefundAmount(gomock.Any(), successPayment.ID, int64(50000), entity.PaymentStatusRefunded).
+		Return(true, nil)
 
-	// Mock : Provider non trouvé
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(nil, errors.New("provider not found"))
+	mockRegistry.EXPECT().Get(entity.ProviderYengaPay).Return(nil, errors.New("provider not found"))
+
+	mockPaymentRepo.EXPECT().
+		ReverseRefundAmountAndRecompute(gomock.Any(), successPayment.ID, int64(50000)).
+		Return(true, nil)
+
+	mockPaymentRepo.EXPECT().
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundFailed, gomock.Any()).
+		Return(nil)
 
 	req := createValidRefundRequest(successPayment.ID.String())
-	response, err := uc.Execute(ctx, req)
-
+	_, err := uc.Execute(ctx, req)
 	assert.Error(t, err)
-	assert.Nil(t, response)
 	assert.Contains(t, err.Error(), "provider not found")
 }
 
 func TestRefundPaymentUsecase_ProviderRefundFailed(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry)
-
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
-
 	successPayment := createSuccessfulPayment(shop.ID, 50000)
 
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(successPayment, nil)
 	mockPaymentRepo.EXPECT().
-		FindByID(gomock.Any(), successPayment.ID).
-		Return(successPayment, nil)
+		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, gomock.Any()).
+		Return(nil, nil)
+	mockPaymentRepo.EXPECT().
+		CreatePaymentRefund(gomock.Any(), gomock.Any()).
+		Return(nil)
+	mockPaymentRepo.EXPECT().
+		AddRefundAmount(gomock.Any(), successPayment.ID, int64(50000), entity.PaymentStatusRefunded).
+		Return(true, nil)
 
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
+	mockRegistry.EXPECT().Get(entity.ProviderYengaPay).Return(mockProvider, nil)
 
-	// ✅ CORRIGÉ : Ajout des 2 nouveaux paramètres (customerPhone, operator)
 	mockProvider.EXPECT().
 		Refund(gomock.Any(), "TXN-123", int64(50000), gomock.Any(), gomock.Any()).
-		Return(errors.New("insufficient funds"))
+		Return(&payment.ErrRefundDefinitive{HTTPStatus: 422, Message: "insufficient funds"})
+
+	mockPaymentRepo.EXPECT().
+		ReverseRefundAmountAndRecompute(gomock.Any(), successPayment.ID, int64(50000)).
+		Return(true, nil)
+
+	mockPaymentRepo.EXPECT().
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundFailed, gomock.Any()).
+		Return(nil)
 
 	req := createValidRefundRequest(successPayment.ID.String())
-	response, err := uc.Execute(ctx, req)
-
+	_, err := uc.Execute(ctx, req)
 	assert.Error(t, err)
-	assert.Nil(t, response)
-	assert.Contains(t, err.Error(), "refund failed at provider")
+	assert.Contains(t, err.Error(), "refund rejected by provider")
+}
+
+func TestRefundPaymentUsecase_ProviderRefundUncertain_KeepsReservation(t *testing.T) {
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
+	ctx := createTestContextForPayment()
+	shop, _ := tenant.FromContext(ctx)
+	successPayment := createSuccessfulPayment(shop.ID, 50000)
+
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(successPayment, nil)
+	mockPaymentRepo.EXPECT().
+		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, gomock.Any()).
+		Return(nil, nil)
+	mockPaymentRepo.EXPECT().
+		CreatePaymentRefund(gomock.Any(), gomock.Any()).
+		Return(nil)
+	mockPaymentRepo.EXPECT().
+		AddRefundAmount(gomock.Any(), successPayment.ID, int64(50000), entity.PaymentStatusRefunded).
+		Return(true, nil)
+
+	mockRegistry.EXPECT().Get(entity.ProviderYengaPay).Return(mockProvider, nil)
+
+	mockProvider.EXPECT().
+		Refund(gomock.Any(), "TXN-123", int64(50000), gomock.Any(), gomock.Any()).
+		Return(&payment.ErrRefundUncertain{HTTPStatus: 503, Cause: errors.New("temporary unavailable")})
+
+	mockPaymentRepo.EXPECT().
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundReconciliationRequired, gomock.Any()).
+		Return(nil)
+
+	req := createValidRefundRequest(successPayment.ID.String())
+	_, err := uc.Execute(ctx, req)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "uncertain")
 }
 
 // ============================================================
-// TESTS : RefundPaymentUsecase - Happy paths
+// TESTS : Happy paths
 // ============================================================
 
 func TestRefundPaymentUsecase_Success_FullRefund(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry)
-
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
-
 	successPayment := createSuccessfulPayment(shop.ID, 50000)
+	after := paymentAfterReserve(successPayment, 50000, entity.PaymentStatusRefunded)
 
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(successPayment, nil)
 	mockPaymentRepo.EXPECT().
-		FindByID(gomock.Any(), successPayment.ID).
-		Return(successPayment, nil)
+		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, gomock.Any()).
+		Return(nil, nil)
+	mockPaymentRepo.EXPECT().
+		CreatePaymentRefund(gomock.Any(), gomock.Any()).
+		Return(nil)
+	mockPaymentRepo.EXPECT().
+		AddRefundAmount(gomock.Any(), successPayment.ID, int64(50000), entity.PaymentStatusRefunded).
+		Return(true, nil)
 
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
-
-	// ✅ CORRIGÉ : Ajout des 2 nouveaux paramètres (customerPhone, operator)
+	mockRegistry.EXPECT().Get(entity.ProviderYengaPay).Return(mockProvider, nil)
 	mockProvider.EXPECT().
 		Refund(gomock.Any(), "TXN-123", int64(50000), gomock.Any(), gomock.Any()).
 		Return(nil)
 
-	// Mock : Update réussit
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(after, nil)
+	// 🆕 P0-05 FIX : On attend désormais UpdatePaymentMetadata au lieu de Update
+	mockPaymentRepo.EXPECT().UpdatePaymentMetadata(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 	mockPaymentRepo.EXPECT().
-		Update(gomock.Any(), gomock.Any()).
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
 		Return(nil)
 
 	req := createValidRefundRequest(successPayment.ID.String())
@@ -343,44 +339,150 @@ func TestRefundPaymentUsecase_Success_FullRefund(t *testing.T) {
 }
 
 func TestRefundPaymentUsecase_Success_PartialRefund(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry)
-
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
-
 	successPayment := createSuccessfulPayment(shop.ID, 50000)
+	after := paymentAfterReserve(successPayment, 30000, entity.PaymentStatusPartiallyRefunded)
 
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(successPayment, nil)
 	mockPaymentRepo.EXPECT().
-		FindByID(gomock.Any(), successPayment.ID).
-		Return(successPayment, nil)
+		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, gomock.Any()).
+		Return(nil, nil)
+	mockPaymentRepo.EXPECT().
+		CreatePaymentRefund(gomock.Any(), gomock.Any()).
+		Return(nil)
+	mockPaymentRepo.EXPECT().
+		AddRefundAmount(gomock.Any(), successPayment.ID, int64(30000), entity.PaymentStatusPartiallyRefunded).
+		Return(true, nil)
 
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
-
-	// ✅ CORRIGÉ : Ajout des 2 nouveaux paramètres (customerPhone, operator)
+	mockRegistry.EXPECT().Get(entity.ProviderYengaPay).Return(mockProvider, nil)
 	mockProvider.EXPECT().
 		Refund(gomock.Any(), "TXN-123", int64(30000), gomock.Any(), gomock.Any()).
 		Return(nil)
 
-	// Mock : Update réussit
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(after, nil)
+	// 🆕 P0-05 FIX : On attend désormais UpdatePaymentMetadata au lieu de Update
+	mockPaymentRepo.EXPECT().UpdatePaymentMetadata(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, paymentID uuid.UUID, metadata map[string]interface{}) error {
+		assert.Equal(t, "Partial refund", metadata["last_refund_reason"])
+		assert.Equal(t, int64(30000), metadata["last_refund_amount"])
+		assert.Equal(t, int64(30000), metadata["total_refunded_amount"])
+		return nil
+	})
 	mockPaymentRepo.EXPECT().
-		Update(gomock.Any(), gomock.Any()).
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
 		Return(nil)
 
 	req := &paymentdto.RefundPaymentRequest{
-		PaymentID:   successPayment.ID.String(),
-		AmountCents: 30000, // Remboursement partiel
-		Reason:      "Partial refund",
+		PaymentID:      successPayment.ID.String(),
+		AmountCents:    30000,
+		Reason:         "Partial refund",
+		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(),
 	}
+	response, err := uc.Execute(ctx, req)
 
+	assert.NoError(t, err)
+	assert.NotNil(t, response)
+	assert.Equal(t, entity.PaymentStatusPartiallyRefunded, response.Status)
+}
+
+func TestRefundPaymentUsecase_Success_MultiplePartialRefunds(t *testing.T) {
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
+	ctx := createTestContextForPayment()
+	shop, _ := tenant.FromContext(ctx)
+
+	partialPayment := createPartiallyRefundedPayment(shop.ID, 50000, 20000)
+	after := paymentAfterReserve(partialPayment, 15000, entity.PaymentStatusPartiallyRefunded)
+
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), partialPayment.ID).Return(partialPayment, nil)
+	mockPaymentRepo.EXPECT().
+		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, gomock.Any()).
+		Return(nil, nil)
+	mockPaymentRepo.EXPECT().
+		CreatePaymentRefund(gomock.Any(), gomock.Any()).
+		Return(nil)
+	mockPaymentRepo.EXPECT().
+		AddRefundAmount(gomock.Any(), partialPayment.ID, int64(15000), entity.PaymentStatusPartiallyRefunded).
+		Return(true, nil)
+
+	mockRegistry.EXPECT().Get(entity.ProviderYengaPay).Return(mockProvider, nil)
+	mockProvider.EXPECT().
+		Refund(gomock.Any(), "TXN-123", int64(15000), gomock.Any(), gomock.Any()).
+		Return(nil)
+
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), partialPayment.ID).Return(after, nil)
+	// 🆕 P0-05 FIX : On attend désormais UpdatePaymentMetadata au lieu de Update
+	mockPaymentRepo.EXPECT().UpdatePaymentMetadata(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, paymentID uuid.UUID, metadata map[string]interface{}) error {
+		assert.Equal(t, "Second partial refund", metadata["last_refund_reason"])
+		assert.Equal(t, int64(15000), metadata["last_refund_amount"])
+		assert.Equal(t, int64(35000), metadata["total_refunded_amount"])
+		return nil
+	})
+	mockPaymentRepo.EXPECT().
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
+		Return(nil)
+
+	req := &paymentdto.RefundPaymentRequest{
+		PaymentID:      partialPayment.ID.String(),
+		AmountCents:    15000,
+		Reason:         "Second partial refund",
+		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(),
+	}
+	response, err := uc.Execute(ctx, req)
+
+	assert.NoError(t, err)
+	assert.NotNil(t, response)
+	assert.Equal(t, entity.PaymentStatusPartiallyRefunded, response.Status)
+}
+
+func TestRefundPaymentUsecase_Success_FinalPartialRefundBecomesFull(t *testing.T) {
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
+	ctx := createTestContextForPayment()
+	shop, _ := tenant.FromContext(ctx)
+
+	partialPayment := createPartiallyRefundedPayment(shop.ID, 50000, 20000)
+	after := paymentAfterReserve(partialPayment, 30000, entity.PaymentStatusRefunded)
+
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), partialPayment.ID).Return(partialPayment, nil)
+	mockPaymentRepo.EXPECT().
+		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, gomock.Any()).
+		Return(nil, nil)
+	mockPaymentRepo.EXPECT().
+		CreatePaymentRefund(gomock.Any(), gomock.Any()).
+		Return(nil)
+	mockPaymentRepo.EXPECT().
+		AddRefundAmount(gomock.Any(), partialPayment.ID, int64(30000), entity.PaymentStatusRefunded).
+		Return(true, nil)
+
+	mockRegistry.EXPECT().Get(entity.ProviderYengaPay).Return(mockProvider, nil)
+	mockProvider.EXPECT().
+		Refund(gomock.Any(), "TXN-123", int64(30000), gomock.Any(), gomock.Any()).
+		Return(nil)
+
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), partialPayment.ID).Return(after, nil)
+	// 🆕 P0-05 FIX : On attend désormais UpdatePaymentMetadata au lieu de Update
+	mockPaymentRepo.EXPECT().UpdatePaymentMetadata(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, paymentID uuid.UUID, metadata map[string]interface{}) error {
+		assert.Equal(t, "Final partial refund", metadata["last_refund_reason"])
+		assert.Equal(t, int64(30000), metadata["last_refund_amount"])
+		assert.Equal(t, int64(50000), metadata["total_refunded_amount"])
+		return nil
+	})
+	mockPaymentRepo.EXPECT().
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
+		Return(nil)
+
+	req := &paymentdto.RefundPaymentRequest{
+		PaymentID:      partialPayment.ID.String(),
+		AmountCents:    30000,
+		Reason:         "Final partial refund",
+		IdempotencyKey: "test-idempotency-key-" + uuid.New().String(),
+	}
 	response, err := uc.Execute(ctx, req)
 
 	assert.NoError(t, err)
@@ -389,43 +491,42 @@ func TestRefundPaymentUsecase_Success_PartialRefund(t *testing.T) {
 }
 
 func TestRefundPaymentUsecase_Success_WithMetadata(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-
-	uc := paymentusecase.NewRefundPaymentUsecase(mockPaymentRepo, mockRegistry)
-
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	mockProvider := mockusecase.NewMockProvider(gomock.NewController(t))
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
-
 	successPayment := createSuccessfulPayment(shop.ID, 50000)
+	after := paymentAfterReserve(successPayment, 50000, entity.PaymentStatusRefunded)
 
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(successPayment, nil)
 	mockPaymentRepo.EXPECT().
-		FindByID(gomock.Any(), successPayment.ID).
-		Return(successPayment, nil)
+		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, gomock.Any()).
+		Return(nil, nil)
+	mockPaymentRepo.EXPECT().
+		CreatePaymentRefund(gomock.Any(), gomock.Any()).
+		Return(nil)
+	mockPaymentRepo.EXPECT().
+		AddRefundAmount(gomock.Any(), successPayment.ID, int64(50000), entity.PaymentStatusRefunded).
+		Return(true, nil)
 
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
-
-	// ✅ CORRIGÉ : Ajout des 2 nouveaux paramètres (customerPhone, operator)
+	mockRegistry.EXPECT().Get(entity.ProviderYengaPay).Return(mockProvider, nil)
 	mockProvider.EXPECT().
 		Refund(gomock.Any(), "TXN-123", int64(50000), gomock.Any(), gomock.Any()).
 		Return(nil)
 
-	// Mock : Update avec vérification des métadonnées
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(after, nil)
+	// 🆕 P0-05 FIX : On attend désormais UpdatePaymentMetadata au lieu de Update
+	mockPaymentRepo.EXPECT().UpdatePaymentMetadata(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, paymentID uuid.UUID, metadata map[string]interface{}) error {
+		assert.NotNil(t, metadata)
+		assert.Equal(t, "Customer request", metadata["last_refund_reason"])
+		assert.Equal(t, int64(50000), metadata["last_refund_amount"])
+		assert.Equal(t, int64(50000), metadata["total_refunded_amount"])
+		return nil
+	})
 	mockPaymentRepo.EXPECT().
-		Update(gomock.Any(), gomock.Any()).
-		DoAndReturn(func(ctx context.Context, payment *entity.Payment) error {
-			// Vérifier que les métadonnées de remboursement sont ajoutées
-			assert.NotNil(t, payment.Metadata)
-			assert.Equal(t, "Customer request", payment.Metadata["refund_reason"])
-			assert.Equal(t, int64(50000), payment.Metadata["refund_amount"])
-			return nil
-		})
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
+		Return(nil)
 
 	req := createValidRefundRequest(successPayment.ID.String())
 	response, err := uc.Execute(ctx, req)
@@ -433,4 +534,73 @@ func TestRefundPaymentUsecase_Success_WithMetadata(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, response)
 	assert.Equal(t, entity.PaymentStatusRefunded, response.Status)
+}
+
+func TestRefundPaymentUsecase_ConcurrentReservationRejected(t *testing.T) {
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
+	ctx := createTestContextForPayment()
+	shop, _ := tenant.FromContext(ctx)
+	successPayment := createSuccessfulPayment(shop.ID, 50000)
+
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(successPayment, nil)
+	mockPaymentRepo.EXPECT().
+		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, gomock.Any()).
+		Return(nil, nil)
+	mockPaymentRepo.EXPECT().
+		CreatePaymentRefund(gomock.Any(), gomock.Any()).
+		Return(nil)
+	mockPaymentRepo.EXPECT().
+		AddRefundAmount(gomock.Any(), successPayment.ID, int64(50000), entity.PaymentStatusRefunded).
+		Return(false, nil)
+
+	req := createValidRefundRequest(successPayment.ID.String())
+	_, err := uc.Execute(ctx, req)
+
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds remaining refundable amount")
+}
+
+func TestRefundPaymentUsecase_IdempotencyUniqueViolation_Recovery(t *testing.T) {
+	mockPaymentRepo, mockRegistry, mockTxManager, _ := setupRefundTest(t)
+	uc := paymentusecase.NewLegacyRefundSimulationForTest(mockPaymentRepo, mockRegistry, mockTxManager)
+	ctx := createTestContextForPayment()
+	shop, _ := tenant.FromContext(ctx)
+
+	successPayment := createSuccessfulPayment(shop.ID, 50000)
+	idemKey := "test-idempotency-key-" + uuid.New().String()
+
+	mockPaymentRepo.EXPECT().FindByID(gomock.Any(), successPayment.ID).Return(successPayment, nil)
+	mockPaymentRepo.EXPECT().
+		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, idemKey).
+		Return(nil, nil)
+	mockPaymentRepo.EXPECT().
+		CreatePaymentRefund(gomock.Any(), gomock.Any()).
+		Return(errors.New(`duplicate key value violates unique constraint "uq_payment_refund_idempotency" (23505)`))
+
+	existingRefund := &entity.PaymentRefund{
+		PaymentID:      successPayment.ID,
+		AmountCents:    50000,
+		Status:         entity.PaymentRefundCompleted,
+		IdempotencyKey: idemKey,
+	}
+	mockPaymentRepo.EXPECT().
+		FindPaymentRefundByIdempotency(gomock.Any(), shop.ID, idemKey).
+		Return(existingRefund, nil)
+	mockPaymentRepo.EXPECT().
+		FindByID(gomock.Any(), successPayment.ID).
+		Return(successPayment, nil)
+
+	req := &paymentdto.RefundPaymentRequest{
+		PaymentID:      successPayment.ID.String(),
+		AmountCents:    50000,
+		Reason:         "Customer request",
+		IdempotencyKey: idemKey,
+	}
+
+	response, err := uc.Execute(ctx, req)
+
+	assert.NoError(t, err)
+	assert.NotNil(t, response)
+	assert.Equal(t, entity.PaymentStatusSuccess, response.Status)
 }

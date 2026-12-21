@@ -2,36 +2,58 @@ package authrefreshrepositoryinfra
 
 import (
 	authentity "Goshop/domain/auth_entity"
+	"Goshop/domain/repository"
 	authrepository "Goshop/domain/repository/auth_repository"
+	"context"
 	"database/sql"
+	"fmt"
 	"time"
 )
 
 type RefreshSessionPostgres struct {
 	db *sql.DB
+	tx repository.Tx
 }
 
 func NewRefreshSessionPostgres(db *sql.DB) authrepository.RefreshSessionRepository {
 	return &RefreshSessionPostgres{db: db}
 }
 
+func (r *RefreshSessionPostgres) WithTX(tx repository.Tx) authrepository.RefreshSessionRepository {
+	return &RefreshSessionPostgres{db: r.db, tx: tx}
+}
+
+func (r *RefreshSessionPostgres) execContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
+	if r.tx != nil {
+		return r.tx.ExecContext(ctx, query, args...)
+	}
+	return r.db.ExecContext(ctx, query, args...)
+}
+
+func (r *RefreshSessionPostgres) queryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row {
+	if r.tx != nil {
+		return r.tx.QueryRowContext(ctx, query, args...)
+	}
+	return r.db.QueryRowContext(ctx, query, args...)
+}
+
 func (r *RefreshSessionPostgres) Create(session *authentity.RefreshSession) error {
 	query := `
-	INSERT INTO refresh_sessions (id, user_id, expires_at, revoked, created_at)
-	VALUES ($1, $2, $3, $4, $5)
-	ON CONFLICT (id) DO UPDATE SET revoked = EXCLUDED.revoked, expires_at = EXCLUDED.expires_at
+		INSERT INTO refresh_sessions (id, user_id, expires_at, revoked, created_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (id) DO UPDATE SET revoked = EXCLUDED.revoked, expires_at = EXCLUDED.expires_at
 	`
-	_, err := r.db.Exec(query, session.ID, session.UserID, session.ExpiresAt.UTC(), session.Revoked, session.CreatedAt.UTC())
+	_, err := r.execContext(context.Background(), query, session.ID, session.UserID, session.ExpiresAt.UTC(), session.Revoked, session.CreatedAt.UTC())
 	return err
 }
 
 func (r *RefreshSessionPostgres) FindByID(id string) (*authentity.RefreshSession, error) {
 	query := `
-	SELECT id, user_id, expires_at, revoked, created_at
-	FROM refresh_sessions
-	WHERE id = $1
+		SELECT id, user_id, expires_at, revoked, created_at
+		FROM refresh_sessions
+		WHERE id = $1
 	`
-	row := r.db.QueryRow(query, id)
+	row := r.queryRowContext(context.Background(), query, id)
 	var s authentity.RefreshSession
 	var expiresAt time.Time
 	var createdAt time.Time
@@ -45,8 +67,22 @@ func (r *RefreshSessionPostgres) FindByID(id string) (*authentity.RefreshSession
 
 func (r *RefreshSessionPostgres) Revoke(id string) error {
 	query := `
-	UPDATE refresh_sessions SET revoked = true WHERE id = $1
+		UPDATE refresh_sessions
+		SET revoked = true
+		WHERE id = $1
+		  AND revoked = false
+		  AND expires_at > NOW()
 	`
-	_, err := r.db.Exec(query, id)
-	return err
+	res, err := r.execContext(context.Background(), query, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("refresh session not found, already revoked, or expired: %s", id)
+	}
+	return nil
 }

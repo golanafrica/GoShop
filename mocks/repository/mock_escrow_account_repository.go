@@ -101,6 +101,21 @@ func (mr *MockEscrowAccountRepositoryMockRecorder) FindByID(ctx, id any) *gomock
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindByID", reflect.TypeOf((*MockEscrowAccountRepository)(nil).FindByID), ctx, id)
 }
 
+// FindByIDForUpdate mocks base method.
+func (m *MockEscrowAccountRepository) FindByIDForUpdate(ctx context.Context, id string) (*entity.EscrowAccount, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FindByIDForUpdate", ctx, id)
+	ret0, _ := ret[0].(*entity.EscrowAccount)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FindByIDForUpdate indicates an expected call of FindByIDForUpdate.
+func (mr *MockEscrowAccountRepositoryMockRecorder) FindByIDForUpdate(ctx, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindByIDForUpdate", reflect.TypeOf((*MockEscrowAccountRepository)(nil).FindByIDForUpdate), ctx, id)
+}
+
 // FindByOrderID mocks base method.
 func (m *MockEscrowAccountRepository) FindByOrderID(ctx context.Context, orderID string) (*entity.EscrowAccount, error) {
 	m.ctrl.T.Helper()

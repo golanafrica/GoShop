@@ -77,7 +77,9 @@ type Provider interface {
 	// ValidateWebhook valide et parse un webhook reçu
 	ValidateWebhook(ctx context.Context, payload []byte, signature string) (*WebhookEvent, error)
 
-	// Refund initie un remboursement vers le client (via Cash-Out dynamique)
+	// Refund is a legacy/test compatibility method, not a qualified refund
+	// dispatch capability. New refund evidence uses RefundEvidenceRegistry;
+	// never infer payout safety from availability or an ordinary provider.
 	Refund(ctx context.Context, providerRef string, amountCents int64, customerPhone string, operator string) error
 
 	// IsAvailable vérifie si le provider est disponible

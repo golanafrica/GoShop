@@ -3,6 +3,9 @@ package merchantkycusecase_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +28,79 @@ import (
 // HELPERS
 // ============================================================
 
+// setupTempUploads crée un répertoire uploads temporaire
+func setupTempUploads(t *testing.T) string {
+	t.Helper()
+	tempDir := t.TempDir()
+	uploadsDir := filepath.Join(tempDir, "uploads")
+	if err := os.MkdirAll(uploadsDir, 0755); err != nil {
+		t.Fatalf("failed to create uploads dir: %v", err)
+	}
+
+	originalWd, _ := os.Getwd()
+
+	if err := os.Chdir(tempDir); err != nil {
+		t.Fatalf("failed to change working directory: %v", err)
+	}
+
+	t.Cleanup(func() {
+		os.Chdir(originalWd)
+	})
+
+	return uploadsDir
+}
+
+// createMerchantKYCFile cree un fichier sous uploads/kyc/merchant/{shopID}/
+func createMerchantKYCFile(t *testing.T, shopID, filename string) string {
+	t.Helper()
+	dir := filepath.Join("uploads", "kyc", "merchant", shopID)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	diskPath := filepath.Join(dir, filename)
+
+	var content []byte
+	ext := strings.ToLower(filepath.Ext(filename))
+	switch ext {
+	case ".jpg", ".jpeg":
+		content = []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10}
+		content = append(content, []byte("JFIF test jpeg payload")...)
+	case ".png":
+		content = []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
+		content = append(content, []byte("test png payload")...)
+	case ".pdf":
+		content = []byte("%PDF-1.4\n% test pdf payload\n%%EOF\n")
+	default:
+		content = []byte("test file content for KYC testing")
+	}
+
+	if err := os.WriteFile(diskPath, content, 0644); err != nil {
+		t.Fatalf("write %s: %v", diskPath, err)
+	}
+	return "uploads/kyc/merchant/" + shopID + "/" + filename
+}
+
+// createValidDocuments documents valides sous le path canonique du shop
+func createValidDocuments(t *testing.T, shopID string) []merchantkycusecase.DocumentInput {
+	t.Helper()
+	return []merchantkycusecase.DocumentInput{
+		{
+			DocumentType:  "identity_card",
+			FilePath:      createMerchantKYCFile(t, shopID, "id_card.jpg"),
+			FileName:      "id_card.jpg",
+			FileSizeBytes: 1024 * 1024,
+			MimeType:      "image/jpeg",
+		},
+		{
+			DocumentType:  "business_registry",
+			FilePath:      createMerchantKYCFile(t, shopID, "registry.pdf"),
+			FileName:      "registry.pdf",
+			FileSizeBytes: 2 * 1024 * 1024,
+			MimeType:      "application/pdf",
+		},
+	}
+}
+
 // createActiveShopForSubmit crée un shop actif pour les tests submit
 func createActiveShopForSubmit() *entity.Shop {
 	return &entity.Shop{
@@ -41,23 +117,50 @@ func createActiveShopForSubmit() *entity.Shop {
 	}
 }
 
-// createValidDocuments crée des documents valides pour les tests
-func createValidDocuments() []merchantkycusecase.DocumentInput {
-	return []merchantkycusecase.DocumentInput{
-		{
-			DocumentType:  "identity_card",
-			FilePath:      "/uploads/id_card.jpg",
-			FileName:      "id_card.jpg",
-			FileSizeBytes: 1024 * 1024, // 1 MB
-			MimeType:      "image/jpeg",
-		},
-		{
-			DocumentType:  "business_registry",
-			FilePath:      "/uploads/registry.pdf",
-			FileName:      "registry.pdf",
-			FileSizeBytes: 2 * 1024 * 1024, // 2 MB
-			MimeType:      "application/pdf",
-		},
+// testContext contient tous les mocks nécessaires pour les tests
+type testContext struct {
+	ctrl      *gomock.Controller
+	shopRepo  *mockrepo.MockShopRepository
+	kycRepo   *mockrepo.MockShopKYCDocumentRepository
+	txManager *mockrepo.MockTxManager
+	tx        *mockrepo.MockTx
+	uc        *merchantkycusecase.SubmitMerchantKYCUsecase
+}
+
+// setupTest initialise tous les mocks et le usecase
+func setupTest(t *testing.T, transactional bool) *testContext {
+	ctrl := gomock.NewController(t)
+
+	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
+	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
+	mockTxManager := mockrepo.NewMockTxManager(ctrl)
+	mockTx := mockrepo.NewMockTx(ctrl)
+
+	if transactional {
+		mockTxManager.EXPECT().
+			BeginTx(gomock.Any()).
+			Return(mockTx, nil).
+			AnyTimes()
+
+		mockTx.EXPECT().
+			Rollback().
+			Return(nil).
+			AnyTimes()
+	}
+
+	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(
+		mockShopRepo,
+		mockKycRepo,
+		mockTxManager,
+	)
+
+	return &testContext{
+		ctrl:      ctrl,
+		shopRepo:  mockShopRepo,
+		kycRepo:   mockKycRepo,
+		txManager: mockTxManager,
+		tx:        mockTx,
+		uc:        uc,
 	}
 }
 
@@ -66,21 +169,16 @@ func createValidDocuments() []merchantkycusecase.DocumentInput {
 // ============================================================
 
 func TestSubmitMerchantKYCUsecase_MultiTenantError(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	tc := setupTest(t, false)
+	defer tc.ctrl.Finish()
 
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
-
-	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(mockShopRepo, mockKycRepo)
-
-	// Contexte SANS tenant
+	setupTempUploads(t)
 	ctx := context.Background()
 	req := &merchantkycusecase.SubmitMerchantKYCRequest{
-		Documents: createValidDocuments(),
+		Documents: createValidDocuments(t, uuid.New().String()),
 	}
 
-	response, err := uc.Execute(ctx, req)
+	response, err := tc.uc.Execute(ctx, req)
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
@@ -92,23 +190,19 @@ func TestSubmitMerchantKYCUsecase_MultiTenantError(t *testing.T) {
 // ============================================================
 
 func TestSubmitMerchantKYCUsecase_ShopInactive(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	tc := setupTest(t, false)
+	defer tc.ctrl.Finish()
 
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
-
-	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(mockShopRepo, mockKycRepo)
-
+	setupTempUploads(t)
 	shop := createActiveShopForSubmit()
-	shop.IsActive = false // ❌ Inactif
+	shop.IsActive = false
 	ctx := tenant.WithTenant(context.Background(), shop)
 
 	req := &merchantkycusecase.SubmitMerchantKYCRequest{
-		Documents: createValidDocuments(),
+		Documents: createValidDocuments(t, shop.ID.String()),
 	}
 
-	response, err := uc.Execute(ctx, req)
+	response, err := tc.uc.Execute(ctx, req)
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
@@ -116,23 +210,19 @@ func TestSubmitMerchantKYCUsecase_ShopInactive(t *testing.T) {
 }
 
 func TestSubmitMerchantKYCUsecase_KYCAlreadyVerified(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	tc := setupTest(t, false)
+	defer tc.ctrl.Finish()
 
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
-
-	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(mockShopRepo, mockKycRepo)
-
+	setupTempUploads(t)
 	shop := createActiveShopForSubmit()
-	shop.KYCStatus = entity.ShopKYCStatusVerified // ❌ Déjà vérifié
+	shop.KYCStatus = entity.ShopKYCStatusVerified
 	ctx := tenant.WithTenant(context.Background(), shop)
 
 	req := &merchantkycusecase.SubmitMerchantKYCRequest{
-		Documents: createValidDocuments(),
+		Documents: createValidDocuments(t, shop.ID.String()),
 	}
 
-	response, err := uc.Execute(ctx, req)
+	response, err := tc.uc.Execute(ctx, req)
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
@@ -144,22 +234,17 @@ func TestSubmitMerchantKYCUsecase_KYCAlreadyVerified(t *testing.T) {
 // ============================================================
 
 func TestSubmitMerchantKYCUsecase_NoDocuments(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
-
-	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(mockShopRepo, mockKycRepo)
+	tc := setupTest(t, false)
+	defer tc.ctrl.Finish()
 
 	shop := createActiveShopForSubmit()
 	ctx := tenant.WithTenant(context.Background(), shop)
 
 	req := &merchantkycusecase.SubmitMerchantKYCRequest{
-		Documents: []merchantkycusecase.DocumentInput{}, // ❌ Vide
+		Documents: []merchantkycusecase.DocumentInput{},
 	}
 
-	response, err := uc.Execute(ctx, req)
+	response, err := tc.uc.Execute(ctx, req)
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
@@ -167,23 +252,18 @@ func TestSubmitMerchantKYCUsecase_NoDocuments(t *testing.T) {
 }
 
 func TestSubmitMerchantKYCUsecase_TooManyDocuments(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	tc := setupTest(t, false)
+	defer tc.ctrl.Finish()
 
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
-
-	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(mockShopRepo, mockKycRepo)
-
+	setupTempUploads(t)
 	shop := createActiveShopForSubmit()
 	ctx := tenant.WithTenant(context.Background(), shop)
 
-	// 11 documents (> max 10)
 	docs := make([]merchantkycusecase.DocumentInput, 11)
 	for i := 0; i < 11; i++ {
 		docs[i] = merchantkycusecase.DocumentInput{
 			DocumentType:  "identity_card",
-			FilePath:      "/uploads/doc.jpg",
+			FilePath:      createMerchantKYCFile(t, shop.ID.String(), "doc.jpg"),
 			FileName:      "doc.jpg",
 			FileSizeBytes: 1024,
 			MimeType:      "image/jpeg",
@@ -194,7 +274,7 @@ func TestSubmitMerchantKYCUsecase_TooManyDocuments(t *testing.T) {
 		Documents: docs,
 	}
 
-	response, err := uc.Execute(ctx, req)
+	response, err := tc.uc.Execute(ctx, req)
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
@@ -202,30 +282,33 @@ func TestSubmitMerchantKYCUsecase_TooManyDocuments(t *testing.T) {
 }
 
 func TestSubmitMerchantKYCUsecase_InvalidDocumentType(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	tc := setupTest(t, false)
+	defer tc.ctrl.Finish()
 
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
-
-	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(mockShopRepo, mockKycRepo)
-
+	setupTempUploads(t)
 	shop := createActiveShopForSubmit()
 	ctx := tenant.WithTenant(context.Background(), shop)
 
 	req := &merchantkycusecase.SubmitMerchantKYCRequest{
 		Documents: []merchantkycusecase.DocumentInput{
 			{
-				DocumentType:  "invalid_type", // ❌ Invalide
-				FilePath:      "/uploads/doc.jpg",
+				DocumentType:  "invalid_type",
+				FilePath:      createMerchantKYCFile(t, shop.ID.String(), "doc.jpg"),
 				FileName:      "doc.jpg",
 				FileSizeBytes: 1024,
 				MimeType:      "image/jpeg",
 			},
+			{
+				DocumentType:  "business_registry",
+				FilePath:      createMerchantKYCFile(t, shop.ID.String(), "registry.pdf"),
+				FileName:      "registry.pdf",
+				FileSizeBytes: 1024,
+				MimeType:      "application/pdf",
+			},
 		},
 	}
 
-	response, err := uc.Execute(ctx, req)
+	response, err := tc.uc.Execute(ctx, req)
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
@@ -233,14 +316,10 @@ func TestSubmitMerchantKYCUsecase_InvalidDocumentType(t *testing.T) {
 }
 
 func TestSubmitMerchantKYCUsecase_FileTooLarge(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	tc := setupTest(t, false)
+	defer tc.ctrl.Finish()
 
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
-
-	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(mockShopRepo, mockKycRepo)
-
+	setupTempUploads(t)
 	shop := createActiveShopForSubmit()
 	ctx := tenant.WithTenant(context.Background(), shop)
 
@@ -248,14 +327,14 @@ func TestSubmitMerchantKYCUsecase_FileTooLarge(t *testing.T) {
 		Documents: []merchantkycusecase.DocumentInput{
 			{
 				DocumentType:  "identity_card",
-				FilePath:      "/uploads/large.jpg",
+				FilePath:      createMerchantKYCFile(t, shop.ID.String(), "large.jpg"),
 				FileName:      "large.jpg",
-				FileSizeBytes: 6 * 1024 * 1024, // ❌ 6 MB (> max 5 MB)
+				FileSizeBytes: 6 * 1024 * 1024,
 				MimeType:      "image/jpeg",
 			},
 			{
 				DocumentType:  "business_registry",
-				FilePath:      "/uploads/registry.pdf",
+				FilePath:      createMerchantKYCFile(t, shop.ID.String(), "registry.pdf"),
 				FileName:      "registry.pdf",
 				FileSizeBytes: 1024,
 				MimeType:      "application/pdf",
@@ -263,7 +342,7 @@ func TestSubmitMerchantKYCUsecase_FileTooLarge(t *testing.T) {
 		},
 	}
 
-	response, err := uc.Execute(ctx, req)
+	response, err := tc.uc.Execute(ctx, req)
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
@@ -271,14 +350,10 @@ func TestSubmitMerchantKYCUsecase_FileTooLarge(t *testing.T) {
 }
 
 func TestSubmitMerchantKYCUsecase_InvalidMimeType(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	tc := setupTest(t, false)
+	defer tc.ctrl.Finish()
 
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
-
-	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(mockShopRepo, mockKycRepo)
-
+	setupTempUploads(t)
 	shop := createActiveShopForSubmit()
 	ctx := tenant.WithTenant(context.Background(), shop)
 
@@ -286,14 +361,14 @@ func TestSubmitMerchantKYCUsecase_InvalidMimeType(t *testing.T) {
 		Documents: []merchantkycusecase.DocumentInput{
 			{
 				DocumentType:  "identity_card",
-				FilePath:      "/uploads/doc.exe",
+				FilePath:      createMerchantKYCFile(t, shop.ID.String(), "doc.exe"),
 				FileName:      "doc.exe",
 				FileSizeBytes: 1024,
-				MimeType:      "application/exe", // ❌ Invalide
+				MimeType:      "application/exe",
 			},
 			{
 				DocumentType:  "business_registry",
-				FilePath:      "/uploads/registry.pdf",
+				FilePath:      createMerchantKYCFile(t, shop.ID.String(), "registry.pdf"),
 				FileName:      "registry.pdf",
 				FileSizeBytes: 1024,
 				MimeType:      "application/pdf",
@@ -301,7 +376,7 @@ func TestSubmitMerchantKYCUsecase_InvalidMimeType(t *testing.T) {
 		},
 	}
 
-	response, err := uc.Execute(ctx, req)
+	response, err := tc.uc.Execute(ctx, req)
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
@@ -309,23 +384,18 @@ func TestSubmitMerchantKYCUsecase_InvalidMimeType(t *testing.T) {
 }
 
 func TestSubmitMerchantKYCUsecase_MissingIdentityDocument(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	tc := setupTest(t, false)
+	defer tc.ctrl.Finish()
 
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
-
-	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(mockShopRepo, mockKycRepo)
-
+	setupTempUploads(t)
 	shop := createActiveShopForSubmit()
 	ctx := tenant.WithTenant(context.Background(), shop)
 
-	// Seulement business_registry, pas d'identity
 	req := &merchantkycusecase.SubmitMerchantKYCRequest{
 		Documents: []merchantkycusecase.DocumentInput{
 			{
 				DocumentType:  "business_registry",
-				FilePath:      "/uploads/registry.pdf",
+				FilePath:      createMerchantKYCFile(t, shop.ID.String(), "registry.pdf"),
 				FileName:      "registry.pdf",
 				FileSizeBytes: 1024,
 				MimeType:      "application/pdf",
@@ -333,7 +403,7 @@ func TestSubmitMerchantKYCUsecase_MissingIdentityDocument(t *testing.T) {
 		},
 	}
 
-	response, err := uc.Execute(ctx, req)
+	response, err := tc.uc.Execute(ctx, req)
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
@@ -341,23 +411,18 @@ func TestSubmitMerchantKYCUsecase_MissingIdentityDocument(t *testing.T) {
 }
 
 func TestSubmitMerchantKYCUsecase_MissingBusinessRegistry(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	tc := setupTest(t, false)
+	defer tc.ctrl.Finish()
 
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
-
-	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(mockShopRepo, mockKycRepo)
-
+	setupTempUploads(t)
 	shop := createActiveShopForSubmit()
 	ctx := tenant.WithTenant(context.Background(), shop)
 
-	// Seulement identity_card, pas de business_registry
 	req := &merchantkycusecase.SubmitMerchantKYCRequest{
 		Documents: []merchantkycusecase.DocumentInput{
 			{
 				DocumentType:  "identity_card",
-				FilePath:      "/uploads/id_card.jpg",
+				FilePath:      createMerchantKYCFile(t, shop.ID.String(), "id_card.jpg"),
 				FileName:      "id_card.jpg",
 				FileSizeBytes: 1024,
 				MimeType:      "image/jpeg",
@@ -365,7 +430,7 @@ func TestSubmitMerchantKYCUsecase_MissingBusinessRegistry(t *testing.T) {
 		},
 	}
 
-	response, err := uc.Execute(ctx, req)
+	response, err := tc.uc.Execute(ctx, req)
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
@@ -373,48 +438,41 @@ func TestSubmitMerchantKYCUsecase_MissingBusinessRegistry(t *testing.T) {
 }
 
 // ============================================================
-// TESTS : SubmitMerchantKYCUsecase - Repository errors
+// TESTS : SubmitMerchantKYCUsecase - Repository errors (avec transaction)
 // ============================================================
 
 func TestSubmitMerchantKYCUsecase_UpdateKYCStatusError(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	tc := setupTest(t, true)
+	defer tc.ctrl.Finish()
 
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
-
-	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(mockShopRepo, mockKycRepo)
-
+	setupTempUploads(t)
 	shop := createActiveShopForSubmit()
 	ctx := tenant.WithTenant(context.Background(), shop)
 
-	// Mock : WithTX retourne les mêmes mocks
-	mockShopRepo.EXPECT().
+	tc.shopRepo.EXPECT().
 		WithTX(gomock.Any()).
-		Return(mockShopRepo).
+		Return(tc.shopRepo).
 		AnyTimes()
 
-	mockKycRepo.EXPECT().
+	tc.kycRepo.EXPECT().
 		WithTX(gomock.Any()).
-		Return(mockKycRepo).
+		Return(tc.kycRepo).
 		AnyTimes()
 
-	// Mock : Create des documents réussit
-	mockKycRepo.EXPECT().
+	tc.kycRepo.EXPECT().
 		Create(gomock.Any(), gomock.Any()).
 		Return(nil).
 		Times(2)
 
-	// Mock : UpdateKYCStatus échoue
-	mockShopRepo.EXPECT().
+	tc.shopRepo.EXPECT().
 		UpdateKYCStatus(gomock.Any(), shop.ID, entity.ShopKYCStatusPending, "", nil).
 		Return(errors.New("database error"))
 
 	req := &merchantkycusecase.SubmitMerchantKYCRequest{
-		Documents: createValidDocuments(),
+		Documents: createValidDocuments(t, shop.ID.String()),
 	}
 
-	response, err := uc.Execute(ctx, req)
+	response, err := tc.uc.Execute(ctx, req)
 
 	assert.Error(t, err)
 	assert.Nil(t, response)
@@ -422,45 +480,40 @@ func TestSubmitMerchantKYCUsecase_UpdateKYCStatusError(t *testing.T) {
 }
 
 // ============================================================
-// TESTS : SubmitMerchantKYCUsecase - Happy paths
+// TESTS : SubmitMerchantKYCUsecase - Happy paths (avec transaction)
 // ============================================================
 
 func TestSubmitMerchantKYCUsecase_Success_FirstSubmission(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	tc := setupTest(t, true)
+	defer tc.ctrl.Finish()
 
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
-
-	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(mockShopRepo, mockKycRepo)
-
+	setupTempUploads(t)
 	shop := createActiveShopForSubmit()
-	shop.KYCSubmissionsCount = 0 // Première soumission
+	shop.KYCSubmissionsCount = 0
 	ctx := tenant.WithTenant(context.Background(), shop)
 
-	// Mock : WithTX retourne les mêmes mocks
-	mockShopRepo.EXPECT().
+	tc.tx.EXPECT().Rollback().Return(nil).Times(0)
+	tc.tx.EXPECT().Commit().Return(nil).Times(1)
+
+	tc.shopRepo.EXPECT().
 		WithTX(gomock.Any()).
-		Return(mockShopRepo).
+		Return(tc.shopRepo).
 		AnyTimes()
 
-	mockKycRepo.EXPECT().
+	tc.kycRepo.EXPECT().
 		WithTX(gomock.Any()).
-		Return(mockKycRepo).
+		Return(tc.kycRepo).
 		AnyTimes()
 
-	// Mock : Create des documents réussit (2 documents)
-	mockKycRepo.EXPECT().
+	tc.kycRepo.EXPECT().
 		Create(gomock.Any(), gomock.Any()).
 		Return(nil).
 		Times(2)
 
-	// Mock : UpdateKYCStatus réussit
-	mockShopRepo.EXPECT().
+	tc.shopRepo.EXPECT().
 		UpdateKYCStatus(gomock.Any(), shop.ID, entity.ShopKYCStatusPending, "", nil).
 		Return(nil)
 
-	// Mock : FindByID pour récupérer le shop mis à jour
 	now := time.Now()
 	updatedShop := createActiveShopForSubmit()
 	updatedShop.ID = shop.ID
@@ -468,20 +521,19 @@ func TestSubmitMerchantKYCUsecase_Success_FirstSubmission(t *testing.T) {
 	updatedShop.KYCSubmittedAt = &now
 	updatedShop.KYCSubmissionsCount = 1
 
-	mockShopRepo.EXPECT().
+	tc.shopRepo.EXPECT().
 		FindByID(gomock.Any(), shop.ID).
 		Return(updatedShop, nil)
 
-	// Mock : CountByShopID pour compter les documents
-	mockKycRepo.EXPECT().
+	tc.kycRepo.EXPECT().
 		CountByShopID(gomock.Any(), shop.ID).
 		Return(2, nil)
 
 	req := &merchantkycusecase.SubmitMerchantKYCRequest{
-		Documents: createValidDocuments(),
+		Documents: createValidDocuments(t, shop.ID.String()),
 	}
 
-	response, err := uc.Execute(ctx, req)
+	response, err := tc.uc.Execute(ctx, req)
 
 	assert.NoError(t, err)
 	assert.NotNil(t, response)
@@ -495,47 +547,41 @@ func TestSubmitMerchantKYCUsecase_Success_FirstSubmission(t *testing.T) {
 }
 
 func TestSubmitMerchantKYCUsecase_Success_Resubmission(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	tc := setupTest(t, true)
+	defer tc.ctrl.Finish()
 
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockKycRepo := mockrepo.NewMockShopKYCDocumentRepository(ctrl)
-
-	uc := merchantkycusecase.NewSubmitMerchantKYCUsecase(mockShopRepo, mockKycRepo)
-
+	setupTempUploads(t)
 	shop := createActiveShopForSubmit()
-	shop.KYCStatus = entity.ShopKYCStatusRejected // Rejeté précédemment
-	shop.KYCSubmissionsCount = 1                  // Re-soumission
+	shop.KYCStatus = entity.ShopKYCStatusRejected
+	shop.KYCSubmissionsCount = 1
 	ctx := tenant.WithTenant(context.Background(), shop)
 
-	// Mock : WithTX retourne les mêmes mocks
-	mockShopRepo.EXPECT().
+	tc.tx.EXPECT().Rollback().Return(nil).Times(0)
+	tc.tx.EXPECT().Commit().Return(nil).Times(1)
+
+	tc.shopRepo.EXPECT().
 		WithTX(gomock.Any()).
-		Return(mockShopRepo).
+		Return(tc.shopRepo).
 		AnyTimes()
 
-	mockKycRepo.EXPECT().
+	tc.kycRepo.EXPECT().
 		WithTX(gomock.Any()).
-		Return(mockKycRepo).
+		Return(tc.kycRepo).
 		AnyTimes()
 
-	// Mock : DeleteByShopID pour supprimer les anciens documents
-	mockKycRepo.EXPECT().
+	tc.kycRepo.EXPECT().
 		DeleteByShopID(gomock.Any(), shop.ID).
 		Return(nil)
 
-	// Mock : Create des nouveaux documents (2 documents)
-	mockKycRepo.EXPECT().
+	tc.kycRepo.EXPECT().
 		Create(gomock.Any(), gomock.Any()).
 		Return(nil).
 		Times(2)
 
-	// Mock : UpdateKYCStatus réussit
-	mockShopRepo.EXPECT().
+	tc.shopRepo.EXPECT().
 		UpdateKYCStatus(gomock.Any(), shop.ID, entity.ShopKYCStatusPending, "", nil).
 		Return(nil)
 
-	// Mock : FindByID pour récupérer le shop mis à jour
 	now := time.Now()
 	updatedShop := createActiveShopForSubmit()
 	updatedShop.ID = shop.ID
@@ -543,20 +589,19 @@ func TestSubmitMerchantKYCUsecase_Success_Resubmission(t *testing.T) {
 	updatedShop.KYCSubmittedAt = &now
 	updatedShop.KYCSubmissionsCount = 2
 
-	mockShopRepo.EXPECT().
+	tc.shopRepo.EXPECT().
 		FindByID(gomock.Any(), shop.ID).
 		Return(updatedShop, nil)
 
-	// Mock : CountByShopID pour compter les documents
-	mockKycRepo.EXPECT().
+	tc.kycRepo.EXPECT().
 		CountByShopID(gomock.Any(), shop.ID).
 		Return(2, nil)
 
 	req := &merchantkycusecase.SubmitMerchantKYCRequest{
-		Documents: createValidDocuments(),
+		Documents: createValidDocuments(t, shop.ID.String()),
 	}
 
-	response, err := uc.Execute(ctx, req)
+	response, err := tc.uc.Execute(ctx, req)
 
 	assert.NoError(t, err)
 	assert.NotNil(t, response)
@@ -566,18 +611,47 @@ func TestSubmitMerchantKYCUsecase_Success_Resubmission(t *testing.T) {
 }
 
 // ============================================================
-// TEST : Helper strPtr (si pas déjà défini)
+// TEST J3 : Rejet des chemins étrangers (Anti-IDOR Storage)
 // ============================================================
+
+func TestSubmitMerchantKYCUsecase_RejectForeignShopPath(t *testing.T) {
+	tc := setupTest(t, false)
+	defer tc.ctrl.Finish()
+
+	setupTempUploads(t)
+	shop := createActiveShopForSubmit()
+	otherShopID := uuid.New().String()
+	ctx := tenant.WithTenant(context.Background(), shop)
+
+	req := &merchantkycusecase.SubmitMerchantKYCRequest{
+		Documents: []merchantkycusecase.DocumentInput{
+			{
+				DocumentType:  "identity_card",
+				FilePath:      createMerchantKYCFile(t, otherShopID, "id_card.jpg"),
+				FileName:      "id_card.jpg",
+				FileSizeBytes: 1024,
+				MimeType:      "image/jpeg",
+			},
+			{
+				DocumentType:  "business_registry",
+				FilePath:      createMerchantKYCFile(t, otherShopID, "registry.pdf"),
+				FileName:      "registry.pdf",
+				FileSizeBytes: 1024,
+				MimeType:      "application/pdf",
+			},
+		},
+	}
+
+	resp, err := tc.uc.Execute(ctx, req)
+	assert.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Contains(t, err.Error(), "file path must be under")
+}
 
 func strPtrSubmit(s string) *string {
 	return &s
 }
 
-// ============================================================
-// TEST : Vérification interface ShopRepository
-// ============================================================
-
 func TestShopRepositoryInterface_WithTX(t *testing.T) {
-	// Vérifie que ShopRepository implémente l'interface WithTX
 	var _ repository.ShopRepository = (*mockrepo.MockShopRepository)(nil)
 }

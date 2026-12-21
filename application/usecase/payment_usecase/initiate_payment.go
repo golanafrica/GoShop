@@ -2,6 +2,7 @@ package paymentusecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -114,15 +115,18 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 		}
 	}
 
-	// 7. Sauvegarder en statut PENDING
-	if err := uc.paymentRepo.Create(ctx, newPayment); err != nil {
-		return nil, fmt.Errorf("save payment: %w", err)
-	}
-
-	// 8. Récupérer le provider
+	// 7. Check availability before persistence: a disabled/unqualified
+	// provider must not leave an orphan PENDING payment. This does not
+	// initiate a PSP transaction.
 	provider, err := uc.registry.GetAvailable(ctx, req.Provider)
 	if err != nil {
 		return nil, fmt.Errorf("provider not available: %w", err)
+	}
+
+	// 8. Persist before actually initiating the external payment. Once a
+	// call may have been made, existing uncertain-init recovery still applies.
+	if err := uc.paymentRepo.Create(ctx, newPayment); err != nil {
+		return nil, fmt.Errorf("save payment: %w", err)
 	}
 
 	// 9. Initier le paiement auprès du provider
@@ -149,6 +153,43 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 
 	providerResp, err := provider.InitiatePayment(ctx, providerReq)
 	if err != nil {
+		// 🛡️ PR 4 AUDIT : Gestion intelligente des erreurs prestataire
+		var initUnknown *payment.ErrPaymentInitUnknown
+		var initDefinitive *payment.ErrPaymentInitDefinitive
+
+		if errors.As(err, &initUnknown) {
+			// Résultat incertain (5xx, timeout, réseau). NE PAS marquer comme FAILED.
+			// Le prestataire a peut-être accepté la demande. On laisse en PENDING/PROCESSING
+			// pour que le scheduler de réconciliation puisse interroger le statut plus tard.
+			logger.Error().Err(err).
+				Str("payment_id", newPayment.ID.String()).
+				Msg("CRITICAL: Payment initiation outcome UNKNOWN. Leaving as PENDING for reconciliation.")
+
+			if newPayment.Metadata == nil {
+				newPayment.Metadata = make(map[string]interface{})
+			}
+			newPayment.Metadata["reconciliation_required"] = true
+			newPayment.Metadata["last_init_error"] = err.Error()
+
+			if updateErr := uc.paymentRepo.Update(ctx, newPayment); updateErr != nil {
+				logger.Error().Err(updateErr).Msg("Failed to update payment with reconciliation flag")
+			}
+
+			return nil, fmt.Errorf("payment initiation outcome uncertain (reconciliation required): %w", err)
+		}
+
+		if errors.As(err, &initDefinitive) {
+			// Refus définitif (4xx) : on peut marquer comme FAILED en toute sécurité
+			if markErr := newPayment.MarkFailed(err.Error()); markErr != nil {
+				logger.Error().Err(markErr).Msg("Failed to mark payment as failed")
+			}
+			if updateErr := uc.paymentRepo.Update(ctx, newPayment); updateErr != nil {
+				logger.Error().Err(updateErr).Msg("Failed to update payment")
+			}
+			return nil, fmt.Errorf("payment initiation definitively rejected: %w", err)
+		}
+
+		// Erreur locale (ex: json marshal, réseau avant envoi) : safe to fail
 		if markErr := newPayment.MarkFailed(err.Error()); markErr != nil {
 			logger.Error().Err(markErr).Msg("Failed to mark payment as failed")
 		}
@@ -170,19 +211,13 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 		}
 	}
 
-	// 12. Mettre à jour le statut selon la réponse du provider
+	// 12. Traitement du succès immédiat (ONE_STEP)
 	if providerResp.Status == entity.PaymentStatusSuccess {
-		// ONE_STEP : succès immédiat (OTP fourni dès /pay)
-		// La transition Pending -> Success est autorisée dans payment.go
 		if err := newPayment.MarkSuccess(providerResp.ProviderRef); err != nil {
 			return nil, fmt.Errorf("mark payment as success: %w", err)
 		}
 
-		// --- Escrow + confirmation commande ---
-		// 🆕 CORRECTION : Calcul DYNAMIQUE des frais opérateur (2.5% par défaut)
 		providerFeesCents := (totalCents * 250) / 10000
-
-		// 🆕 CORRECTION CRITIQUE : Assigner les frais à l'entité Payment pour qu'ils soient sauvegardés en base
 		newPayment.ProviderFeesCents = providerFeesCents
 
 		commissionRate := 250 // 2.5% par défaut
@@ -198,6 +233,7 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 		grossAmountCents := totalCents - providerFeesCents
 		netAmountCents := grossAmountCents - commissionCents
 
+		// Créer l'escrow si le montant net est > 0
 		if netAmountCents > 0 && uc.escrowRepo != nil {
 			orderIDStr := req.OrderID
 			now := time.Now().UTC()
@@ -215,12 +251,17 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 			}
 
 			if err := uc.escrowRepo.Create(ctx, escrow); err != nil {
-				logger.Error().Err(err).Msg("Failed to create escrow on immediate success")
+				logger.Error().Err(err).Msg("Critical: Failed to create escrow on immediate success")
+				if newPayment.Metadata == nil {
+					newPayment.Metadata = make(map[string]interface{})
+				}
+				newPayment.Metadata["escrow_pending"] = true
 			} else {
 				if newPayment.Metadata == nil {
 					newPayment.Metadata = make(map[string]interface{})
 				}
 				newPayment.Metadata["escrow_created"] = true
+				newPayment.Metadata["escrow_id"] = escrow.ID
 
 				logger.Info().
 					Str("escrow_id", escrow.ID).
@@ -232,6 +273,7 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 			}
 		}
 
+		// 13. Confirmer la commande (Best effort)
 		if uc.orderRepo != nil {
 			orderToUpdate, err := uc.orderRepo.FindByID(ctx, req.OrderID)
 			if err == nil && orderToUpdate != nil && orderToUpdate.Status == string(entity.OrderStatusPending) {
@@ -256,7 +298,7 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 		}
 	}
 
-	// 13. Persister
+	// 14. Persister (Toujours exécuté, même si escrow a échoué, pour sauvegarder le statut 'success')
 	if err := uc.paymentRepo.Update(ctx, newPayment); err != nil {
 		return nil, fmt.Errorf("update payment: %w", err)
 	}
@@ -268,7 +310,7 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 		Int64("amount_cents", totalCents).
 		Msg("Payment initiated successfully with GLOBAL GoShop provider")
 
-	// 14. Construire la réponse
+	// 15. Construire la réponse
 	var expiresAt int64
 	if newPayment.ExpiresAt != nil {
 		expiresAt = newPayment.ExpiresAt.Unix()

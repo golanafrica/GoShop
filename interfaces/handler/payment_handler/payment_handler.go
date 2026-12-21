@@ -6,61 +6,63 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	paymentdto "Goshop/application/dto/payment_dto"
+	"Goshop/application/metrics"
 	paymentusecase "Goshop/application/usecase/payment_usecase"
 	"Goshop/domain/entity"
+	"Goshop/domain/repository"
 	"Goshop/interfaces/utils"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 )
 
 // ============ INTERFACES POUR LES USECASES ============
 
-// InitiatePaymentUseCaseInterface définit le contrat
 type InitiatePaymentUseCaseInterface interface {
 	Execute(ctx context.Context, req *paymentdto.InitiatePaymentRequest) (*paymentdto.InitiatePaymentResponse, error)
 }
 
-// CheckPaymentStatusUseCaseInterface définit le contrat
 type CheckPaymentStatusUseCaseInterface interface {
 	Execute(ctx context.Context, paymentID string) (*paymentdto.PaymentResponse, error)
 }
 
-// ListPaymentsUseCaseInterface définit le contrat
 type ListPaymentsUseCaseInterface interface {
 	Execute(ctx context.Context, req *paymentusecase.ListPaymentsRequest) ([]*paymentdto.PaymentResponse, error)
 }
 
-// RefundPaymentUseCaseInterface définit le contrat
 type RefundPaymentUseCaseInterface interface {
 	Execute(ctx context.Context, req *paymentdto.RefundPaymentRequest) (*paymentdto.PaymentResponse, error)
 }
 
-// CompletePaymentUseCaseInterface définit le contrat
+// RefundRequestOwnerUseCase is required at the public creation boundary.
+type RefundRequestOwnerUseCase interface {
+	ExecuteByOwner(ctx context.Context, req *paymentdto.RefundPaymentRequest, ownerID uuid.UUID) (*paymentdto.PaymentResponse, error)
+}
+
 type CompletePaymentUseCaseInterface interface {
 	Execute(ctx context.Context, req *paymentdto.CompletePaymentRequest) (*paymentdto.PaymentResponse, error)
 }
 
 // ============ HANDLER ============
 
-// PaymentHandler gère les requêtes HTTP pour les paiements
 type PaymentHandler struct {
 	initiateUC InitiatePaymentUseCaseInterface
 	checkUC    CheckPaymentStatusUseCaseInterface
 	listUC     ListPaymentsUseCaseInterface
 	refundUC   RefundPaymentUseCaseInterface
-	completeUC CompletePaymentUseCaseInterface // 🆕 Ajouté
+	completeUC CompletePaymentUseCaseInterface
 }
 
-// NewPaymentHandler crée une nouvelle instance
 func NewPaymentHandler(
 	initiateUC InitiatePaymentUseCaseInterface,
 	checkUC CheckPaymentStatusUseCaseInterface,
 	listUC ListPaymentsUseCaseInterface,
 	refundUC RefundPaymentUseCaseInterface,
-	completeUC CompletePaymentUseCaseInterface, // 🆕 Ajouté
+	completeUC CompletePaymentUseCaseInterface,
 ) *PaymentHandler {
 	return &PaymentHandler{
 		initiateUC: initiateUC,
@@ -88,6 +90,7 @@ func NewPaymentHandler(
 // @Router /api/orders/{id}/pay [post]
 func (h *PaymentHandler) InitiatePayment(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
+	start := time.Now()
 	logger := zerolog.Ctx(ctx)
 
 	orderID := chi.URLParam(r, "id")
@@ -108,8 +111,18 @@ func (h *PaymentHandler) InitiatePayment(w http.ResponseWriter, r *http.Request)
 		return utils.ErrValidationFailed
 	}
 
+	// ✅ Cast du provider pour les métriques
+	providerStr := string(req.Provider)
+
 	resp, err := h.initiateUC.Execute(ctx, &req)
+	duration := time.Since(start).Seconds()
+
 	if err != nil {
+		// 📊 MÉTRIQUE : Échec du paiement
+		metrics.PaymentFailedTotal.WithLabelValues(providerStr, "initiation_error").Inc()
+		metrics.PaymentDuration.WithLabelValues(providerStr).Observe(duration)
+		metrics.ApplicationErrorsTotal.WithLabelValues("payment_initiation", "payment_handler").Inc()
+
 		logger.Error().Err(err).Msg("Failed to initiate payment")
 
 		errMsg := err.Error()
@@ -126,6 +139,18 @@ func (h *PaymentHandler) InitiatePayment(w http.ResponseWriter, r *http.Request)
 			return utils.NewAppError("PAYMENT_INITIATION_FAILED", errMsg, http.StatusBadRequest)
 		}
 	}
+
+	// 📊 MÉTRIQUES : Succès du paiement
+	// Note: ShopID et AmountCents ne sont pas dans InitiatePaymentResponse
+	// On utilise "unknown" comme valeur par défaut
+	metrics.PaymentSuccessTotal.WithLabelValues(providerStr, "unknown").Inc()
+	metrics.PaymentDuration.WithLabelValues(providerStr).Observe(duration)
+
+	logger.Info().
+		Str("provider", providerStr).
+		Str("payment_id", resp.PaymentID).
+		Float64("duration_seconds", duration).
+		Msg("Payment initiated successfully")
 
 	utils.WriteJSON(w, http.StatusCreated, resp)
 	return nil
@@ -218,7 +243,7 @@ func (h *PaymentHandler) ListPayments(w http.ResponseWriter, r *http.Request) er
 // @Produce json
 // @Param id path string true "ID du paiement (UUID)"
 // @Param request body paymentdto.RefundPaymentRequest true "Détails du remboursement (montant, motif)"
-// @Success 200 {object} paymentdto.PaymentResponse
+// @Success 202 {object} paymentdto.PaymentResponse "Refund request recorded, not submitted or settled"
 // @Failure 400 {object} utils.AppError "Payload invalide ou remboursement impossible"
 // @Failure 401 {object} utils.AppError "Non autorisé"
 // @Failure 403 {object} utils.AppError "Le paiement n'appartient pas à votre boutique"
@@ -231,7 +256,7 @@ func (h *PaymentHandler) RefundPayment(w http.ResponseWriter, r *http.Request) e
 	logger := zerolog.Ctx(ctx)
 
 	paymentID := chi.URLParam(r, "id")
-	if paymentID == "" {
+	if _, err := uuid.Parse(paymentID); err != nil {
 		return utils.ErrInvalidPayload
 	}
 
@@ -248,21 +273,41 @@ func (h *PaymentHandler) RefundPayment(w http.ResponseWriter, r *http.Request) e
 		return utils.ErrValidationFailed
 	}
 
-	resp, err := h.refundUC.Execute(ctx, &req)
+	userID, ok := utils.GetUserID(ctx)
+	if !ok {
+		return utils.NewAppError("UNAUTHENTICATED", "Authentication required", http.StatusUnauthorized)
+	}
+	ownerID, err := uuid.Parse(userID)
+	if err != nil || ownerID == uuid.Nil {
+		return utils.NewAppError("UNAUTHENTICATED", "Authentication required", http.StatusUnauthorized)
+	}
+	uc, ok := h.refundUC.(RefundRequestOwnerUseCase)
+	if !ok {
+		return utils.NewAppError("REFUND_MANAGEMENT_UNAVAILABLE", "Refund management unavailable", http.StatusServiceUnavailable)
+	}
+	resp, err := uc.ExecuteByOwner(ctx, &req, ownerID)
 	if err != nil {
 		logger.Error().Err(err).Msg("Failed to refund payment")
 
 		errMsg := err.Error()
 		switch {
-		case errMsg == "payment not found":
-			return utils.NewAppError("PAYMENT_NOT_FOUND", errMsg, http.StatusNotFound)
+		case errors.Is(err, repository.ErrRefundOwnerRequired):
+			return utils.NewAppError("SHOP_OWNER_REQUIRED", "Shop owner permission required", http.StatusForbidden)
+		case errors.Is(err, repository.ErrRefundRequestConflict):
+			return utils.NewAppError("REFUND_REQUEST_CONFLICT", "Refund request conflicts with an existing or non-refundable payment", http.StatusConflict)
+		case errors.Is(err, repository.ErrPaymentNotFound) || errMsg == "payment not found":
+			return utils.NewAppError("PAYMENT_NOT_FOUND", "Payment not found", http.StatusNotFound)
 		case errMsg == "payment does not belong to current shop":
 			return utils.ErrForbidden
 		default:
-			return utils.NewAppError("REFUND_FAILED", errMsg, http.StatusBadRequest)
+			return utils.NewAppError("REFUND_REQUEST_UNAVAILABLE", "Unable to record refund request; retry with the same idempotency key", http.StatusInternalServerError)
 		}
 	}
 
+	if resp.RefundRequestStatus == entity.PaymentRefundRequested {
+		utils.WriteJSON(w, http.StatusAccepted, resp)
+		return nil
+	}
 	utils.WriteJSON(w, http.StatusOK, resp)
 	return nil
 }

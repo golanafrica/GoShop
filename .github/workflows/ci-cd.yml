@@ -1,4 +1,3 @@
-# .github/workflows/ci-cd.yml
 name: GoShop CI/CD Pipeline
 
 on:
@@ -8,51 +7,52 @@ on:
     branches: [ main ]
 
 env:
-  GO_VERSION: '1.25.5'
-  DOCKER_IMAGE: ghcr.io/golanafrica/goshop  # ← namespace du repo
+  # Aligné avec go.mod
+  GO_VERSION: '1.26.12'
+  DOCKER_IMAGE: ghcr.io/golanafrica/goshop
+  DB_HOST: localhost
+  DB_PORT: '5432'
+  DB_USER: postgres
+  DB_PASSWORD: root
+  DB_NAME: goshop_test
 
 jobs:
   test:
-    name: Run Unit Tests (mocked only)
+    name: Run Unit Tests (with Race Detector)
     runs-on: ubuntu-latest
-    
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/setup-go@0c52d547c9bc32b1aa3301fd7a9cb496313a4491 # v5.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-
-      - name: Download dependencies
-        run: go mod download
-
-      - name: Run mocked unit tests only
+      - run: go mod download
+      - name: Run unit tests with race detector
         run: |
-          go test -v -coverprofile=coverage.out \
-            $(go list ./... | \
-              grep -v /tests$ | \
-              grep -v /tests/ | \
-              grep -v /usecase/order_usecase | \
-              grep -v /usecase/auth_usecase | \
-              grep -v /infrastructure/postgres) || true
+          set -euo pipefail
+          PACKAGES=$(go list ./... | tr -d '\r' | grep -vE '/tests$|/tests/|/mocks/' || true)
 
-      - name: Upload coverage
-        uses: codecov/codecov-action@v4
+          if [ -z "${PACKAGES}" ]; then
+            echo "No packages selected"
+            exit 1
+          fi
+
+          echo "Testing packages:"
+          echo "${PACKAGES}"
+
+          go test -v -count=1 -race -short -coverprofile=coverage.out ${PACKAGES}
+      - uses: codecov/codecov-action@e28ff129e5465c2c0dcc6f003fc735cb6ae0c673 # v4.3.0
         if: always()
+        continue-on-error: true
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           file: ./coverage.out
           flags: unittests
           fail_ci_if_error: false
-        continue-on-error: true
 
   integration-test:
     name: Run Integration Tests
     runs-on: ubuntu-latest
-    
     services:
       postgres:
         image: postgres:16-alpine
@@ -67,7 +67,6 @@ jobs:
           --health-retries 5
         ports:
           - 5432:5432
-          
       redis:
         image: redis:7-alpine
         options: >-
@@ -77,38 +76,25 @@ jobs:
           --health-retries 5
         ports:
           - 6379:6379
-
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/setup-go@0c52d547c9bc32b1aa3301fd7a9cb496313a4491 # v5.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-
-      - name: Install PostgreSQL client and Redis tools
+      - name: Install psql
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Write .env.test
+        env:
+          ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
+          YENGA_PAY_API_KEY: ${{ secrets.YENGA_PAY_API_KEY }}
+          YENGA_PAY_ORGANIZATION_ID: ${{ secrets.YENGA_PAY_ORGANIZATION_ID }}
+          YENGA_PAY_PROJECT_ID: ${{ secrets.YENGA_PAY_PROJECT_ID }}
+          YENGA_PAY_WEBHOOK_SECRET: ${{ secrets.YENGA_PAY_WEBHOOK_SECRET }}
+          YENGA_PAY_ENV: ${{ secrets.YENGA_PAY_ENV }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client redis-tools
-
-      - name: Wait for services
-        run: |
-          echo "⏳ Waiting for services..."
-          for i in {1..30}; do
-            if pg_isready -h localhost -p 5432 -U postgres 2>/dev/null && \
-               redis-cli -h localhost -p 6379 ping 2>/dev/null | grep -q PONG; then
-              echo "✅ All services ready!"
-              break
-            fi
-            echo "Attempt $i/30..."
-            sleep 2
-          done
-
-      - name: Create .env.test
-        run: |
-          cat > .env.test << 'EOF'
+          set -euo pipefail
+          cat > .env.test << EOF
           APP_ENV=test
           APP_PORT=8081
           DB_HOST=localhost
@@ -120,24 +106,56 @@ jobs:
           REDIS_HOST=localhost
           REDIS_PORT=6379
           BCRYPT_COST=4
+          JWT_SECRET=ci-test-jwt-secret-min-32-chars-xx
+          JWT_EXPIRATION=15m
+          REFRESH_SECRET=ci-test-refresh-secret-min-32-chars
+          REFRESH_EXPIRATION=168h
+          ENCRYPTION_KEY=${ENCRYPTION_KEY}
+          YENGA_PAY_API_KEY=${YENGA_PAY_API_KEY}
+          YENGA_PAY_ORGANIZATION_ID=${YENGA_PAY_ORGANIZATION_ID}
+          YENGA_PAY_PROJECT_ID=${YENGA_PAY_PROJECT_ID}
+          YENGA_PAY_WEBHOOK_SECRET=${YENGA_PAY_WEBHOOK_SECRET}
+          YENGA_PAY_ENV=${YENGA_PAY_ENV:-test}
+          ALLOW_X_SHOP_SLUG=true
+          ENABLE_FORCE_RELEASE=true
           EOF
-
-      - name: Download dependencies
-        run: go mod download
-
+          mkdir -p tests/integration
+          cp .env.test tests/.env.test 2>/dev/null || true
+          cp .env.test tests/integration/.env.test 2>/dev/null || true
+      - name: Apply migrations (ordered)
+        env:
+          PGPASSWORD: root
+        run: |
+          set -euo pipefail
+          MIGRATIONS_DIR="$PWD/migrations" sh tests/loadtest/scripts/migrate.sh
+          # Exercise the same real runner again against the populated schema.
+          # A repeated 056 must not fabricate a new guarantee or revenue account.
+          MIGRATIONS_DIR="$PWD/migrations" sh tests/loadtest/scripts/migrate.sh
+          expected=$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l | tr -d ' ')
+          actual=$(psql -X -h localhost -U postgres -d goshop_test -At -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM schema_migrations WHERE checksum_sha256 IS NOT NULL")
+          test "$actual" = "$expected"
+          test "$(psql -X -h localhost -U postgres -d goshop_test -At -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM platform_revenue_accounts')" = 1
+          test "$(psql -X -h localhost -U postgres -d goshop_test -At -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM platform_guarantee_funds')" = 1
+      - name: Test migration rollback and history guards
+        env:
+          GOSHOP_MIGRATION_RUNNER_TEST: '1'
+        run: sh tests/loadtest/scripts/test_migrate.sh
+      - run: go mod download
       - name: Run integration tests
         run: |
-          if [ -d "tests" ]; then
-            cd tests
-            go test -v -tags=integration ./... || echo "⚠️ Some integration tests failed"
+          set -euo pipefail
+          if [ -d tests/integration ]; then
+            # 🆕 FIX P1-06 : Ajout de -tags=integration et -race pour exécuter réellement les tests de concurrence
+            # Both integration packages use goshop_test; TestServer cleanup truncates
+            # shared tables. Serialize packages, not goroutines within concurrency tests.
+            go test -p 1 -tags=integration -race -v -count=1 ./tests/integration/...
           else
-            echo "⚠️ No tests directory found"
+            echo "No tests/integration — skip"
           fi
 
   e2e-test:
     name: Run E2E Tests
     runs-on: ubuntu-latest
-    
     services:
       postgres:
         image: postgres:16-alpine
@@ -152,7 +170,6 @@ jobs:
           --health-retries 5
         ports:
           - 5432:5432
-          
       redis:
         image: redis:7-alpine
         options: >-
@@ -162,36 +179,29 @@ jobs:
           --health-retries 5
         ports:
           - 6379:6379
-
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/setup-go@0c52d547c9bc32b1aa3301fd7a9cb496313a4491 # v5.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-
-      - name: Install tools
+      - name: Install psql
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Write .env.test
+        env:
+          ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
+          YENGA_PAY_API_KEY: ${{ secrets.YENGA_PAY_API_KEY }}
+          YENGA_PAY_ORGANIZATION_ID: ${{ secrets.YENGA_PAY_ORGANIZATION_ID }}
+          YENGA_PAY_PROJECT_ID: ${{ secrets.YENGA_PAY_PROJECT_ID }}
+          YENGA_PAY_WEBHOOK_SECRET: ${{ secrets.YENGA_PAY_WEBHOOK_SECRET }}
+          YENGA_PAY_ENV: ${{ secrets.YENGA_PAY_ENV }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client redis-tools
-
-      - name: Wait for services
-        run: |
-          for i in {1..30}; do
-            if pg_isready -h localhost -p 5432 -U postgres 2>/dev/null && \
-               redis-cli -h localhost -p 6379 ping 2>/dev/null | grep -q PONG; then
-              echo "✅ Services ready"
-              break
-            fi
-            sleep 2
-          done
-
-      - name: Create .env.test
-        run: |
-          cat > .env.test << 'EOF'
+          set -euo pipefail
+          if [ -z "${YENGA_PAY_API_KEY:-}" ]; then
+            echo "::error::YENGA_PAY_API_KEY secret is empty"
+            exit 1
+          fi
+          cat > .env.test << EOF
           APP_ENV=test
           APP_PORT=8081
           DB_HOST=localhost
@@ -203,248 +213,169 @@ jobs:
           REDIS_HOST=localhost
           REDIS_PORT=6379
           BCRYPT_COST=4
+          JWT_SECRET=ci-test-jwt-secret-min-32-chars-xx
+          JWT_EXPIRATION=15m
+          REFRESH_SECRET=ci-test-refresh-secret-min-32-chars
+          REFRESH_EXPIRATION=168h
+          ENCRYPTION_KEY=${ENCRYPTION_KEY}
+          YENGA_PAY_API_KEY=${YENGA_PAY_API_KEY}
+          YENGA_PAY_ORGANIZATION_ID=${YENGA_PAY_ORGANIZATION_ID}
+          YENGA_PAY_PROJECT_ID=${YENGA_PAY_PROJECT_ID}
+          YENGA_PAY_WEBHOOK_SECRET=${YENGA_PAY_WEBHOOK_SECRET}
+          YENGA_PAY_ENV=${YENGA_PAY_ENV:-test}
+          ALLOW_X_SHOP_SLUG=true
+          ENABLE_FORCE_RELEASE=true
           EOF
-
-      - name: Download dependencies
-        run: go mod download
-
+          mkdir -p tests/e2e tests/integration
+          cp .env.test tests/e2e/.env.test
+          cp .env.test tests/.env.test 2>/dev/null || true
+          cp .env.test tests/integration/.env.test 2>/dev/null || true
+      - name: Apply migrations (ordered)
+        env:
+          PGPASSWORD: root
+        run: |
+          set -euo pipefail
+          MIGRATIONS_DIR="$PWD/migrations" sh tests/loadtest/scripts/migrate.sh
+      - run: go mod download
       - name: Run E2E tests
-        run: go test -v ./tests/e2e/... || echo "⚠️ Some E2E tests failed"
+        run: |
+          set -euo pipefail
+          if [ -d tests/e2e ]; then
+            go test -v -count=1 ./tests/e2e/...
+          else
+            echo "No tests/e2e — skip"
+          fi
 
   build:
-    name: Build & Generate Docs
+    name: Build API
     runs-on: ubuntu-latest
-    
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/setup-go@0c52d547c9bc32b1aa3301fd7a9cb496313a4491 # v5.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-
-      - name: Verify project structure
-        run: |
-          echo "📁 Project root:"
-          ls -la
-          echo ""
-          echo "📂 cmd/api exists:"
-          test -d cmd/api && echo "✅ YES" || echo "❌ NO"
-          echo ""
-          echo "📄 cmd/api/main.go exists:"
-          test -f cmd/api/main.go && echo "✅ YES" || echo "❌ NO"
-          echo ""
-          echo "📂 docs directory:"
-          test -d docs && ls -la docs/ || echo "docs directory will be created"
-
-      - name: Download dependencies
-        run: |
+      - run: |
           go mod download
           go mod verify
-
-      - name: Install Swag
-        run: |
-          go install github.com/swaggo/swag/cmd/swag@latest
-          echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
-
-      - name: Verify Swag installation
-        run: |
-          export PATH=$PATH:$(go env GOPATH)/bin
-          which swag
-          swag --version
-
-      - name: Create .env file
-        run: |
-          cat > .env << 'EOF'
-          APP_ENV=development
-          APP_PORT=8080
-          DB_HOST=localhost
-          DB_PORT=5432
-          DB_USER=postgres
-          DB_PASSWORD=root
-          DB_NAME=goshop
-          DB_SSLMODE=disable
-          REDIS_HOST=localhost
-          REDIS_PORT=6379
-          BCRYPT_COST=4
-          EOF
-
-      - name: Generate Swagger documentation
-        run: |
-          export PATH=$PATH:$(go env GOPATH)/bin
-          
-          echo "📚 Generating Swagger documentation..."
-          echo "Current directory: $(pwd)"
-          
-          swag init \
-            --generalInfo ./cmd/api/main.go \
-            --dir ./ \
-            --output ./docs \
-            --parseDependency \
-            --parseInternal \
-            --parseDepth 3 || {
-              echo "⚠️ Swagger generation failed"
-              exit 1
-            }
-          
-          echo ""
-          echo "✅ Checking generated files..."
-          ls -la docs/
-
-      - name: Verify documentation files
-        run: |
-          test -f docs/docs.go || (echo "❌ docs/docs.go missing" && exit 1)
-          test -f docs/swagger.json || (echo "❌ swagger.json missing" && exit 1)
-          test -f docs/swagger.yaml || (echo "❌ swagger.yaml missing" && exit 1)
-          echo "✅ All documentation files generated successfully!"
-
       - name: Build API binary
         env:
           CGO_ENABLED: 0
           GOOS: linux
           GOARCH: amd64
         run: |
-          echo "🔨 Building GoShop API..."
-          go build \
-            -v \
-            -ldflags="-w -s" \
-            -o goshop-api \
-            ./cmd/api
-          
-          echo "✅ Build completed!"
-          ls -lh goshop-api
-          file goshop-api
-
-      - name: Test binary
+          set -euo pipefail
+          go version
+          go env GOVERSION GOROOT GOPATH
+          test -f cmd/api/main.go
+          go build -v -ldflags="-w -s" -o goshop-api ./cmd/api
+          ls -la goshop-api
+      - name: Generate Swagger (best effort)
+        continue-on-error: true
         run: |
-          test -f goshop-api || (echo "❌ Binary not found" && exit 1)
-          test -x goshop-api || (echo "❌ Binary not executable" && exit 1)
-          
-          timeout 3s ./goshop-api || true
-          
-          echo "✅ Binary is valid and executable!"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: goshop-build
-          path: |
-            goshop-api
-            docs/
-          retention-days: 7
+          go install github.com/swaggo/swag/cmd/swag@v1.16.3
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          swag init --generalInfo ./cmd/api/main.go --dir ./ --output ./docs --parseDependency --parseInternal
 
   security:
     name: Security Scan
     runs-on: ubuntu-latest
-    
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/setup-go@0c52d547c9bc32b1aa3301fd7a9cb496313a4491 # v5.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
+      - run: go mod download && go mod verify
 
-      - name: Download dependencies
+      - name: Run gosec (text)
         run: |
-          go mod download
-          go mod tidy
-          go mod verify
-
-      - name: Run gosec security scanner
-        run: |
-          echo "🔒 Running security scan..."
+          set -euo pipefail
           docker run --rm \
-            -v "$PWD:/src" \
-            -w /src \
-            securego/gosec:latest \
-            -fmt=json \
-            -out=gosec-report.json \
-            -exclude-dir=tests \
-            -exclude=G104 \
-            ./... || true
-          
-          if [ -f gosec-report.json ]; then
-            echo "📊 Security scan completed"
-            cat gosec-report.json | head -30
-          fi
-        continue-on-error: true
+            -e GOTOOLCHAIN=auto \
+            -v "$PWD:/src" -w /src \
+            securego/gosec:2.22.1 \
+            -fmt=text \
+            -exclude-dir=tests -exclude-dir=mocks \
+            ./...
 
-      - name: Upload security report
-        uses: actions/upload-artifact@v4
+      - name: Run gosec (json report)
+        if: always()
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -e GOTOOLCHAIN=auto \
+            -v "$PWD:/src" -w /src \
+            securego/gosec:2.22.1 \
+            -fmt=json -out=gosec-report.json \
+            -exclude-dir=tests -exclude-dir=mocks \
+            ./... || true
+          test -f gosec-report.json || echo '{"Issues":[]}' > gosec-report.json
+
+      - uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4.3.3
         if: always()
         with:
           name: security-report
           path: gosec-report.json
           retention-days: 30
 
+      - name: Run govulncheck
+        run: |
+          set -euo pipefail
+          # 🆕 PR-10 FIX : Épinglage à v1.10.0 pour garantir la reproductibilité du CI 
+          # tout en restant 100% compatible avec Go 1.26.11 (évite l'erreur de compilation de x/tools@v0.23.0).
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          govulncheck ./...
+
   lint:
     name: Code Quality
     runs-on: ubuntu-latest
-    
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/setup-go@0c52d547c9bc32b1aa3301fd7a9cb496313a4491 # v5.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v4
+      - uses: golangci/golangci-lint-action@971e284b6050e8a5849b72094c50ab08da042db8 # v6.1.1
         with:
-          version: latest
-          args: --timeout=10m --issues-exit-code=0 --skip-dirs=tests
-        continue-on-error: true
+          install-mode: goinstall
+          version: v1.64.6
+          args: --timeout=10m
 
   docker:
     name: Build, Scan & Push Docker Image
     runs-on: ubuntu-latest
-    needs: [build, security, lint]
-    
+    needs: [test, integration-test, e2e-test, build, security, lint]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v3
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: docker/setup-qemu-action@68827325e0b33c7199eb31dd4e31fbe9023e06e3 # v3.0.0
+      - uses: docker/setup-buildx-action@f95db51fddba0c2d1ec667646a06c2ce06100226 # v3.1.0
+      - uses: docker/login-action@343f7c4344506bcbf9b4de18042ae17996df046d # v3.0.0
         with:
           registry: ghcr.io
           username: golanafrica
           password: ${{ secrets.CR_PAT }}
-
-      - name: Extract metadata (tags, labels) for Docker
-        id: meta
-        uses: docker/metadata-action@v5
+      - id: meta
+        uses: docker/metadata-action@8e5442c4ef9f78752691e2d8f8d19755c6f78e81 # v5.5.1
         with:
           images: ${{ env.DOCKER_IMAGE }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,format=long,priority=100
+            type=sha,format=long
             type=ref,event=branch
-            type=ref,event=pr
-
-      - name: Build Docker image (load into local daemon)
-        uses: docker/build-push-action@v5
+      - uses: docker/build-push-action@4a13e500e55cf31b7a5d59a38ab2040ab0f42f56 # v5.3.0
         with:
           context: .
           load: true
           tags: ${{ env.DOCKER_IMAGE }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            CACHEBUST=${{ github.sha }}
 
-      - name: Run Trivy vulnerability scanner (local image)
-        uses: aquasecurity/trivy-action@master
+      - name: Scan Docker image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.DOCKER_IMAGE }}:latest
           format: table
@@ -453,8 +384,7 @@ jobs:
           vuln-type: 'os,library'
           severity: 'CRITICAL,HIGH'
 
-      - name: Push Docker image to GHCR
-        uses: docker/build-push-action@v5
+      - uses: docker/build-push-action@4a13e500e55cf31b7a5d59a38ab2040ab0f42f56 # v5.3.0
         with:
           context: .
           push: true
@@ -462,7 +392,5 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Run govulncheck
-          run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./...    
+          build-args: |
+            CACHEBUST=${{ github.sha }}

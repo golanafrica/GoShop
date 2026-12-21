@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -79,6 +80,19 @@ func main() {
 			Msg("Échec de connexion à la base de données")
 	}
 
+	// Production must use non-owner credentials with the PR193 privilege
+	// boundary. Fail before starting HTTP routes, schedulers or workers.
+	env:=strings.ToLower(strings.TrimSpace(cfg.Environment))
+	if env=="production" || env=="prod" {
+		checkCtx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
+		err:=postgres.ValidateRefundRuntimePrivileges(checkCtx,db)
+		cancel()
+		if err!=nil {
+			_ = db.Close()
+			appLogger.Fatal().Msg("Unsafe PostgreSQL runtime privileges; apply the PR193 role provisioning and use the restricted API login")
+		}
+	}
+
 	// ── 🆕 Warm-up : évite le cold start au premier login ──
 	warmupCtx, warmupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 
@@ -96,7 +110,7 @@ func main() {
 			warmupCancel()
 			appLogger.Fatal().Err(err).Int("connexion", i+1).Msg("Échec warm-up pool")
 		}
-		conn.Close() // On ferme immédiatement, le pool garde la connexion physique ouverte
+		_ = conn.Close() // ✅ PR-8 FIX : Best-effort close, le pool gère la connexion physique
 	}
 	warmupCancel()
 	appLogger.Info().Msg("✅ Pool PostgreSQL warm-up terminé (Cold start éliminé)")
@@ -159,9 +173,9 @@ func main() {
 
 	// Fermer les dépendances dans l'ordre inverse
 	appLogger.Info().Msg("Fermeture des connexions...")
-	db.Close()
+	_ = db.Close() // ✅ PR-8 FIX : Best-effort close
 	if utils.Rdb != nil {
-		utils.Rdb.Close()
+		_ = utils.Rdb.Close() // ✅ PR-8 FIX : Best-effort close
 	}
 
 	appLogger.Info().Msg("✅ Serveur arrêté proprement")

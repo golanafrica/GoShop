@@ -3,12 +3,16 @@ package customerusecase_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	customerusecase "Goshop/application/usecase/customer_usecase"
 	"Goshop/domain/entity"
 	"Goshop/domain/tenant"
+	"Goshop/interfaces/utils"
 	mockrepo "Goshop/mocks/repository"
 	mockservice "Goshop/mocks/service"
 
@@ -24,6 +28,56 @@ import (
 // ============================================================
 // HELPERS
 // ============================================================
+
+// setupTempUploads crée un répertoire uploads temporaire
+func setupTempUploads(t *testing.T) string {
+	t.Helper()
+	tempDir := t.TempDir()
+	uploadsDir := filepath.Join(tempDir, "uploads")
+	if err := os.MkdirAll(uploadsDir, 0755); err != nil {
+		t.Fatalf("failed to create uploads dir: %v", err)
+	}
+
+	originalWd, _ := os.Getwd()
+
+	if err := os.Chdir(tempDir); err != nil {
+		t.Fatalf("failed to change working directory: %v", err)
+	}
+
+	t.Cleanup(func() {
+		os.Chdir(originalWd)
+	})
+
+	return uploadsDir
+}
+
+// createTestFile crée un fichier de test dans le répertoire uploads
+// Retourne le chemin au format cross-platform pour la validation
+// createTestFile cree un fichier de test avec magic number coherent
+func createTestFile(t *testing.T, filename string) string {
+	t.Helper()
+	diskPath := filepath.Join("uploads", filename)
+
+	var content []byte
+	ext := strings.ToLower(filepath.Ext(filename))
+	switch ext {
+	case ".jpg", ".jpeg":
+		content = []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10}
+		content = append(content, []byte("JFIF test jpeg payload")...)
+	case ".png":
+		content = []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
+		content = append(content, []byte("test png payload")...)
+	case ".pdf":
+		content = []byte("%PDF-1.4\n% test pdf payload\n%%EOF\n")
+	default:
+		content = []byte("test file content for KYC testing")
+	}
+
+	if err := os.WriteFile(diskPath, content, 0644); err != nil {
+		t.Fatalf("failed to create test file %s: %v", diskPath, err)
+	}
+	return "uploads/" + filename
+}
 
 func createTestShopForKYC() *entity.Shop {
 	return &entity.Shop{
@@ -53,6 +107,12 @@ func createTestKYCDocument(id, customerID string, status entity.KYCDocumentStatu
 		Status:       status,
 		CreatedAt:    time.Now(),
 	}
+}
+
+// createValidUploadToken crée un token valide pour les tests
+func createValidUploadToken(userID, filePath string) *entity.UploadToken {
+	token, _ := entity.NewUploadToken(userID, filePath, "test.jpg", 1024, "image/jpeg")
+	return token
 }
 
 // ============================================================
@@ -138,7 +198,7 @@ func TestReviewKYCUsecase_ValidationError(t *testing.T) {
 	uc := customerusecase.NewReviewKYCUsecase(nil, nil, nil, nil)
 
 	req := &customerusecase.ReviewKYCRequest{
-		CustomerID: "", // ❌ Vide
+		CustomerID: "",
 		Action:     customerusecase.ReviewKYCApprove,
 	}
 
@@ -190,7 +250,6 @@ func TestReviewKYCUsecase_CustomerNotFound(t *testing.T) {
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	mockTx.EXPECT().Rollback().Return(nil).AnyTimes()
 
-	// ✅ AJOUTER : Les 2 repositories sont attachés à la transaction
 	customerRepo.EXPECT().WithTX(mockTx).Return(customerRepo).AnyTimes()
 	kycDocRepo.EXPECT().WithTX(mockTx).Return(kycDocRepo).AnyTimes()
 
@@ -231,7 +290,6 @@ func TestReviewKYCUsecase_NoPendingDocuments(t *testing.T) {
 	customer := createTestCustomerKYC("cust-1")
 	customerRepo.EXPECT().FindByCustomerID(gomock.Any(), "cust-1").Return(customer, nil)
 
-	// Pas de documents en attente
 	kycDocRepo.EXPECT().FindPendingByCustomer(gomock.Any(), "cust-1").Return([]*entity.CustomerKYCDocument{}, nil)
 
 	uc := customerusecase.NewReviewKYCUsecase(customerRepo, kycDocRepo, notifService, txManager)
@@ -409,6 +467,7 @@ func TestUploadKYCRequest_Validate_Success(t *testing.T) {
 		FilePath:      "/uploads/test.jpg",
 		FileSizeBytes: 1024,
 		MimeType:      "image/jpeg",
+		Token:         "test-token-123",
 	}
 	err := req.Validate()
 	assert.NoError(t, err)
@@ -420,6 +479,7 @@ func TestUploadKYCRequest_Validate_EmptyCustomerID(t *testing.T) {
 		FilePath:      "/uploads/test.jpg",
 		FileSizeBytes: 1024,
 		MimeType:      "image/jpeg",
+		Token:         "test-token",
 	}
 	err := req.Validate()
 	assert.Error(t, err)
@@ -433,6 +493,7 @@ func TestUploadKYCRequest_Validate_InvalidDocumentType(t *testing.T) {
 		FilePath:      "/uploads/test.jpg",
 		FileSizeBytes: 1024,
 		MimeType:      "image/jpeg",
+		Token:         "test-token",
 	}
 	err := req.Validate()
 	assert.Error(t, err)
@@ -446,6 +507,7 @@ func TestUploadKYCRequest_Validate_EmptyFilePath(t *testing.T) {
 		FilePath:      "",
 		FileSizeBytes: 1024,
 		MimeType:      "image/jpeg",
+		Token:         "test-token",
 	}
 	err := req.Validate()
 	assert.Error(t, err)
@@ -457,8 +519,9 @@ func TestUploadKYCRequest_Validate_FileTooLarge(t *testing.T) {
 		CustomerID:    "cust-1",
 		DocumentType:  entity.KYCDocumentCNI,
 		FilePath:      "/uploads/test.jpg",
-		FileSizeBytes: 10 * 1024 * 1024, // 10 MB
+		FileSizeBytes: 10 * 1024 * 1024,
 		MimeType:      "image/jpeg",
+		Token:         "test-token",
 	}
 	err := req.Validate()
 	assert.Error(t, err)
@@ -472,10 +535,25 @@ func TestUploadKYCRequest_Validate_InvalidMimeType(t *testing.T) {
 		FilePath:      "/uploads/test.exe",
 		FileSizeBytes: 1024,
 		MimeType:      "application/exe",
+		Token:         "test-token",
 	}
 	err := req.Validate()
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "mime type not allowed")
+}
+
+func TestUploadKYCRequest_Validate_EmptyToken(t *testing.T) {
+	req := &customerusecase.UploadKYCRequest{
+		CustomerID:    "cust-1",
+		DocumentType:  entity.KYCDocumentCNI,
+		FilePath:      "/uploads/test.jpg",
+		FileSizeBytes: 1024,
+		MimeType:      "image/jpeg",
+		Token:         "",
+	}
+	err := req.Validate()
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "upload token is required")
 }
 
 // ============================================================
@@ -486,7 +564,7 @@ func TestUploadKYCDocumentUsecase_MultiTenantError(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	uc := customerusecase.NewUploadKYCDocumentUsecase(nil, nil, nil)
+	uc := customerusecase.NewUploadKYCDocumentUsecase(nil, nil, nil, nil)
 
 	req := &customerusecase.UploadKYCRequest{
 		CustomerID:    "cust-1",
@@ -494,6 +572,7 @@ func TestUploadKYCDocumentUsecase_MultiTenantError(t *testing.T) {
 		FilePath:      "/uploads/test.jpg",
 		FileSizeBytes: 1024,
 		MimeType:      "image/jpeg",
+		Token:         "test-token",
 	}
 
 	result, err := uc.Execute(context.Background(), req)
@@ -506,13 +585,24 @@ func TestUploadKYCDocumentUsecase_Success(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
+	setupTempUploads(t)
+	testFilePath := createTestFile(t, "test.jpg")
+
 	shop := createTestShopForKYC()
+	authUserID := "auth-user-1"
 	ctx := tenant.WithTenant(context.Background(), shop)
+	ctx = utils.WithUserID(ctx, authUserID)
+
 	mockTx := mockrepo.NewMockTx(ctrl)
 
 	kycDocRepo := mockrepo.NewMockCustomerKYCRepository(ctrl)
 	customerRepo := mockrepo.NewMockCustomerRepositoryInterface(ctrl)
 	txManager := mockrepo.NewMockTxManager(ctrl)
+	tokenRepo := mockrepo.NewMockUploadTokenRepository(ctrl)
+
+	validToken := createValidUploadToken(authUserID, testFilePath)
+	tokenRepo.EXPECT().FindByID(gomock.Any(), "test-token-123").Return(validToken, nil)
+	tokenRepo.EXPECT().MarkUsed(gomock.Any(), "test-token-123").Return(nil)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	mockTx.EXPECT().Rollback().Return(nil).AnyTimes()
@@ -524,21 +614,21 @@ func TestUploadKYCDocumentUsecase_Success(t *testing.T) {
 	customer := createTestCustomerKYC("cust-1")
 	customerRepo.EXPECT().FindByCustomerID(gomock.Any(), "cust-1").Return(customer, nil)
 
-	// Pas de documents existants
 	kycDocRepo.EXPECT().CountByCustomer(gomock.Any(), "cust-1").Return(0, nil)
 	kycDocRepo.EXPECT().FindPendingByCustomer(gomock.Any(), "cust-1").Return([]*entity.CustomerKYCDocument{}, nil)
 
 	kycDocRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
 	customerRepo.EXPECT().UpdateCustomer(gomock.Any(), gomock.Any()).Return(customer, nil)
 
-	uc := customerusecase.NewUploadKYCDocumentUsecase(kycDocRepo, customerRepo, txManager)
+	uc := customerusecase.NewUploadKYCDocumentUsecase(kycDocRepo, customerRepo, txManager, tokenRepo)
 
 	req := &customerusecase.UploadKYCRequest{
 		CustomerID:    "cust-1",
 		DocumentType:  entity.KYCDocumentCNI,
-		FilePath:      "/uploads/test.jpg",
+		FilePath:      testFilePath,
 		FileSizeBytes: 1024,
 		MimeType:      "image/jpeg",
+		Token:         "test-token-123",
 	}
 
 	result, err := uc.Execute(ctx, req)
@@ -546,17 +636,154 @@ func TestUploadKYCDocumentUsecase_Success(t *testing.T) {
 	assert.NotNil(t, result)
 }
 
+func TestUploadKYCDocumentUsecase_InvalidToken(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	setupTempUploads(t)
+	testFilePath := createTestFile(t, "test.jpg")
+	shop := createTestShopForKYC()
+	ctx := tenant.WithTenant(context.Background(), shop)
+
+	tokenRepo := mockrepo.NewMockUploadTokenRepository(ctrl)
+
+	tokenRepo.EXPECT().FindByID(gomock.Any(), "invalid-token").Return(nil, errors.New("not found"))
+
+	uc := customerusecase.NewUploadKYCDocumentUsecase(nil, nil, nil, tokenRepo)
+
+	req := &customerusecase.UploadKYCRequest{
+		CustomerID:    "cust-1",
+		DocumentType:  entity.KYCDocumentCNI,
+		FilePath:      testFilePath,
+		FileSizeBytes: 1024,
+		MimeType:      "image/jpeg",
+		Token:         "invalid-token",
+	}
+
+	result, err := uc.Execute(ctx, req)
+	assert.Error(t, err)
+	assert.Nil(t, result)
+	assert.Contains(t, err.Error(), "invalid upload token")
+}
+
+func TestUploadKYCDocumentUsecase_TokenExpired(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	setupTempUploads(t)
+	testFilePath := createTestFile(t, "test.jpg")
+	shop := createTestShopForKYC()
+	ctx := tenant.WithTenant(context.Background(), shop)
+
+	tokenRepo := mockrepo.NewMockUploadTokenRepository(ctrl)
+
+	expiredToken := createValidUploadToken("user-1", testFilePath)
+	expiredToken.Used = true
+	tokenRepo.EXPECT().FindByID(gomock.Any(), "expired-token").Return(expiredToken, nil)
+
+	uc := customerusecase.NewUploadKYCDocumentUsecase(nil, nil, nil, tokenRepo)
+
+	req := &customerusecase.UploadKYCRequest{
+		CustomerID:    "cust-1",
+		DocumentType:  entity.KYCDocumentCNI,
+		FilePath:      testFilePath,
+		FileSizeBytes: 1024,
+		MimeType:      "image/jpeg",
+		Token:         "expired-token",
+	}
+
+	result, err := uc.Execute(ctx, req)
+	assert.Error(t, err)
+	assert.Nil(t, result)
+	assert.Contains(t, err.Error(), "expired or already used")
+}
+
+func TestUploadKYCDocumentUsecase_TokenWrongUser(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	setupTempUploads(t)
+	testFilePath := createTestFile(t, "test.jpg")
+	shop := createTestShopForKYC()
+	authUserID := "auth-user-1"
+	ctx := tenant.WithTenant(context.Background(), shop)
+	ctx = utils.WithUserID(ctx, authUserID)
+
+	tokenRepo := mockrepo.NewMockUploadTokenRepository(ctrl)
+
+	wrongUserToken := createValidUploadToken("different-user", testFilePath)
+	tokenRepo.EXPECT().FindByID(gomock.Any(), "wrong-token").Return(wrongUserToken, nil)
+
+	uc := customerusecase.NewUploadKYCDocumentUsecase(nil, nil, nil, tokenRepo)
+
+	req := &customerusecase.UploadKYCRequest{
+		CustomerID:    "cust-1",
+		DocumentType:  entity.KYCDocumentCNI,
+		FilePath:      testFilePath,
+		FileSizeBytes: 1024,
+		MimeType:      "image/jpeg",
+		Token:         "wrong-token",
+	}
+
+	result, err := uc.Execute(ctx, req)
+	assert.Error(t, err)
+	assert.Nil(t, result)
+	assert.Contains(t, err.Error(), "does not belong to authenticated user")
+}
+
+func TestUploadKYCDocumentUsecase_TokenFilePathMismatch(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	setupTempUploads(t)
+	testFilePath := createTestFile(t, "test.jpg")
+	differentPath := createTestFile(t, "different.jpg")
+	shop := createTestShopForKYC()
+	authUserID := "auth-user-1"
+	ctx := tenant.WithTenant(context.Background(), shop)
+	ctx = utils.WithUserID(ctx, authUserID)
+
+	tokenRepo := mockrepo.NewMockUploadTokenRepository(ctrl)
+
+	wrongPathToken := createValidUploadToken(authUserID, differentPath)
+	tokenRepo.EXPECT().FindByID(gomock.Any(), "mismatch-token").Return(wrongPathToken, nil)
+
+	uc := customerusecase.NewUploadKYCDocumentUsecase(nil, nil, nil, tokenRepo)
+
+	req := &customerusecase.UploadKYCRequest{
+		CustomerID:    "cust-1",
+		DocumentType:  entity.KYCDocumentCNI,
+		FilePath:      testFilePath,
+		FileSizeBytes: 1024,
+		MimeType:      "image/jpeg",
+		Token:         "mismatch-token",
+	}
+
+	result, err := uc.Execute(ctx, req)
+	assert.Error(t, err)
+	assert.Nil(t, result)
+	assert.Contains(t, err.Error(), "file path does not match")
+}
+
 func TestUploadKYCDocumentUsecase_MaxDocumentsReached(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
+	setupTempUploads(t)
+	testFilePath := createTestFile(t, "test.jpg")
 	shop := createTestShopForKYC()
+	authUserID := "auth-user-1"
 	ctx := tenant.WithTenant(context.Background(), shop)
+	ctx = utils.WithUserID(ctx, authUserID)
 	mockTx := mockrepo.NewMockTx(ctrl)
 
 	kycDocRepo := mockrepo.NewMockCustomerKYCRepository(ctrl)
 	customerRepo := mockrepo.NewMockCustomerRepositoryInterface(ctrl)
 	txManager := mockrepo.NewMockTxManager(ctrl)
+	tokenRepo := mockrepo.NewMockUploadTokenRepository(ctrl)
+
+	validToken := createValidUploadToken(authUserID, testFilePath)
+	tokenRepo.EXPECT().FindByID(gomock.Any(), "test-token").Return(validToken, nil)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	mockTx.EXPECT().Rollback().Return(nil).AnyTimes()
@@ -567,17 +794,17 @@ func TestUploadKYCDocumentUsecase_MaxDocumentsReached(t *testing.T) {
 	customer := createTestCustomerKYC("cust-1")
 	customerRepo.EXPECT().FindByCustomerID(gomock.Any(), "cust-1").Return(customer, nil)
 
-	// 3 documents déjà (maximum atteint)
 	kycDocRepo.EXPECT().CountByCustomer(gomock.Any(), "cust-1").Return(3, nil)
 
-	uc := customerusecase.NewUploadKYCDocumentUsecase(kycDocRepo, customerRepo, txManager)
+	uc := customerusecase.NewUploadKYCDocumentUsecase(kycDocRepo, customerRepo, txManager, tokenRepo)
 
 	req := &customerusecase.UploadKYCRequest{
 		CustomerID:    "cust-1",
 		DocumentType:  entity.KYCDocumentCNI,
-		FilePath:      "/uploads/test.jpg",
+		FilePath:      testFilePath,
 		FileSizeBytes: 1024,
 		MimeType:      "image/jpeg",
+		Token:         "test-token",
 	}
 
 	result, err := uc.Execute(ctx, req)
@@ -590,13 +817,21 @@ func TestUploadKYCDocumentUsecase_DuplicatePendingDocument(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
+	setupTempUploads(t)
+	testFilePath := createTestFile(t, "test.jpg")
 	shop := createTestShopForKYC()
+	authUserID := "auth-user-1"
 	ctx := tenant.WithTenant(context.Background(), shop)
+	ctx = utils.WithUserID(ctx, authUserID)
 	mockTx := mockrepo.NewMockTx(ctrl)
 
 	kycDocRepo := mockrepo.NewMockCustomerKYCRepository(ctrl)
 	customerRepo := mockrepo.NewMockCustomerRepositoryInterface(ctrl)
 	txManager := mockrepo.NewMockTxManager(ctrl)
+	tokenRepo := mockrepo.NewMockUploadTokenRepository(ctrl)
+
+	validToken := createValidUploadToken(authUserID, testFilePath)
+	tokenRepo.EXPECT().FindByID(gomock.Any(), "test-token").Return(validToken, nil)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	mockTx.EXPECT().Rollback().Return(nil).AnyTimes()
@@ -609,18 +844,18 @@ func TestUploadKYCDocumentUsecase_DuplicatePendingDocument(t *testing.T) {
 
 	kycDocRepo.EXPECT().CountByCustomer(gomock.Any(), "cust-1").Return(1, nil)
 
-	// Document CNI déjà en attente
 	existingDoc := createTestKYCDocument("doc-1", "cust-1", entity.KYCDocumentStatusPending)
 	kycDocRepo.EXPECT().FindPendingByCustomer(gomock.Any(), "cust-1").Return([]*entity.CustomerKYCDocument{existingDoc}, nil)
 
-	uc := customerusecase.NewUploadKYCDocumentUsecase(kycDocRepo, customerRepo, txManager)
+	uc := customerusecase.NewUploadKYCDocumentUsecase(kycDocRepo, customerRepo, txManager, tokenRepo)
 
 	req := &customerusecase.UploadKYCRequest{
 		CustomerID:    "cust-1",
 		DocumentType:  entity.KYCDocumentCNI,
-		FilePath:      "/uploads/test.jpg",
+		FilePath:      testFilePath,
 		FileSizeBytes: 1024,
 		MimeType:      "image/jpeg",
+		Token:         "test-token",
 	}
 
 	result, err := uc.Execute(ctx, req)

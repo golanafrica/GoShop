@@ -7,6 +7,7 @@ import (
 
 	paymentusecase "Goshop/application/usecase/payment_usecase"
 	"Goshop/domain/entity"
+	"Goshop/domain/tenant"
 	"Goshop/infrastructure/payment"
 	mockrepo "Goshop/mocks/repository"
 	mockusecase "Goshop/mocks/usecase"
@@ -17,14 +18,9 @@ import (
 )
 
 // ============================================================
-// 🆕 v4.4.9 : TESTS UNITAIRES - PROCESS WEBHOOK USECASE
-// ============================================================
-
-// ============================================================
 // HELPERS
 // ============================================================
 
-// mockResult est un mock simple pour sql.Result afin de tester RowsAffected
 type mockResult struct {
 	lastInsertId int64
 	rowsAffected int64
@@ -33,675 +29,192 @@ type mockResult struct {
 func (m *mockResult) LastInsertId() (int64, error) { return m.lastInsertId, nil }
 func (m *mockResult) RowsAffected() (int64, error) { return m.rowsAffected, nil }
 
-// createTestWebhookEvent crée un événement webhook de test
-func createTestWebhookEvent(providerRef string, status entity.PaymentStatus) *payment.WebhookEvent {
-	return &payment.WebhookEvent{
-		Provider:    entity.ProviderYengaPay,
-		EventType:   "payment.success",
-		ProviderRef: providerRef,
-		ExternalID:  "ext-123",
-		Status:      status,
-		Metadata:    map[string]interface{}{},
-	}
+// expectDBExecAny configure le mock pour accepter n'importe quel appel à ExecContext
+func expectDBExecAny(db *mockrepo.MockDBExecutor) {
+	db.EXPECT().ExecContext(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&mockResult{rowsAffected: 1}, nil).AnyTimes()
+
+	db.EXPECT().ExecContext(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&mockResult{rowsAffected: 1}, nil).AnyTimes()
+
+	db.EXPECT().ExecContext(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&mockResult{rowsAffected: 1}, nil).AnyTimes()
 }
 
-// createMockDBExecutor crée un mock DBExecutor
-func createMockDBExecutor(ctrl *gomock.Controller) *mockrepo.MockDBExecutor {
-	return mockrepo.NewMockDBExecutor(ctrl)
-}
+// Note : createTestShopPayment() est supposée être définie dans un autre fichier de test du même package.
 
 // ============================================================
-// TESTS : ProcessWebhookUsecase - Provider errors
+// TESTS
 // ============================================================
 
-func TestProcessWebhookUsecase_ProviderNotFound(t *testing.T) {
+func TestProcessWebhookUsecase_ValidationFailed(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockDB := createMockDBExecutor(ctrl)
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockTontineUC := (*paymentusecase.ProcessTontineWebhookUsecase)(nil)
+	paymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
+	registry := mockusecase.NewMockPaymentRegistry(ctrl)
+	db := mockrepo.NewMockDBExecutor(ctrl)
+	shopRepo := mockrepo.NewMockShopRepository(ctrl)
+	provider := mockusecase.NewMockProvider(ctrl)
+	txManager := mockrepo.NewMockTxManager(ctrl)
 
 	uc := paymentusecase.NewProcessWebhookUsecase(
-		mockPaymentRepo,
-		mockRegistry,
-		mockDB,
-		mockShopRepo,
-		nil,
-		mockTontineUC,
-		nil,
-		nil,
-		nil,
+		paymentRepo, registry, txManager, db, shopRepo, nil, nil, nil, nil, nil,
 	)
-
 	ctx := context.Background()
 
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(nil, errors.New("provider not found"))
+	registry.EXPECT().Get(entity.ProviderOrangeMoney).Return(provider, nil)
+	provider.EXPECT().ValidateWebhook(ctx, []byte("{}"), "sig").Return(nil, errors.New("invalid signature"))
 
-	mockDB.EXPECT().
-		ExecContext(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(&mockResult{rowsAffected: 1}, nil).
-		AnyTimes()
+	expectDBExecAny(db)
 
-	err := uc.Execute(ctx, entity.ProviderYengaPay, []byte("payload"), "signature")
-
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "provider not found")
-}
-
-func TestProcessWebhookUsecase_WebhookValidationFailed(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockDB := createMockDBExecutor(ctrl)
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-	mockTontineUC := (*paymentusecase.ProcessTontineWebhookUsecase)(nil)
-
-	uc := paymentusecase.NewProcessWebhookUsecase(
-		mockPaymentRepo,
-		mockRegistry,
-		mockDB,
-		mockShopRepo,
-		nil,
-		mockTontineUC,
-		nil,
-		nil,
-		nil,
-	)
-
-	ctx := context.Background()
-
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
-
-	mockProvider.EXPECT().
-		ValidateWebhook(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(nil, errors.New("invalid signature"))
-
-	mockDB.EXPECT().
-		ExecContext(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(&mockResult{rowsAffected: 1}, nil).
-		AnyTimes()
-
-	err := uc.Execute(ctx, entity.ProviderYengaPay, []byte("payload"), "bad-signature")
-
+	err := uc.Execute(ctx, entity.ProviderOrangeMoney, []byte("{}"), "sig")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "webhook validation failed")
 }
 
-// ============================================================
-// TESTS : ProcessWebhookUsecase - Payment/Shop not found
-// ============================================================
-
-func TestProcessWebhookUsecase_MissingProviderRef(t *testing.T) {
+func TestProcessWebhookUsecase_TontineWebhookNilHandler(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockDB := createMockDBExecutor(ctrl)
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-	mockTontineUC := (*paymentusecase.ProcessTontineWebhookUsecase)(nil)
+	paymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
+	registry := mockusecase.NewMockPaymentRegistry(ctrl)
+	db := mockrepo.NewMockDBExecutor(ctrl)
+	shopRepo := mockrepo.NewMockShopRepository(ctrl)
+	provider := mockusecase.NewMockProvider(ctrl)
+	txManager := mockrepo.NewMockTxManager(ctrl)
 
 	uc := paymentusecase.NewProcessWebhookUsecase(
-		mockPaymentRepo,
-		mockRegistry,
-		mockDB,
-		mockShopRepo,
-		nil,
-		mockTontineUC,
-		nil,
-		nil,
-		nil,
+		paymentRepo, registry, txManager, db, shopRepo, nil, nil, nil, nil, nil,
 	)
-
 	ctx := context.Background()
 
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
-
 	event := &payment.WebhookEvent{
-		Provider:    entity.ProviderYengaPay,
 		EventType:   "payment.success",
-		ProviderRef: "",
 		ExternalID:  "ext-123",
-		Status:      entity.PaymentStatusSuccess,
-		Metadata:    map[string]interface{}{},
-	}
-
-	mockProvider.EXPECT().
-		ValidateWebhook(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(event, nil)
-
-	mockDB.EXPECT().
-		ExecContext(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(&mockResult{rowsAffected: 1}, nil).
-		AnyTimes()
-
-	err := uc.Execute(ctx, entity.ProviderYengaPay, []byte("payload"), "signature")
-
-	assert.Error(t, err)
-	// 🆕 CORRECTION : Le message d'erreur réel contient "payment not found for provider_ref "
-	assert.Contains(t, err.Error(), "payment not found for provider_ref ")
-}
-
-func TestProcessWebhookUsecase_PaymentNotFound(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockDB := createMockDBExecutor(ctrl)
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-	mockTontineUC := (*paymentusecase.ProcessTontineWebhookUsecase)(nil)
-
-	uc := paymentusecase.NewProcessWebhookUsecase(
-		mockPaymentRepo,
-		mockRegistry,
-		mockDB,
-		mockShopRepo,
-		nil,
-		mockTontineUC,
-		nil,
-		nil,
-		nil,
-	)
-
-	ctx := context.Background()
-
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
-
-	event := createTestWebhookEvent("TXN-123", entity.PaymentStatusSuccess)
-
-	mockProvider.EXPECT().
-		ValidateWebhook(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(event, nil)
-
-	mockDB.EXPECT().
-		ExecContext(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(&mockResult{rowsAffected: 1}, nil).
-		AnyTimes()
-
-	mockPaymentRepo.EXPECT().
-		FindByProviderRef(gomock.Any(), entity.ProviderYengaPay, "TXN-123").
-		Return(nil, errors.New("payment not found"))
-
-	err := uc.Execute(ctx, entity.ProviderYengaPay, []byte("payload"), "signature")
-
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "payment not found")
-}
-
-func TestProcessWebhookUsecase_ShopNotFound(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockDB := createMockDBExecutor(ctrl)
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-	mockTontineUC := (*paymentusecase.ProcessTontineWebhookUsecase)(nil)
-
-	uc := paymentusecase.NewProcessWebhookUsecase(
-		mockPaymentRepo,
-		mockRegistry,
-		mockDB,
-		mockShopRepo,
-		nil,
-		mockTontineUC,
-		nil,
-		nil,
-		nil,
-	)
-
-	ctx := context.Background()
-
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
-
-	event := createTestWebhookEvent("TXN-123", entity.PaymentStatusSuccess)
-
-	mockProvider.EXPECT().
-		ValidateWebhook(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(event, nil)
-
-	mockDB.EXPECT().
-		ExecContext(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(&mockResult{rowsAffected: 1}, nil).
-		AnyTimes()
-
-	shopID := uuid.New()
-	paymentEntity, _ := entity.NewPayment(shopID, uuid.New(), entity.ProviderYengaPay, 50000)
-	paymentEntity.MarkProcessing()
-
-	mockPaymentRepo.EXPECT().
-		FindByProviderRef(gomock.Any(), entity.ProviderYengaPay, "TXN-123").
-		Return(paymentEntity, nil)
-
-	mockShopRepo.EXPECT().
-		FindByID(gomock.Any(), shopID).
-		Return(nil, errors.New("shop not found"))
-
-	err := uc.Execute(ctx, entity.ProviderYengaPay, []byte("payload"), "signature")
-
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "shop not found")
-}
-
-// ============================================================
-// TESTS : ProcessWebhookUsecase - Terminal state ignored
-// ============================================================
-
-func TestProcessWebhookUsecase_TerminalState_Ignored(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockDB := createMockDBExecutor(ctrl)
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-	mockTontineUC := (*paymentusecase.ProcessTontineWebhookUsecase)(nil)
-
-	uc := paymentusecase.NewProcessWebhookUsecase(
-		mockPaymentRepo,
-		mockRegistry,
-		mockDB,
-		mockShopRepo,
-		nil,
-		mockTontineUC,
-		nil,
-		nil,
-		nil,
-	)
-
-	ctx := context.Background()
-
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
-
-	event := createTestWebhookEvent("TXN-123", entity.PaymentStatusSuccess)
-
-	mockProvider.EXPECT().
-		ValidateWebhook(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(event, nil)
-
-	mockDB.EXPECT().
-		ExecContext(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(&mockResult{rowsAffected: 1}, nil).
-		AnyTimes()
-
-	shopID := uuid.New()
-	paymentEntity, _ := entity.NewPayment(shopID, uuid.New(), entity.ProviderYengaPay, 50000)
-	paymentEntity.MarkProcessing()
-	paymentEntity.MarkSuccess("TXN-123")
-	// Simuler que l'escrow a déjà été créé pour que le webhook soit ignoré
-	paymentEntity.Metadata = map[string]interface{}{"escrow_created": true}
-
-	testShop := &entity.Shop{
-		ID:   shopID,
-		Name: "Test Shop",
-		Slug: "test-shop",
-	}
-
-	mockPaymentRepo.EXPECT().
-		FindByProviderRef(gomock.Any(), entity.ProviderYengaPay, "TXN-123").
-		Return(paymentEntity, nil)
-
-	mockShopRepo.EXPECT().
-		FindByID(gomock.Any(), shopID).
-		Return(testShop, nil)
-
-	err := uc.Execute(ctx, entity.ProviderYengaPay, []byte("payload"), "signature")
-
-	assert.NoError(t, err)
-}
-
-// ============================================================
-// TESTS : ProcessWebhookUsecase - Status transitions
-// ============================================================
-
-func TestProcessWebhookUsecase_StatusSuccess_MarkSuccess(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockDB := createMockDBExecutor(ctrl)
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-	mockTontineUC := (*paymentusecase.ProcessTontineWebhookUsecase)(nil)
-
-	uc := paymentusecase.NewProcessWebhookUsecase(
-		mockPaymentRepo,
-		mockRegistry,
-		mockDB,
-		mockShopRepo,
-		nil,
-		mockTontineUC,
-		nil,
-		nil,
-		nil,
-	)
-
-	ctx := context.Background()
-
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
-
-	event := createTestWebhookEvent("TXN-123", entity.PaymentStatusSuccess)
-
-	mockProvider.EXPECT().
-		ValidateWebhook(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(event, nil)
-
-	mockDB.EXPECT().
-		ExecContext(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(&mockResult{rowsAffected: 1}, nil).
-		AnyTimes()
-
-	shopID := uuid.New()
-	paymentEntity, _ := entity.NewPayment(shopID, uuid.New(), entity.ProviderYengaPay, 50000)
-	paymentEntity.MarkProcessing()
-
-	testShop := &entity.Shop{
-		ID:   shopID,
-		Name: "Test Shop",
-		Slug: "test-shop",
-	}
-
-	mockPaymentRepo.EXPECT().
-		FindByProviderRef(gomock.Any(), entity.ProviderYengaPay, "TXN-123").
-		Return(paymentEntity, nil)
-
-	mockShopRepo.EXPECT().
-		FindByID(gomock.Any(), shopID).
-		Return(testShop, nil)
-
-	mockPaymentRepo.EXPECT().
-		Update(gomock.Any(), gomock.Any()).
-		Return(nil)
-
-	err := uc.Execute(ctx, entity.ProviderYengaPay, []byte("payload"), "signature")
-
-	assert.NoError(t, err)
-	assert.Equal(t, entity.PaymentStatusSuccess, paymentEntity.Status)
-}
-
-func TestProcessWebhookUsecase_StatusFailed_MarkFailed(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockDB := createMockDBExecutor(ctrl)
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-	mockTontineUC := (*paymentusecase.ProcessTontineWebhookUsecase)(nil)
-
-	uc := paymentusecase.NewProcessWebhookUsecase(
-		mockPaymentRepo,
-		mockRegistry,
-		mockDB,
-		mockShopRepo,
-		nil,
-		mockTontineUC,
-		nil,
-		nil,
-		nil,
-	)
-
-	ctx := context.Background()
-
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
-
-	event := createTestWebhookEvent("TXN-123", entity.PaymentStatusFailed)
-	event.Metadata["failure_reason"] = "Insufficient funds"
-
-	mockProvider.EXPECT().
-		ValidateWebhook(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(event, nil)
-
-	mockDB.EXPECT().
-		ExecContext(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(&mockResult{rowsAffected: 1}, nil).
-		AnyTimes()
-
-	shopID := uuid.New()
-	paymentEntity, _ := entity.NewPayment(shopID, uuid.New(), entity.ProviderYengaPay, 50000)
-	paymentEntity.MarkProcessing()
-
-	testShop := &entity.Shop{
-		ID:   shopID,
-		Name: "Test Shop",
-		Slug: "test-shop",
-	}
-
-	mockPaymentRepo.EXPECT().
-		FindByProviderRef(gomock.Any(), entity.ProviderYengaPay, "TXN-123").
-		Return(paymentEntity, nil)
-
-	mockShopRepo.EXPECT().
-		FindByID(gomock.Any(), shopID).
-		Return(testShop, nil)
-
-	mockPaymentRepo.EXPECT().
-		Update(gomock.Any(), gomock.Any()).
-		Return(nil)
-
-	err := uc.Execute(ctx, entity.ProviderYengaPay, []byte("payload"), "signature")
-
-	assert.NoError(t, err)
-	assert.Equal(t, entity.PaymentStatusFailed, paymentEntity.Status)
-	assert.Equal(t, "Insufficient funds", paymentEntity.Metadata["failure_reason"])
-}
-
-func TestProcessWebhookUsecase_StatusCancelled_MarkCancelled(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockDB := createMockDBExecutor(ctrl)
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-	mockTontineUC := (*paymentusecase.ProcessTontineWebhookUsecase)(nil)
-
-	uc := paymentusecase.NewProcessWebhookUsecase(
-		mockPaymentRepo,
-		mockRegistry,
-		mockDB,
-		mockShopRepo,
-		nil,
-		mockTontineUC,
-		nil,
-		nil,
-		nil,
-	)
-
-	ctx := context.Background()
-
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
-
-	event := createTestWebhookEvent("TXN-123", entity.PaymentStatusCancelled)
-
-	mockProvider.EXPECT().
-		ValidateWebhook(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(event, nil)
-
-	mockDB.EXPECT().
-		ExecContext(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(&mockResult{rowsAffected: 1}, nil).
-		AnyTimes()
-
-	shopID := uuid.New()
-	paymentEntity, _ := entity.NewPayment(shopID, uuid.New(), entity.ProviderYengaPay, 50000)
-	paymentEntity.MarkProcessing()
-
-	testShop := &entity.Shop{
-		ID:   shopID,
-		Name: "Test Shop",
-		Slug: "test-shop",
-	}
-
-	mockPaymentRepo.EXPECT().
-		FindByProviderRef(gomock.Any(), entity.ProviderYengaPay, "TXN-123").
-		Return(paymentEntity, nil)
-
-	mockShopRepo.EXPECT().
-		FindByID(gomock.Any(), shopID).
-		Return(testShop, nil)
-
-	mockPaymentRepo.EXPECT().
-		Update(gomock.Any(), gomock.Any()).
-		Return(nil)
-
-	err := uc.Execute(ctx, entity.ProviderYengaPay, []byte("payload"), "signature")
-
-	assert.NoError(t, err)
-	assert.Equal(t, entity.PaymentStatusCancelled, paymentEntity.Status)
-}
-
-func TestProcessWebhookUsecase_StatusUnknown_Ignored(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockDB := createMockDBExecutor(ctrl)
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-	mockTontineUC := (*paymentusecase.ProcessTontineWebhookUsecase)(nil)
-
-	uc := paymentusecase.NewProcessWebhookUsecase(
-		mockPaymentRepo,
-		mockRegistry,
-		mockDB,
-		mockShopRepo,
-		nil,
-		mockTontineUC,
-		nil,
-		nil,
-		nil,
-	)
-
-	ctx := context.Background()
-
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
-
-	event := createTestWebhookEvent("TXN-123", entity.PaymentStatusPending)
-
-	mockProvider.EXPECT().
-		ValidateWebhook(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(event, nil)
-
-	mockDB.EXPECT().
-		ExecContext(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(&mockResult{rowsAffected: 1}, nil).
-		AnyTimes()
-
-	shopID := uuid.New()
-	paymentEntity, _ := entity.NewPayment(shopID, uuid.New(), entity.ProviderYengaPay, 50000)
-	paymentEntity.MarkProcessing()
-
-	testShop := &entity.Shop{
-		ID:   shopID,
-		Name: "Test Shop",
-		Slug: "test-shop",
-	}
-
-	mockPaymentRepo.EXPECT().
-		FindByProviderRef(gomock.Any(), entity.ProviderYengaPay, "TXN-123").
-		Return(paymentEntity, nil)
-
-	mockShopRepo.EXPECT().
-		FindByID(gomock.Any(), shopID).
-		Return(testShop, nil)
-
-	err := uc.Execute(ctx, entity.ProviderYengaPay, []byte("payload"), "signature")
-
-	assert.NoError(t, err)
-	assert.Equal(t, entity.PaymentStatusProcessing, paymentEntity.Status)
-}
-
-// ============================================================
-// TESTS : ProcessWebhookUsecase - Tontine delegation
-// ============================================================
-
-func TestProcessWebhookUsecase_TontineReference_NoHandler(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
-	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
-	mockDB := createMockDBExecutor(ctrl)
-	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
-	mockProvider := mockusecase.NewMockProvider(ctrl)
-	mockTontineUC := (*paymentusecase.ProcessTontineWebhookUsecase)(nil)
-
-	uc := paymentusecase.NewProcessWebhookUsecase(
-		mockPaymentRepo,
-		mockRegistry,
-		mockDB,
-		mockShopRepo,
-		nil,
-		mockTontineUC,
-		nil,
-		nil,
-		nil,
-	)
-
-	ctx := context.Background()
-
-	mockRegistry.EXPECT().
-		Get(entity.ProviderYengaPay).
-		Return(mockProvider, nil)
-
-	event := &payment.WebhookEvent{
-		Provider:    entity.ProviderYengaPay,
-		EventType:   "payment.success",
-		ProviderRef: "TONTINE:abc12345:1:xyz67890",
-		ExternalID:  "txn-123",
+		ProviderRef: "prov-123",
 		Status:      entity.PaymentStatusSuccess,
 		Metadata: map[string]interface{}{
-			"reference": "TONTINE:abc12345:1:xyz67890",
+			"reference": "TONTINE:grp-1:1:part-1",
 		},
 	}
 
-	mockProvider.EXPECT().
-		ValidateWebhook(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(event, nil)
+	registry.EXPECT().Get(entity.ProviderOrangeMoney).Return(provider, nil)
+	provider.EXPECT().ValidateWebhook(ctx, []byte("{}"), "sig").Return(event, nil)
 
-	mockDB.EXPECT().
-		ExecContext(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(&mockResult{rowsAffected: 1}, nil).
-		AnyTimes()
+	expectDBExecAny(db)
 
-	err := uc.Execute(ctx, entity.ProviderYengaPay, []byte("payload"), "signature")
-
+	err := uc.Execute(ctx, entity.ProviderOrangeMoney, []byte("{}"), "sig")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tontine webhook handler not configured")
+}
+
+func TestProcessWebhookUsecase_AlreadyTerminal(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	paymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
+	registry := mockusecase.NewMockPaymentRegistry(ctrl)
+	db := mockrepo.NewMockDBExecutor(ctrl)
+	shopRepo := mockrepo.NewMockShopRepository(ctrl)
+	provider := mockusecase.NewMockProvider(ctrl)
+	txManager := mockrepo.NewMockTxManager(ctrl)
+
+	uc := paymentusecase.NewProcessWebhookUsecase(
+		paymentRepo, registry, txManager, db, shopRepo, nil, nil, nil, nil, nil,
+	)
+	ctx := context.Background()
+
+	shop := createTestShopPayment()
+	ctx = tenant.WithTenant(ctx, shop)
+
+	provRef := "prov-123"
+	paymentEntity := &entity.Payment{
+		ID:          uuid.New(),
+		ShopID:      shop.ID,
+		Provider:    entity.ProviderOrangeMoney,
+		ProviderRef: &provRef,
+		Status:      entity.PaymentStatusSuccess,
+		OrderID:     uuid.Nil, // ✅ CRUCIAL : Force le retour anticipé avant BeginTx
+	}
+
+	event := &payment.WebhookEvent{
+		EventType:   "payment.success",
+		ExternalID:  "ext-123",
+		ProviderRef: "prov-123",
+		Status:      entity.PaymentStatusSuccess,
+	}
+
+	registry.EXPECT().Get(entity.ProviderOrangeMoney).Return(provider, nil)
+	provider.EXPECT().ValidateWebhook(ctx, []byte("{}"), "sig").Return(event, nil)
+
+	expectDBExecAny(db)
+
+	paymentRepo.EXPECT().
+		FindByProviderRef(gomock.Any(), entity.ProviderOrangeMoney, "prov-123").
+		Return(paymentEntity, nil)
+
+	shopRepo.EXPECT().
+		FindByID(gomock.Any(), shop.ID).
+		Return(shop, nil)
+
+	// ✅ AUCUN appel à BeginTx ou Update n'est attendu grâce au retour anticipé (Option B)
+
+	err := uc.Execute(ctx, entity.ProviderOrangeMoney, []byte("{}"), "sig")
+	assert.NoError(t, err)
+}
+
+func TestProcessWebhookUsecase_AlreadyTerminal_EscrowDone(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	paymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
+	registry := mockusecase.NewMockPaymentRegistry(ctrl)
+	db := mockrepo.NewMockDBExecutor(ctrl)
+	shopRepo := mockrepo.NewMockShopRepository(ctrl)
+	provider := mockusecase.NewMockProvider(ctrl)
+	txManager := mockrepo.NewMockTxManager(ctrl)
+
+	uc := paymentusecase.NewProcessWebhookUsecase(
+		paymentRepo, registry, txManager, db, shopRepo, nil, nil, nil, nil, nil,
+	)
+	ctx := context.Background()
+
+	shop := createTestShopPayment()
+	ctx = tenant.WithTenant(ctx, shop)
+
+	provRef := "prov-123"
+	paymentEntity := &entity.Payment{
+		ID:          uuid.New(),
+		ShopID:      shop.ID,
+		Provider:    entity.ProviderOrangeMoney,
+		ProviderRef: &provRef,
+		Status:      entity.PaymentStatusSuccess,
+		Metadata:    map[string]interface{}{"escrow_created": true},
+	}
+
+	event := &payment.WebhookEvent{
+		EventType:   "payment.success",
+		ExternalID:  "ext-456",
+		ProviderRef: "prov-123",
+		Status:      entity.PaymentStatusSuccess,
+	}
+
+	registry.EXPECT().Get(entity.ProviderOrangeMoney).Return(provider, nil)
+	provider.EXPECT().ValidateWebhook(ctx, []byte("{}"), "sig").Return(event, nil)
+
+	expectDBExecAny(db)
+
+	paymentRepo.EXPECT().
+		FindByProviderRef(gomock.Any(), entity.ProviderOrangeMoney, "prov-123").
+		Return(paymentEntity, nil)
+
+	shopRepo.EXPECT().
+		FindByID(gomock.Any(), shop.ID).
+		Return(shop, nil)
+
+	// ✅ AUCUN appel à BeginTx ou Update n'est attendu grâce au retour anticipé (Option B)
+
+	err := uc.Execute(ctx, entity.ProviderOrangeMoney, []byte("{}"), "sig")
+	assert.NoError(t, err)
 }

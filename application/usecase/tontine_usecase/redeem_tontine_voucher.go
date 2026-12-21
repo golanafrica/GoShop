@@ -37,15 +37,18 @@ type RedeemTontineVoucherResponse struct {
 type RedeemTontineVoucherUsecase struct {
 	voucherRepo   repository.TontineVoucherRepository
 	releaseHeldUC *walletusecase.ReleaseHeldWalletUsecase
+	txManager     repository.TxManager // 🆕 PR-130
 }
 
 func NewRedeemTontineVoucherUsecase(
 	voucherRepo repository.TontineVoucherRepository,
 	releaseHeldUC *walletusecase.ReleaseHeldWalletUsecase,
+	txManager repository.TxManager, // 🆕 PR-130
 ) *RedeemTontineVoucherUsecase {
 	return &RedeemTontineVoucherUsecase{
 		voucherRepo:   voucherRepo,
 		releaseHeldUC: releaseHeldUC,
+		txManager:     txManager,
 	}
 }
 
@@ -73,22 +76,28 @@ func (uc *RedeemTontineVoucherUsecase) Execute(ctx context.Context, req *RedeemT
 		return nil, fmt.Errorf("voucher is not redeemable (status=%s)", voucher.Status)
 	}
 
-	// 1. Marquer redeemed en DB (atomique côté repo)
-	if err := uc.voucherRepo.Redeem(ctx, req.VoucherCode, req.RedeemedBy); err != nil {
-		return nil, fmt.Errorf("redeem voucher: %w", err)
+	if voucher.HeldAmountCents > 0 && uc.releaseHeldUC == nil {
+		return nil, fmt.Errorf("releaseHeldUC is required to release held funds for voucher %s", voucher.VoucherCode)
 	}
+
+	// 🆕 PR-130 : tout dans une seule transaction pour garantir l'atomicité
+	tx, err := uc.txManager.BeginTx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 
 	released := int64(0)
 	available := int64(0)
 	held := int64(0)
 
-	// 2. Libérer le held si montant > 0
-	if voucher.HeldAmountCents > 0 && uc.releaseHeldUC != nil {
+	if voucher.HeldAmountCents > 0 {
 		refType := "tontine_voucher"
 		refID := voucher.ID
 		desc := fmt.Sprintf("Release held after redeem voucher %s", voucher.VoucherCode)
 
-		resp, err := uc.releaseHeldUC.Execute(ctx, &walletusecase.ReleaseHeldWalletRequest{
+		// 🆕 PR-130 : Appel de la version WithTx pour rester dans la même transaction
+		resp, err := uc.releaseHeldUC.ExecuteWithTx(ctx, tx, &walletusecase.ReleaseHeldWalletRequest{
 			ShopID:        shop.ID.String(),
 			AmountCents:   voucher.HeldAmountCents,
 			ReferenceType: &refType,
@@ -96,23 +105,33 @@ func (uc *RedeemTontineVoucherUsecase) Execute(ctx context.Context, req *RedeemT
 			Description:   &desc,
 		})
 		if err != nil {
-			// Voucher déjà redeemed : log critique, ne pas rollback le redeem
-			// (idempotence métier : un 2e redeem échouera ; held peut être corrigé admin)
 			logger.Error().Err(err).
 				Str("voucher", voucher.VoucherCode).
 				Int64("held_amount", voucher.HeldAmountCents).
-				Msg("❌ Voucher redeemed but failed to release held — manual reconciliation needed")
-			return nil, fmt.Errorf("voucher redeemed but release held failed: %w", err)
+				Msg("Failed to release held — rolling back")
+			return nil, fmt.Errorf("failed to release held funds: %w", err)
 		}
 		released = resp.ReleasedCents
 		available = resp.AvailableCents
 		held = resp.HeldCents
 	}
 
+	// 🆕 PR-130 : Redeem dans la même TX. Si ça échoue, le rollback annulera aussi le release held.
+	if err := uc.voucherRepo.WithTX(tx).Redeem(ctx, req.VoucherCode, req.RedeemedBy); err != nil {
+		logger.Error().Err(err).
+			Str("voucher", voucher.VoucherCode).
+			Msg("CRITICAL: redeem failed after release — rolling back")
+		return nil, fmt.Errorf("redeem voucher: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("failed to commit redemption: %w", err)
+	}
+
 	logger.Info().
 		Str("voucher", voucher.VoucherCode).
 		Int64("released", released).
-		Msg("✅ Tontine voucher redeemed + held released")
+		Msg("✅ Tontine voucher redeemed + held released (atomic)")
 
 	return &RedeemTontineVoucherResponse{
 		VoucherCode:    voucher.VoucherCode,

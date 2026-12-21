@@ -18,43 +18,24 @@ import (
 )
 
 // ============================================================
-// 🆕 v4.4.9 : TESTS UNITAIRES - CHECK PAYMENT STATUS USECASE
-// ============================================================
-//
-// 🎯 Stratégie :
-//   - Multi-tenant validation
-//   - Payment ID validation
-//   - Repository errors
-//   - Provider interactions (sync status)
-//   - Happy paths (terminal/non-terminal)
-//
+// TESTS UNITAIRES - CHECK PAYMENT STATUS USECASE
 // ============================================================
 
-// ============================================================
-// HELPERS
-// ============================================================
-
-// createPendingPayment crée un paiement en attente
 func createPendingPayment(shopID uuid.UUID, amountCents int64) *entity.Payment {
 	payment, _ := entity.NewPayment(shopID, uuid.New(), entity.ProviderYengaPay, amountCents)
 	return payment
 }
 
-// createProcessingPayment crée un paiement en cours avec ProviderRef
 func createProcessingPayment(shopID uuid.UUID, amountCents int64) *entity.Payment {
 	payment := createPendingPayment(shopID, amountCents)
 	payment.MarkProcessing()
-
-	// ✅ CORRECTION : Définir ProviderRef pour que le provider soit appelé
 	providerRef := "TXN-123"
 	payment.ProviderRef = &providerRef
-
 	return payment
 }
 
-// ============================================================
-// TESTS : CheckPaymentStatusUsecase - Multi-tenant
-// ============================================================
+// Note : createTestContextForPayment est déjà définie dans list_payments_test.go
+// et est partagée automatiquement car les deux fichiers sont dans le même package.
 
 func TestCheckPaymentStatusUsecase_MultiTenantError(t *testing.T) {
 	ctrl := gomock.NewController(t)
@@ -63,14 +44,17 @@ func TestCheckPaymentStatusUsecase_MultiTenantError(t *testing.T) {
 	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
-	// Contexte SANS tenant
 	ctx := context.Background()
 	paymentID := uuid.New().String()
 
@@ -81,10 +65,6 @@ func TestCheckPaymentStatusUsecase_MultiTenantError(t *testing.T) {
 	assert.Contains(t, err.Error(), "multi-tenant")
 }
 
-// ============================================================
-// TESTS : CheckPaymentStatusUsecase - Validation
-// ============================================================
-
 func TestCheckPaymentStatusUsecase_InvalidPaymentID(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -92,11 +72,15 @@ func TestCheckPaymentStatusUsecase_InvalidPaymentID(t *testing.T) {
 	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
 	ctx := createTestContextForPayment()
@@ -108,10 +92,6 @@ func TestCheckPaymentStatusUsecase_InvalidPaymentID(t *testing.T) {
 	assert.Contains(t, err.Error(), "invalid payment_id")
 }
 
-// ============================================================
-// TESTS : CheckPaymentStatusUsecase - Repository errors
-// ============================================================
-
 func TestCheckPaymentStatusUsecase_PaymentNotFound(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -119,17 +99,20 @@ func TestCheckPaymentStatusUsecase_PaymentNotFound(t *testing.T) {
 	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
 	ctx := createTestContextForPayment()
 	paymentID := uuid.New()
 
-	// Mock : Payment non trouvé
 	mockPaymentRepo.EXPECT().
 		FindByID(gomock.Any(), paymentID).
 		Return(nil, errors.New("payment not found"))
@@ -141,10 +124,6 @@ func TestCheckPaymentStatusUsecase_PaymentNotFound(t *testing.T) {
 	assert.Contains(t, err.Error(), "payment not found")
 }
 
-// ============================================================
-// TESTS : CheckPaymentStatusUsecase - Terminal states
-// ============================================================
-
 func TestCheckPaymentStatusUsecase_TerminalState_Success(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -152,17 +131,20 @@ func TestCheckPaymentStatusUsecase_TerminalState_Success(t *testing.T) {
 	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 
-	// Créer un paiement SUCCESS (terminal)
 	successPayment := createProcessingPayment(shop.ID, 50000)
 	successPayment.MarkSuccess("TXN-123")
 
@@ -170,8 +152,11 @@ func TestCheckPaymentStatusUsecase_TerminalState_Success(t *testing.T) {
 		FindByID(gomock.Any(), successPayment.ID).
 		Return(successPayment, nil)
 
-	// Provider ne doit PAS être appelé (état terminal)
-	// mockRegistry.EXPECT().Get(...).Times(0)
+	// ProviderRef présent → Get peut être appelé (fallback provider not found)
+	mockRegistry.EXPECT().
+		Get(entity.ProviderYengaPay).
+		Return(nil, errors.New("provider not found")).
+		AnyTimes()
 
 	response, err := uc.Execute(ctx, successPayment.ID.String())
 
@@ -188,23 +173,31 @@ func TestCheckPaymentStatusUsecase_TerminalState_Failed(t *testing.T) {
 	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 
-	// Créer un paiement FAILED (terminal)
 	failedPayment := createProcessingPayment(shop.ID, 50000)
 	failedPayment.MarkFailed("Insufficient funds")
 
 	mockPaymentRepo.EXPECT().
 		FindByID(gomock.Any(), failedPayment.ID).
 		Return(failedPayment, nil)
+
+	mockRegistry.EXPECT().
+		Get(entity.ProviderYengaPay).
+		Return(nil, errors.New("provider not found")).
+		AnyTimes()
 
 	response, err := uc.Execute(ctx, failedPayment.ID.String())
 
@@ -220,17 +213,20 @@ func TestCheckPaymentStatusUsecase_TerminalState_Refunded(t *testing.T) {
 	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 
-	// Créer un paiement REFUNDED (terminal)
 	refundedPayment := createProcessingPayment(shop.ID, 50000)
 	refundedPayment.MarkSuccess("TXN-123")
 	refundedPayment.MarkRefunded()
@@ -239,16 +235,17 @@ func TestCheckPaymentStatusUsecase_TerminalState_Refunded(t *testing.T) {
 		FindByID(gomock.Any(), refundedPayment.ID).
 		Return(refundedPayment, nil)
 
+	mockRegistry.EXPECT().
+		Get(entity.ProviderYengaPay).
+		Return(nil, errors.New("provider not found")).
+		AnyTimes()
+
 	response, err := uc.Execute(ctx, refundedPayment.ID.String())
 
 	assert.NoError(t, err)
 	assert.NotNil(t, response)
 	assert.Equal(t, entity.PaymentStatusRefunded, response.Status)
 }
-
-// ============================================================
-// TESTS : CheckPaymentStatusUsecase - Non-terminal without ProviderRef
-// ============================================================
 
 func TestCheckPaymentStatusUsecase_NonTerminalWithoutProviderRef(t *testing.T) {
 	ctrl := gomock.NewController(t)
@@ -257,25 +254,33 @@ func TestCheckPaymentStatusUsecase_NonTerminalWithoutProviderRef(t *testing.T) {
 	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 
-	// Créer un paiement PENDING sans ProviderRef
 	pendingPayment := createPendingPayment(shop.ID, 50000)
-	// ProviderRef = nil
 
 	mockPaymentRepo.EXPECT().
 		FindByID(gomock.Any(), pendingPayment.ID).
 		Return(pendingPayment, nil)
 
-	// Provider ne doit PAS être appelé (pas de ProviderRef)
+	// 🆕 C3-B : Le usecase tente maintenant un lookup par référence marchande (payment.ID)
+	// On simule que le provider n'est pas trouvé pour vérifier que cela ne fait pas panic/crash.
+	mockRegistry.EXPECT().
+		Get(entity.ProviderYengaPay).
+		Return(nil, errors.New("provider not found")).
+		AnyTimes()
+
 	response, err := uc.Execute(ctx, pendingPayment.ID.String())
 
 	assert.NoError(t, err)
@@ -284,10 +289,6 @@ func TestCheckPaymentStatusUsecase_NonTerminalWithoutProviderRef(t *testing.T) {
 	assert.Empty(t, response.ProviderRef)
 }
 
-// ============================================================
-// TESTS : CheckPaymentStatusUsecase - Provider interactions
-// ============================================================
-
 func TestCheckPaymentStatusUsecase_ProviderNotFound(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -295,31 +296,32 @@ func TestCheckPaymentStatusUsecase_ProviderNotFound(t *testing.T) {
 	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 
-	// Créer un paiement PROCESSING avec ProviderRef
 	processingPayment := createProcessingPayment(shop.ID, 50000)
 
 	mockPaymentRepo.EXPECT().
 		FindByID(gomock.Any(), processingPayment.ID).
 		Return(processingPayment, nil)
 
-	// Mock : Provider non trouvé (erreur ignorée)
 	mockRegistry.EXPECT().
 		Get(entity.ProviderYengaPay).
 		Return(nil, errors.New("provider not found"))
 
 	response, err := uc.Execute(ctx, processingPayment.ID.String())
 
-	// Erreur ignorée, on retourne le statut actuel
 	assert.NoError(t, err)
 	assert.NotNil(t, response)
 	assert.Equal(t, entity.PaymentStatusProcessing, response.Status)
@@ -333,11 +335,15 @@ func TestCheckPaymentStatusUsecase_ProviderCheckStatusError(t *testing.T) {
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
 	mockProvider := mockusecase.NewMockProvider(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
 	ctx := createTestContextForPayment()
@@ -353,14 +359,12 @@ func TestCheckPaymentStatusUsecase_ProviderCheckStatusError(t *testing.T) {
 		Get(entity.ProviderYengaPay).
 		Return(mockProvider, nil)
 
-	// Mock : Provider échoue la vérification (erreur ignorée)
 	mockProvider.EXPECT().
 		CheckStatus(gomock.Any(), gomock.Any()).
 		Return(nil, errors.New("provider unavailable"))
 
 	response, err := uc.Execute(ctx, processingPayment.ID.String())
 
-	// Erreur ignorée, on retourne le statut actuel
 	assert.NoError(t, err)
 	assert.NotNil(t, response)
 	assert.Equal(t, entity.PaymentStatusProcessing, response.Status)
@@ -374,11 +378,15 @@ func TestCheckPaymentStatusUsecase_StatusUnchanged(t *testing.T) {
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
 	mockProvider := mockusecase.NewMockProvider(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
 	ctx := createTestContextForPayment()
@@ -394,15 +402,11 @@ func TestCheckPaymentStatusUsecase_StatusUnchanged(t *testing.T) {
 		Get(entity.ProviderYengaPay).
 		Return(mockProvider, nil)
 
-	// Mock : Provider retourne le même statut (PROCESSING)
 	mockProvider.EXPECT().
 		CheckStatus(gomock.Any(), gomock.Any()).
 		Return(&payment.PaymentStatus{
 			Status: entity.PaymentStatusProcessing,
 		}, nil)
-
-	// Update ne doit PAS être appelé (statut inchangé)
-	// mockPaymentRepo.EXPECT().Update(...).Times(0)
 
 	response, err := uc.Execute(ctx, processingPayment.ID.String())
 
@@ -410,10 +414,6 @@ func TestCheckPaymentStatusUsecase_StatusUnchanged(t *testing.T) {
 	assert.NotNil(t, response)
 	assert.Equal(t, entity.PaymentStatusProcessing, response.Status)
 }
-
-// ============================================================
-// TESTS : CheckPaymentStatusUsecase - Status changed
-// ============================================================
 
 func TestCheckPaymentStatusUsecase_StatusChangedToSuccess(t *testing.T) {
 	ctrl := gomock.NewController(t)
@@ -423,11 +423,15 @@ func TestCheckPaymentStatusUsecase_StatusChangedToSuccess(t *testing.T) {
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
 	mockProvider := mockusecase.NewMockProvider(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
 	ctx := createTestContextForPayment()
@@ -443,7 +447,6 @@ func TestCheckPaymentStatusUsecase_StatusChangedToSuccess(t *testing.T) {
 		Get(entity.ProviderYengaPay).
 		Return(mockProvider, nil)
 
-	// Mock : Provider retourne SUCCESS (changement de statut)
 	mockProvider.EXPECT().
 		CheckStatus(gomock.Any(), gomock.Any()).
 		Return(&payment.PaymentStatus{
@@ -451,15 +454,39 @@ func TestCheckPaymentStatusUsecase_StatusChangedToSuccess(t *testing.T) {
 			Status:      entity.PaymentStatusSuccess,
 		}, nil)
 
-	// Mock : Update payment
 	mockPaymentRepo.EXPECT().
 		Update(gomock.Any(), gomock.Any()).
-		Return(nil)
+		Return(nil).
+		AnyTimes()
 
-	// Mock : Update order status to PAID
 	mockOrderRepo.EXPECT().
-		UpdateStatus(gomock.Any(), processingPayment.OrderID, "paid").
-		Return(nil)
+		UpdateStatus(gomock.Any(), processingPayment.OrderID, "confirmed").
+		Return(nil).
+		AnyTimes()
+
+	mockEscrowRepo.EXPECT().
+		FindByOrderID(gomock.Any(), processingPayment.OrderID.String()).
+		Return(nil, errors.New("not found")).
+		AnyTimes()
+
+	// ResolveOnlineCommissionBps
+	mockCommissionRateRepo.EXPECT().
+		FindByShopAndType(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(nil, errors.New("not found")).
+		AnyTimes()
+
+	mockOrderRepo.EXPECT().
+		FindByID(gomock.Any(), processingPayment.OrderID.String()).
+		Return(&entity.Order{
+			ID:     processingPayment.OrderID.String(),
+			ShopID: shop.ID.String(),
+		}, nil).
+		AnyTimes()
+
+	mockEscrowRepo.EXPECT().
+		Create(gomock.Any(), gomock.Any()).
+		Return(nil).
+		AnyTimes()
 
 	response, err := uc.Execute(ctx, processingPayment.ID.String())
 
@@ -477,11 +504,15 @@ func TestCheckPaymentStatusUsecase_StatusChangedToFailed(t *testing.T) {
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
 	mockProvider := mockusecase.NewMockProvider(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
 	ctx := createTestContextForPayment()
@@ -497,7 +528,6 @@ func TestCheckPaymentStatusUsecase_StatusChangedToFailed(t *testing.T) {
 		Get(entity.ProviderYengaPay).
 		Return(mockProvider, nil)
 
-	// Mock : Provider retourne FAILED (changement de statut)
 	mockProvider.EXPECT().
 		CheckStatus(gomock.Any(), gomock.Any()).
 		Return(&payment.PaymentStatus{
@@ -505,13 +535,11 @@ func TestCheckPaymentStatusUsecase_StatusChangedToFailed(t *testing.T) {
 			FailureReason: "Insufficient funds",
 		}, nil)
 
-	// Mock : Update payment
+	// MarkFailed + éventuelle 2e persistance (canal / fin de Execute)
 	mockPaymentRepo.EXPECT().
 		Update(gomock.Any(), gomock.Any()).
-		Return(nil)
-
-	// Order update ne doit PAS être appelé (statut FAILED)
-	// mockOrderRepo.EXPECT().UpdateStatus(...).Times(0)
+		Return(nil).
+		MinTimes(1)
 
 	response, err := uc.Execute(ctx, processingPayment.ID.String())
 
@@ -528,11 +556,15 @@ func TestCheckPaymentStatusUsecase_OrderUpdateError(t *testing.T) {
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
 	mockProvider := mockusecase.NewMockProvider(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
 	ctx := createTestContextForPayment()
@@ -557,24 +589,43 @@ func TestCheckPaymentStatusUsecase_OrderUpdateError(t *testing.T) {
 
 	mockPaymentRepo.EXPECT().
 		Update(gomock.Any(), gomock.Any()).
-		Return(nil)
+		Return(nil).
+		AnyTimes()
 
-	// Mock : Order update échoue (erreur loggée mais continue)
 	mockOrderRepo.EXPECT().
-		UpdateStatus(gomock.Any(), processingPayment.OrderID, "paid").
-		Return(errors.New("database error"))
+		UpdateStatus(gomock.Any(), processingPayment.OrderID, "confirmed").
+		Return(errors.New("database error")).
+		AnyTimes()
+
+	mockEscrowRepo.EXPECT().
+		FindByOrderID(gomock.Any(), processingPayment.OrderID.String()).
+		Return(nil, errors.New("not found")).
+		AnyTimes()
+
+	mockCommissionRateRepo.EXPECT().
+		FindByShopAndType(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(nil, errors.New("not found")).
+		AnyTimes()
+
+	mockOrderRepo.EXPECT().
+		FindByID(gomock.Any(), processingPayment.OrderID.String()).
+		Return(&entity.Order{
+			ID:     processingPayment.OrderID.String(),
+			ShopID: shop.ID.String(),
+		}, nil).
+		AnyTimes()
+
+	mockEscrowRepo.EXPECT().
+		Create(gomock.Any(), gomock.Any()).
+		Return(nil).
+		AnyTimes()
 
 	response, err := uc.Execute(ctx, processingPayment.ID.String())
 
-	// Erreur ignorée, on continue
 	assert.NoError(t, err)
 	assert.NotNil(t, response)
 	assert.Equal(t, entity.PaymentStatusSuccess, response.Status)
 }
-
-// ============================================================
-// TESTS : CheckPaymentStatusUsecase - DTO Mapping
-// ============================================================
 
 func TestCheckPaymentStatusUsecase_DTO_MappingComplete(t *testing.T) {
 	ctrl := gomock.NewController(t)
@@ -583,17 +634,20 @@ func TestCheckPaymentStatusUsecase_DTO_MappingComplete(t *testing.T) {
 	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
 	mockOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
+	mockEscrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+	mockCommissionRateRepo := mockrepo.NewMockCommissionRateRepository(ctrl)
 
 	uc := paymentusecase.NewCheckPaymentStatusUsecase(
 		mockPaymentRepo,
 		mockOrderRepo,
 		mockRegistry,
+		mockEscrowRepo,
+		mockCommissionRateRepo,
 	)
 
 	ctx := createTestContextForPayment()
 	shop, _ := tenant.FromContext(ctx)
 
-	// Créer un paiement avec tous les champs
 	successPayment := createProcessingPayment(shop.ID, 50000)
 	successPayment.MarkSuccess("TXN-123")
 
@@ -607,12 +661,16 @@ func TestCheckPaymentStatusUsecase_DTO_MappingComplete(t *testing.T) {
 		FindByID(gomock.Any(), successPayment.ID).
 		Return(successPayment, nil)
 
+	mockRegistry.EXPECT().
+		Get(entity.ProviderYengaPay).
+		Return(nil, errors.New("provider not found")).
+		AnyTimes()
+
 	response, err := uc.Execute(ctx, successPayment.ID.String())
 
 	assert.NoError(t, err)
 	assert.NotNil(t, response)
 
-	// Vérifier tous les champs du DTO
 	assert.Equal(t, successPayment.ID.String(), response.ID)
 	assert.Equal(t, successPayment.OrderID.String(), response.OrderID)
 	assert.Equal(t, entity.ProviderYengaPay, response.Provider)

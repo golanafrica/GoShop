@@ -1,9 +1,53 @@
-# prometheus.yml
+﻿# prometheus.yml - Configuration pour Docker Compose
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
+  scrape_timeout: 10s
+
+  external_labels:
+    cluster: 'goshop-local'
+    environment: 'development'
+
+# Chargement des règles d'alerte
+rule_files:
+  - "/etc/prometheus/alerts.yml"
 
 scrape_configs:
-  - job_name: 'goshop'
+  # ========================================
+  # GoShop API (dans Docker)
+  # ========================================
+  - job_name: 'goshop-api'
+    scrape_interval: 5s
+    metrics_path: '/metrics'
+    scheme: 'http'
+    
     static_configs:
-      - targets: ['goshop:8080']  # Nom du service dans Docker Compose
+      - targets: ['goshop:8080']
+        labels:
+          service: 'goshop-api'
+          environment: 'development'
+          version: '1.0.0'
+
+  # ========================================
+  # Prometheus Self-Monitoring
+  # ========================================
+  - job_name: 'prometheus'
+    scrape_interval: 10s
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # ========================================
+  # Grafana Self-Monitoring
+  # ========================================
+  - job_name: 'grafana'
+    scrape_interval: 15s
+    static_configs:
+      - targets: ['grafana:3000']
+
+# ========================================
+# Alertmanager (🆕 PR-120)
+# ========================================
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']

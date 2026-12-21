@@ -4,14 +4,16 @@
 *.exe
 *.test
 *.out
-api
-bin/
+# Binaire à la racine seulement — NE PAS ignorer cmd/api/
+/api
+/bin/
 _build/
 *.backup
 *.bak
 *.old
 cover
 coverage
+goshop-api
 
 # ==========================================
 # FICHIERS D'ENVIRONNEMENT (CRITIQUE)
@@ -65,6 +67,11 @@ tests/loadtest/archive.tar
 !tests/loadtest/results/.gitkeep
 
 # ==========================================
+# ARTEFACTS E2E (KYC JPEG, uploads locaux)
+# ==========================================
+tests/e2e/uploads/
+
+# ==========================================
 # FICHIERS DE TEST LOCAUX & SCRIPTS AD-HOC
 # ==========================================
 deposit.json
@@ -79,3 +86,11 @@ debug_*.ps1
 # ==========================================
 .postman/
 postman/collections/New*/
+*.csv
+platform_commissions.csv
+merchant_statement.csv
+
+# Local sandbox qualification inputs/reports (never commit real test identities)
+qualification-local.json
+qualification-report.json
+/yengapay-refund-qualification
