@@ -956,7 +956,7 @@ func (r *PaymentRepositoryPostgres) createRefundRequest(ctx context.Context, ref
 
 func (r *PaymentRepositoryPostgres) UpdatePaymentRefundStatus(
 	ctx context.Context,
-	id uuid.UUID,
+	id, shopID, paymentID uuid.UUID,
 	status entity.PaymentRefundStatus,
 	providerErr string,
 ) error {
@@ -970,10 +970,10 @@ func (r *PaymentRepositoryPostgres) UpdatePaymentRefundStatus(
 	query := `
 		UPDATE payment_refunds
 		SET status = $1, provider_error = $2, updated_at = NOW()
-		WHERE id = $3
+		WHERE id = $3 AND shop_id = $4 AND payment_id = $5
 		  AND status IN ('pending', 'reconciliation_required')
 	`
-	res, err := r.execContext(ctx, query, string(status), pe, id)
+	res, err := r.execContext(ctx, query, string(status), pe, id, shopID, paymentID)
 	if err != nil {
 		return fmt.Errorf("update payment refund status: %w", err)
 	}
