@@ -55,7 +55,7 @@ func TestRefundReversal_AtomicStatusAndReservation(t *testing.T) {
 			begin := manager.EXPECT().BeginTx(ctx).Return(tx, nil)
 			bind := rootRepo.EXPECT().WithTX(tx).Return(txRepo).After(begin)
 			last := txRepo.EXPECT().UpdatePaymentRefundStatus(
-				ctx, refund.ID, entity.PaymentRefundFailed, "definitive rejection",
+				ctx, refund.ID, gomock.Any(), gomock.Any(), entity.PaymentRefundFailed, "definitive rejection",
 			).Return(tt.claimErr).After(bind)
 			if tt.claimErr == nil {
 				last = txRepo.EXPECT().ReverseRefundAmountAndRecompute(
@@ -72,7 +72,7 @@ func TestRefundReversal_AtomicStatusAndReservation(t *testing.T) {
 			if tt.wantError != "" {
 				// The failed transaction must be rolled back before marking
 				// reconciliation. This guarded write never reverses funds.
-				rootRepo.EXPECT().UpdatePaymentRefundStatus(ctx, refund.ID,
+				rootRepo.EXPECT().UpdatePaymentRefundStatus(ctx, refund.ID, gomock.Any(), gomock.Any(),
 					entity.PaymentRefundReconciliationRequired, gomock.Any(),
 				).Return(tt.reconcileErr).After(rollback)
 			}
