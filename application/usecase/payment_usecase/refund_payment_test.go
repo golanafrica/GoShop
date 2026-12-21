@@ -210,7 +210,7 @@ func TestRefundPaymentUsecase_ProviderNotFound(t *testing.T) {
 		Return(true, nil)
 
 	mockPaymentRepo.EXPECT().
-		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), entity.PaymentRefundFailed, gomock.Any()).
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundFailed, gomock.Any()).
 		Return(nil)
 
 	req := createValidRefundRequest(successPayment.ID.String())
@@ -249,7 +249,7 @@ func TestRefundPaymentUsecase_ProviderRefundFailed(t *testing.T) {
 		Return(true, nil)
 
 	mockPaymentRepo.EXPECT().
-		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), entity.PaymentRefundFailed, gomock.Any()).
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundFailed, gomock.Any()).
 		Return(nil)
 
 	req := createValidRefundRequest(successPayment.ID.String())
@@ -284,7 +284,7 @@ func TestRefundPaymentUsecase_ProviderRefundUncertain_KeepsReservation(t *testin
 		Return(&payment.ErrRefundUncertain{HTTPStatus: 503, Cause: errors.New("temporary unavailable")})
 
 	mockPaymentRepo.EXPECT().
-		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), entity.PaymentRefundReconciliationRequired, gomock.Any()).
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundReconciliationRequired, gomock.Any()).
 		Return(nil)
 
 	req := createValidRefundRequest(successPayment.ID.String())
@@ -326,7 +326,7 @@ func TestRefundPaymentUsecase_Success_FullRefund(t *testing.T) {
 	// 🆕 P0-05 FIX : On attend désormais UpdatePaymentMetadata au lieu de Update
 	mockPaymentRepo.EXPECT().UpdatePaymentMetadata(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 	mockPaymentRepo.EXPECT().
-		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
 		Return(nil)
 
 	req := createValidRefundRequest(successPayment.ID.String())
@@ -372,7 +372,7 @@ func TestRefundPaymentUsecase_Success_PartialRefund(t *testing.T) {
 		return nil
 	})
 	mockPaymentRepo.EXPECT().
-		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
 		Return(nil)
 
 	req := &paymentdto.RefundPaymentRequest{
@@ -423,7 +423,7 @@ func TestRefundPaymentUsecase_Success_MultiplePartialRefunds(t *testing.T) {
 		return nil
 	})
 	mockPaymentRepo.EXPECT().
-		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
 		Return(nil)
 
 	req := &paymentdto.RefundPaymentRequest{
@@ -474,7 +474,7 @@ func TestRefundPaymentUsecase_Success_FinalPartialRefundBecomesFull(t *testing.T
 		return nil
 	})
 	mockPaymentRepo.EXPECT().
-		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
 		Return(nil)
 
 	req := &paymentdto.RefundPaymentRequest{
@@ -525,7 +525,7 @@ func TestRefundPaymentUsecase_Success_WithMetadata(t *testing.T) {
 		return nil
 	})
 	mockPaymentRepo.EXPECT().
-		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
+		UpdatePaymentRefundStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), entity.PaymentRefundCompleted, "").
 		Return(nil)
 
 	req := createValidRefundRequest(successPayment.ID.String())
