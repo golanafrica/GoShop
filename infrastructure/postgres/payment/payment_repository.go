@@ -264,7 +264,7 @@ func (r *PaymentRepositoryPostgres) Update(ctx context.Context, payment *entity.
 			commission_rate_bps = $12,
 			commission_status = $13,
 			updated_at = NOW()
-		WHERE id = $14 AND shop_id = $15
+		WHERE id = $14 AND shop_id = $15 AND (provider_ref IS NULL OR provider_ref = '' OR provider_ref = $1)
 	`
 
 	result, err := r.execContext(ctx, query,
