@@ -234,7 +234,7 @@ func (uc *RefundPaymentUsecase) executeLegacyRefund(ctx context.Context, req *pa
 					Int64("amount", refundAmount).
 					Str("provider_ref", *paymentEntity.ProviderRef).
 					Msg("CRITICAL: provider refund outcome UNKNOWN — reservation kept")
-				if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, entity.PaymentRefundReconciliationRequired, errUncertain.Error()); stErr != nil {
+				if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, refundRow.ShopID, refundRow.PaymentID, entity.PaymentRefundReconciliationRequired, errUncertain.Error()); stErr != nil {
 					logger.Error().Err(stErr).Msg("CRITICAL: failed to mark payment_refund reconciliation_required")
 				}
 				return nil, fmt.Errorf("refund outcome uncertain, flagged for reconciliation: %w", err)
@@ -245,7 +245,7 @@ func (uc *RefundPaymentUsecase) executeLegacyRefund(ctx context.Context, req *pa
 				Int64("amount", refundAmount).
 				Str("provider_ref", *paymentEntity.ProviderRef).
 				Msg("CRITICAL: provider refund failed with unknown error — reservation kept for reconciliation")
-			if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, entity.PaymentRefundReconciliationRequired, err.Error()); stErr != nil {
+			if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, refundRow.ShopID, refundRow.PaymentID, entity.PaymentRefundReconciliationRequired, err.Error()); stErr != nil {
 				logger.Error().Err(stErr).Msg("CRITICAL: failed to mark payment_refund reconciliation_required after unknown error")
 			}
 			return nil, fmt.Errorf("refund outcome unknown, flagged for reconciliation: %w", err)
@@ -256,7 +256,7 @@ func (uc *RefundPaymentUsecase) executeLegacyRefund(ctx context.Context, req *pa
 	paymentEntity, err = uc.paymentRepo.FindByID(ctx, paymentID)
 	if err != nil {
 		logger.Error().Err(err).Msg("refund reserved and provider OK but reload failed")
-		if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, entity.PaymentRefundReconciliationRequired, err.Error()); stErr != nil {
+		if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, refundRow.ShopID, refundRow.PaymentID, entity.PaymentRefundReconciliationRequired, err.Error()); stErr != nil {
 			logger.Error().Err(stErr).Msg("CRITICAL: failed to mark payment_refund reconciliation_required after reload failure")
 		}
 		return nil, fmt.Errorf("reload payment after refund: %w", err)
@@ -273,14 +273,14 @@ func (uc *RefundPaymentUsecase) executeLegacyRefund(ctx context.Context, req *pa
 	// avec une valeur obsolète lue lors du FindByID ci-dessus en cas de concurrence.
 	if err := uc.paymentRepo.UpdatePaymentMetadata(ctx, paymentID, paymentEntity.Metadata); err != nil {
 		logger.Error().Err(err).Msg("CRITICAL: refund OK at provider but metadata update failed")
-		if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, entity.PaymentRefundReconciliationRequired, err.Error()); stErr != nil {
+		if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, refundRow.ShopID, refundRow.PaymentID, entity.PaymentRefundReconciliationRequired, err.Error()); stErr != nil {
 			logger.Error().Err(stErr).Msg("CRITICAL: failed to mark payment_refund reconciliation_required after metadata update fail")
 		}
 		return nil, fmt.Errorf("update payment metadata after refund: %w", err)
 	}
 
 	// 12. Finalisation
-	if err := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, entity.PaymentRefundCompleted, ""); err != nil {
+	if err := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refundRow.ID, refundRow.ShopID, refundRow.PaymentID, entity.PaymentRefundCompleted, ""); err != nil {
 		logger.Error().Err(err).
 			Str("payment_id", paymentID.String()).
 			Str("refund_id", refundRow.ID.String()).
