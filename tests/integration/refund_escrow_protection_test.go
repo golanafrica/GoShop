@@ -45,7 +45,7 @@ func setupProtectedRefund(t *testing.T, retainUncertain ...bool) protectedRefund
 	_, err = sharedDB.Exec(`
 		INSERT INTO payments (id, shop_id, order_id, provider, provider_ref, amount_cents, status, refunded_amount_cents,
 		                      reference_type, reference_id, provider_fees_cents)
-		VALUES ($1, $2, $3, 'yengapay', 'test-ref-' || $1::text, 50000, 'success', 0, 'order', $3, 1000)
+		VALUES ($1, $2, $3, 'yengapay', 'test-ref-' || $1::uuid::text, 50000, 'success', 0, 'order', $3, 1000)
 	`, f.paymentID, f.shopID, f.orderID)
 	require.NoError(t, err)
 	_, err = sharedDB.Exec(`
