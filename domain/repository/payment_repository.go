@@ -64,7 +64,7 @@ type PaymentRepository interface {
 
 	// 🆕 B3 AUDIT : Gestion durable des demandes de remboursement
 	CreatePaymentRefund(ctx context.Context, refund *entity.PaymentRefund) error
-	UpdatePaymentRefundStatus(ctx context.Context, id uuid.UUID, status entity.PaymentRefundStatus, providerErr string) error
+	UpdatePaymentRefundStatus(ctx context.Context, id, shopID, paymentID uuid.UUID, status entity.PaymentRefundStatus, providerErr string) error
 	FindPaymentRefundByIdempotency(ctx context.Context, shopID uuid.UUID, key string) (*entity.PaymentRefund, error)
 	// 🆕 PR-7 FIX : Retrouver les remboursements coincés pour réconciliation manuelle ou automatique
 	FindStuckPendingRefunds(ctx context.Context, minAgeMinutes int, limit int) ([]*entity.PaymentRefund, error)
