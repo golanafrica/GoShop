@@ -23,8 +23,8 @@ func TestRefundRequest_ConcurrentDistinctKeysAndSameKeyReplay(t *testing.T) {
 	ctx := tenant.WithTenant(context.Background(), &entity.Shop{ID: shopID})
 	paymentID := uuid.New()
 	_, err := sharedDB.Exec(`
-		INSERT INTO payments (id, shop_id, order_id, provider, amount_cents, status, refunded_amount_cents)
-		VALUES ($1, $2, $3, 'mock', 50000, 'success', 0)
+		INSERT INTO payments (id, shop_id, order_id, provider, provider_ref, amount_cents, status, refunded_amount_cents)
+		VALUES ($1, $2, $3, 'yenga_pay', 'test-ref-' || $1::uuid::text, 50000, 'success', 0)
 	`, paymentID, shopID, uuid.New())
 	require.NoError(t, err)
 	t.Cleanup(func() {

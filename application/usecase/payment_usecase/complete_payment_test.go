@@ -681,7 +681,7 @@ func TestCompletePaymentUsecase_Success(t *testing.T) {
 		CompletePayment(gomock.Any(), providerRef, "ORANGE", "+22670123456", "123456").
 		Return(&payment.CompletePaymentResponse{
 			Status:        "DONE",
-			TransactionID: "TXN-456",
+			TransactionID: providerRef,
 			Amount:        50000,
 		}, nil)
 
