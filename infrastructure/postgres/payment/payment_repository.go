@@ -811,7 +811,7 @@ return repository.ErrRefundRequestConflict
 			idempotency_key, provider_ref, provider_error, created_at, updated_at
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW(),NOW())
 	`
-	_, err := r.execContext(ctx, query,
+	_, err = r.execContext(ctx, query,
 		refund.ID,
 		refund.PaymentID,
 		refund.ShopID,
