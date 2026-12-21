@@ -4,7 +4,8 @@ import (
 	"errors"
 "fmt"
 	"time"
-
+	"strings"
+	
 	"github.com/google/uuid"
 )
 
@@ -156,6 +157,13 @@ func (p *Payment) MarkProcessing() error {
 func (p *Payment) MarkSuccess(providerRef string) error {
 	if !p.IsValidStatusTransition(PaymentStatusSuccess) {
 		return errors.New("invalid status transition from " + string(p.Status))
+	}
+		trimmedRef := strings.TrimSpace(providerRef)
+	if p.ProviderRef != nil {
+		existingRef := strings.TrimSpace(*p.ProviderRef)
+		if existingRef != "" && existingRef != trimmedRef {
+			return fmt.Errorf("%w: provider_ref is immutable (existing %q, got %q)", ErrInvalidStatus, existingRef, trimmedRef)
+		}
 	}
 	now := time.Now().UTC()
 	p.Status = PaymentStatusSuccess
