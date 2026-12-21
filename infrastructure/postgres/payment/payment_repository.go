@@ -779,6 +779,32 @@ func (r *PaymentRepositoryPostgres) CreatePaymentRefund(ctx context.Context, ref
 	if refund.Status == entity.PaymentRefundRequested {
 		return r.createRefundRequest(ctx, refund)
 	}
+if r.tx == nil {
+return fmt.Errorf("create payment refund requires a transaction")
+}
+shopID, err := r.getShopID(ctx)
+if err != nil {
+return err
+}
+if refund.ShopID.String() != shopID || refund.AmountCents <= 0 {
+return repository.ErrRefundRequestConflict
+}
+var lockedID string
+err = r.queryRowContext(ctx, `SELECT id::text FROM payments WHERE id = $1 AND shop_id = $2 FOR UPDATE`, refund.PaymentID, shopID).Scan(&lockedID)
+if errors.Is(err, sql.ErrNoRows) {
+return repository.ErrPaymentNotFound
+}
+if err != nil {
+return fmt.Errorf("lock payment for refund: %w", err)
+}
+var hasOpenRefund bool
+err = r.queryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM payment_refunds WHERE payment_id = $1 AND status IN ('requested', 'pending', 'reconciliation_required'))`, refund.PaymentID).Scan(&hasOpenRefund)
+if err != nil {
+return fmt.Errorf("check open payment refunds: %w", err)
+}
+if hasOpenRefund {
+return repository.ErrRefundRequestConflict
+}
 	query := `
 		INSERT INTO payment_refunds (
 			id, payment_id, shop_id, amount_cents, status, reason,
