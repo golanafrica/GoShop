@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"github.com/lib/pq/pqerror"
 	"github.com/stretchr/testify/require"
 )
 
@@ -48,7 +49,7 @@ func requireRefundPermissionDenied(t *testing.T,db *sql.DB,query string) {
 	require.Error(t,err,query)
 	var pe *pq.Error
 	require.ErrorAs(t,err,&pe)
-	require.Equal(t,pq.ErrorCode("42501"),pe.Code,query)
+	require.Equal(t,pqerror.Code("42501"),pe.Code,query)
 }
 
 func TestRefundDatabasePrivilegeBoundary(t *testing.T) {
