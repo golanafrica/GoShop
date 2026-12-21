@@ -45,7 +45,7 @@ func (uc *RefundPaymentUsecase) reverseRejectedRefund(ctx context.Context, refun
 		// status guard prevents overwriting a committed/terminal refund if a
 		// commit outcome was ambiguous or another operation resolved it.
 		cause := fmt.Errorf("refund reversal unresolved — manual reconciliation required: %w", err)
-		if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refund.ID, entity.PaymentRefundReconciliationRequired, cause.Error()); stErr != nil {
+		if stErr := uc.paymentRepo.UpdatePaymentRefundStatus(ctx, refund.ID, refund.ShopID, refund.PaymentID, entity.PaymentRefundReconciliationRequired, cause.Error()); stErr != nil {
 			zerolog.Ctx(ctx).Error().Err(stErr).Str("refund_id", refund.ID.String()).
 				Msg("CRITICAL: failed to persist refund reconciliation requirement")
 			return errors.Join(cause, fmt.Errorf("failed to flag refund for reconciliation: %w", stErr))
@@ -70,7 +70,7 @@ func (uc *RefundPaymentUsecase) reverseRejectedRefundTx(ctx context.Context, ref
 	// Claim the individual refund row via its guarded status transition before
 	// subtracting the reservation. A terminal row cannot be reversed twice.
 	// Both operations roll back together if either fails.
-	if err := txRepo.UpdatePaymentRefundStatus(ctx, refund.ID, entity.PaymentRefundFailed, reason); err != nil {
+	if err := txRepo.UpdatePaymentRefundStatus(ctx, refund.ID, refund.ShopID, refund.PaymentID, entity.PaymentRefundFailed, reason); err != nil {
 		return fmt.Errorf("claim refund failure for reversal: %w", err)
 	}
 	ok, err := txRepo.ReverseRefundAmountAndRecompute(ctx, refund.PaymentID, refund.AmountCents)
