@@ -1,7 +1,3 @@
-
----
-
-```markdown
 # 🛒 GoShop - Plateforme E-commerce SaaS Multi-tenant pour l'Afrique
 
 <div align="center">
@@ -249,6 +245,3 @@ Voir [docs/07-contributing.md](docs/07-contributing.md).
 **Dernière mise à jour** : Octobre 2026  
 **Version** : **v5.2.0**  
 **Statut** : ✅ Audit de sécurité financière P0/P1 complété et validé par tests E2E.
-```
-
----
