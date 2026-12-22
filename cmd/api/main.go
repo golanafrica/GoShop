@@ -7,9 +7,9 @@ package main
 // @termsOfService http://swagger.io/terms/
 // @contact.name API Support
 // @contact.email support@goshop.dev
-// @license.name MIT
+// @license.name Apache-2.0
 // @license.url https://opensource.org/licenses/MIT
-// @host localhost:8081
+// @host localhost:8080
 // @BasePath /
 // @schemes http
 // @securityDefinitions.apikey ApiKeyAuth
@@ -18,7 +18,6 @@ package main
 
 import (
 	"context"
-	"log"
 	"net/http"
 	"os"
 	"os/signal"
@@ -51,7 +50,7 @@ func main() {
 	// 🚨 SÉCURITÉ CRITIQUE : Validation stricte du secret JWT
 	jwtSecret := os.Getenv("JWT_SECRET")
 	if jwtSecret == "" || len(jwtSecret) < 32 {
-		log.Fatal("🚨 ERREUR FATALE DE SÉCURITÉ : JWT_SECRET est manquant ou trop court (< 32 caractères). Veuillez le définir dans votre fichier .env. Arrêt du serveur.")
+		appLogger.Fatal().Msg("🚨 ERREUR FATALE DE SÉCURITÉ : JWT_SECRET est manquant ou trop court (< 32 caractères). Veuillez le définir dans votre fichier .env. Arrêt du serveur.")
 	}
 
 	// Initialisation sécurisée du package JWT
