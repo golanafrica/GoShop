@@ -200,7 +200,7 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 
 	if existing != nil && existing.Status == entity.WalletTxCompleted {
 		// Reverse déjà enregistré — vérifier qu'il correspond
-		if existing.AmountCents != refundAmount || existing.ShopID != shopID {
+		if existing.AmountCents != refundAmount || existing.ShopID != withdrawal.ShopID {
 			return fmt.Errorf("existing reverse does not match expected amount/shop")
 		}
 		logger.Info().Msg("Payout reverse already recorded, skipping")
@@ -223,7 +223,7 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 	}
 
 	// Rembourser le wallet
-	wallet, err := walletRepoTx.FindByShopIDForUpdate(ctx, shopID)
+	wallet, err := walletRepoTx.FindByShopIDForUpdate(ctx, withdrawal.ShopID)
 	if err != nil {
 		return fmt.Errorf("failed to find wallet for refund: %w", err)
 	}
@@ -238,7 +238,7 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 	desc := fmt.Sprintf("Payout webhook reverse for withdrawal %s (%s)", withdrawalID, reason)
 	reverseTxn := &entity.WalletTransaction{
 		ID:                uuid.New().String(),
-		ShopID:            shopID,
+		ShopID:            withdrawal.ShopID,
 		TransactionType:   entity.WalletTxDeposit,
 		AmountCents:       refundAmount,
 		BalanceAfterCents: wallet.BalanceCents,
@@ -259,7 +259,7 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 			if winnerErr != nil || winner == nil {
 				return fmt.Errorf("unique violation but could not re-read winner: %w", winnerErr)
 			}
-			if winner.AmountCents != refundAmount || winner.ShopID != shopID {
+			if winner.AmountCents != refundAmount || winner.ShopID != withdrawal.ShopID {
 				return fmt.Errorf("conflicting reverse does not match expected values")
 			}
 			logger.Info().Msg("Reverse already created by concurrent worker")

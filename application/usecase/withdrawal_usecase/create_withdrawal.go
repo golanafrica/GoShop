@@ -142,7 +142,7 @@ func (uc *CreateWithdrawalUsecase) Execute(ctx context.Context, req *withdrawald
 	}
 
 	if uc.walletRepo != nil {
-		wallet, err := uc.walletRepo.FindByShopID(ctx, shop.ID.String())
+		wallet, err := uc.walletRepo.FindByShopID(ctx, shop.ID)
 		if err != nil {
 			logger.Error().Err(err).Msg("Failed to load wallet for available check")
 			return nil, fmt.Errorf("impossible de charger le portefeuille : %w", err)

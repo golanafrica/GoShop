@@ -5,6 +5,8 @@ import (
 
 	"Goshop/domain/entity"
 
+	"github.com/google/uuid"
+
 	"github.com/stretchr/testify/assert"
 )
 
@@ -36,7 +38,7 @@ func newIdemTestTxn(net int64, gross *int64) *entity.WalletTransaction {
 
 	return &entity.WalletTransaction{
 		ID:                "txn-existing-1",
-		ShopID:            idemTestShopID,
+		ShopID:            uuid.MustParse(idemTestShopID),
 		TransactionType:   entity.WalletTxSaleCredit,
 		AmountCents:       net,
 		GrossAmountCents:  gross,
@@ -128,7 +130,7 @@ func TestValidateEscrowReleaseTxn_StatusCancelled_Rejected(t *testing.T) {
 
 func TestValidateEscrowReleaseTxn_ShopMismatch_Rejected(t *testing.T) {
 	txn := newIdemTestTxn(10000, int64Ptr(10000))
-	txn.ShopID = "22222222-2222-2222-2222-222222222222"
+	txn.ShopID = uuid.MustParse("22222222-2222-2222-2222-222222222222")
 
 	err := validateEscrowReleaseTxn(txn, idemTestShopID, 10000, idemTestRefType, idemTestProofID)
 

@@ -67,7 +67,7 @@ func createMockDebitWalletUsecase(ctrl *gomock.Controller) (*walletusecase.Debit
 	mockWalletRepo.EXPECT().WithTX(mockTx).Return(mockWalletRepo).AnyTimes()
 
 	mockWalletRepo.EXPECT().FindByShopID(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
+		func(ctx context.Context, shopID uuid.UUID) (*entity.MerchantWallet, error) {
 			return &entity.MerchantWallet{
 				ShopID:                  shopID,
 				BalanceCents:            1_000_000,
@@ -80,7 +80,7 @@ func createMockDebitWalletUsecase(ctrl *gomock.Controller) (*walletusecase.Debit
 	).AnyTimes()
 
 	mockWalletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
+		func(ctx context.Context, shopID uuid.UUID) (*entity.MerchantWallet, error) {
 			return &entity.MerchantWallet{
 				ShopID:                  shopID,
 				BalanceCents:            1_000_000,
@@ -974,7 +974,7 @@ func createMockCreditWalletUsecase(ctrl *gomock.Controller, shouldFail bool) *wa
 
 	// 1. Verrouillage FOR UPDATE
 	mockWalletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
+		func(ctx context.Context, shopID uuid.UUID) (*entity.MerchantWallet, error) {
 			return &entity.MerchantWallet{
 				ShopID:                  shopID,
 				BalanceCents:            1_000_000,

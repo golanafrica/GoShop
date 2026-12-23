@@ -22,7 +22,7 @@ func TestFreezeJobUsecase_ListGraceExpired_NilDatesNoPanic(t *testing.T) {
 	uc := freezejobusecase.NewFreezeJobUsecase(nil, mockWalletRepo, nil)
 
 	ctx := context.Background()
-	shopID := uuid.New().String()
+	shopID := uuid.New()
 
 	walletsWithNilDates := []*entity.MerchantWallet{
 		{
@@ -41,7 +41,7 @@ func TestFreezeJobUsecase_ListGraceExpired_NilDatesNoPanic(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.Len(t, result, 1)
-	assert.Equal(t, shopID, result[0].ShopID)
+	assert.Equal(t, shopID.String(), result[0].ShopID)
 	assert.Equal(t, int64(50000), result[0].DebtCents)
 
 	assert.Equal(t, "", result[0].FrozenAt)

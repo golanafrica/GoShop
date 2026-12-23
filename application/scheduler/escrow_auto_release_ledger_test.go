@@ -39,7 +39,7 @@ func TestEscrowAutoRelease_LedgerMatchesBalanceDelta(t *testing.T) {
 			shop := &entity.Shop{ID: shopID}
 			proofID := uuid.NewString()
 			escrowID := uuid.NewString()
-			wallet := entity.NewMerchantWallet(shopID.String())
+			wallet := entity.NewMerchantWallet(shopID)
 			wallet.BalanceCents = initialBalance
 			wallet.DebtCents = tt.debt
 
@@ -58,7 +58,7 @@ func TestEscrowAutoRelease_LedgerMatchesBalanceDelta(t *testing.T) {
 			escrowRepo.EXPECT().ClaimRelease(ctx, escrowID, entity.EscrowAccountFundsHeld, gross).
 				Return(true, nil)
 			walletRepo.EXPECT().WithTX(tx).Return(walletRepo).Times(2)
-			walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID.String()).Return(wallet, nil)
+			walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 
 			var ledgerDelta int64
 			ledgerRepo.EXPECT().WithTX(tx).Return(ledgerRepo).Times(1)
@@ -70,7 +70,7 @@ func TestEscrowAutoRelease_LedgerMatchesBalanceDelta(t *testing.T) {
 					require.Equal(t, shopID, actualShop.ID)
 					require.Equal(t, entity.WalletTxSaleCredit, entry.TransactionType)
 					require.Equal(t, entity.WalletTxCompleted, entry.Status)
-					require.Equal(t, shopID.String(), entry.ShopID)
+					require.Equal(t, shopID, entry.ShopID)
 					require.Equal(t, tt.wantNet, entry.AmountCents)
 					require.NotNil(t, entry.GrossAmountCents)
 					require.Equal(t, gross, *entry.GrossAmountCents)

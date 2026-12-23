@@ -124,7 +124,7 @@ func (uc *DebitWalletUsecase) Execute(ctx context.Context, req *DebitWalletReque
 	defer tx.Rollback() //nolint:errcheck
 
 	// 4. 🛡️ SÉCURITÉ : Récupérer le wallet avec verrouillage (FOR UPDATE)
-	wallet, err := uc.walletRepo.WithTX(tx).FindByShopIDForUpdate(ctx, req.ShopID)
+	wallet, err := uc.walletRepo.WithTX(tx).FindByShopIDForUpdate(ctx, shop.ID)
 	if err != nil {
 		logger.Error().Err(err).Msg("Failed to find wallet")
 		return nil, fmt.Errorf("failed to find wallet: %w", err)
@@ -205,7 +205,7 @@ func (uc *DebitWalletUsecase) Execute(ctx context.Context, req *DebitWalletReque
 	txnID := uuid.New().String()
 	txn := &entity.WalletTransaction{
 		ID:                txnID,
-		ShopID:            req.ShopID,
+		ShopID:            shop.ID,
 		TransactionType:   req.TransactionType,
 		AmountCents:       -req.AmountCents, // Négatif pour un débit
 		BalanceAfterCents: wallet.BalanceCents,
@@ -243,7 +243,7 @@ func (uc *DebitWalletUsecase) Execute(ctx context.Context, req *DebitWalletReque
 
 	// 14. Retourner la réponse
 	return &DebitWalletResponse{
-		ShopID:            wallet.ShopID,
+		ShopID:            wallet.ShopID.String(),
 		BalanceCents:      wallet.BalanceCents,
 		PreviousBalance:   previousBalance,
 		IsFrozen:          wallet.IsFrozen,
@@ -358,5 +358,9 @@ func (uc *DebitWalletUsecase) DebitPenalty(
 
 // GetWallet retourne le wallet d'un shop (pour information)
 func (uc *DebitWalletUsecase) GetWallet(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
-	return uc.walletRepo.FindByShopID(ctx, shopID)
+	shopUUID, err := uuid.Parse(shopID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid shop ID: %w", err)
+	}
+	return uc.walletRepo.FindByShopID(ctx, shopUUID)
 }

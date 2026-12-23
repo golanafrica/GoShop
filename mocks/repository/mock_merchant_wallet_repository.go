@@ -15,6 +15,7 @@ import (
 	context "context"
 	reflect "reflect"
 
+	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -146,7 +147,7 @@ func (mr *MockMerchantWalletRepositoryMockRecorder) FindBelowThreshold(ctx, thre
 }
 
 // FindByShopID mocks base method.
-func (m *MockMerchantWalletRepository) FindByShopID(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
+func (m *MockMerchantWalletRepository) FindByShopID(ctx context.Context, shopID uuid.UUID) (*entity.MerchantWallet, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FindByShopID", ctx, shopID)
 	ret0, _ := ret[0].(*entity.MerchantWallet)
@@ -161,7 +162,7 @@ func (mr *MockMerchantWalletRepositoryMockRecorder) FindByShopID(ctx, shopID any
 }
 
 // FindByShopIDForUpdate mocks base method.
-func (m *MockMerchantWalletRepository) FindByShopIDForUpdate(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
+func (m *MockMerchantWalletRepository) FindByShopIDForUpdate(ctx context.Context, shopID uuid.UUID) (*entity.MerchantWallet, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FindByShopIDForUpdate", ctx, shopID)
 	ret0, _ := ret[0].(*entity.MerchantWallet)
@@ -176,7 +177,7 @@ func (mr *MockMerchantWalletRepositoryMockRecorder) FindByShopIDForUpdate(ctx, s
 }
 
 // FindByShopIDForUpdateAdmin mocks base method.
-func (m *MockMerchantWalletRepository) FindByShopIDForUpdateAdmin(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
+func (m *MockMerchantWalletRepository) FindByShopIDForUpdateAdmin(ctx context.Context, shopID uuid.UUID) (*entity.MerchantWallet, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FindByShopIDForUpdateAdmin", ctx, shopID)
 	ret0, _ := ret[0].(*entity.MerchantWallet)
@@ -206,7 +207,7 @@ func (mr *MockMerchantWalletRepositoryMockRecorder) FindFrozen(ctx any) *gomock.
 }
 
 // FindFrozenByShopID mocks base method.
-func (m *MockMerchantWalletRepository) FindFrozenByShopID(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
+func (m *MockMerchantWalletRepository) FindFrozenByShopID(ctx context.Context, shopID uuid.UUID) (*entity.MerchantWallet, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FindFrozenByShopID", ctx, shopID)
 	ret0, _ := ret[0].(*entity.MerchantWallet)
@@ -296,7 +297,7 @@ func (mr *MockMerchantWalletRepositoryMockRecorder) FindPositiveBalance(ctx any)
 }
 
 // GetLedgerSum mocks base method.
-func (m *MockMerchantWalletRepository) GetLedgerSum(ctx context.Context, shopID string) (*repository.LedgerSum, error) {
+func (m *MockMerchantWalletRepository) GetLedgerSum(ctx context.Context, shopID uuid.UUID) (*repository.LedgerSum, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetLedgerSum", ctx, shopID)
 	ret0, _ := ret[0].(*repository.LedgerSum)
@@ -311,7 +312,7 @@ func (mr *MockMerchantWalletRepositoryMockRecorder) GetLedgerSum(ctx, shopID any
 }
 
 // GetReconciliationSnapshot mocks base method.
-func (m *MockMerchantWalletRepository) GetReconciliationSnapshot(ctx context.Context, shopID string) (*repository.ReconciliationSnapshot, error) {
+func (m *MockMerchantWalletRepository) GetReconciliationSnapshot(ctx context.Context, shopID uuid.UUID) (*repository.ReconciliationSnapshot, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetReconciliationSnapshot", ctx, shopID)
 	ret0, _ := ret[0].(*repository.ReconciliationSnapshot)
@@ -326,7 +327,7 @@ func (mr *MockMerchantWalletRepositoryMockRecorder) GetReconciliationSnapshot(ct
 }
 
 // ReleaseHeld mocks base method.
-func (m *MockMerchantWalletRepository) ReleaseHeld(ctx context.Context, shopID string, amountCents int64) error {
+func (m *MockMerchantWalletRepository) ReleaseHeld(ctx context.Context, shopID uuid.UUID, amountCents int64) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ReleaseHeld", ctx, shopID, amountCents)
 	ret0, _ := ret[0].(error)

@@ -111,11 +111,11 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 
 	disputeRepoTx := uc.disputeRepo.WithTX(tx)
 	escrowRepoTx := uc.escrowRepo.WithTX(tx)
-	escrow, err = escrowRepoTx.FindByIDForUpdate(ctx, escrow.ID)
+	escrow, err = escrowRepoTx.FindByIDForUpdate(ctx, escrow.ID.String())
 	if err != nil {
 		return nil, fmt.Errorf("lock escrow: %w", err)
 	}
-	if escrow == nil || escrow.OrderID == nil || *escrow.OrderID != orderUUID.String() {
+	if escrow == nil || escrow.OrderID == nil || *escrow.OrderID != orderUUID {
 		return nil, errors.New("escrow order mismatch")
 	}
 	active, err := disputeRepoTx.ExistsByOrderID(ctx, orderUUID)
@@ -157,6 +157,7 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 		if err := escrow.Dispute(); err != nil {
 			return nil, fmt.Errorf("mark escrow disputed: %w", err)
 		}
+		escrow.ShopID = req.ShopID
 		if err := escrowRepoTx.Update(ctx, escrow); err != nil {
 			return nil, fmt.Errorf("update escrow status: %w", err)
 		}

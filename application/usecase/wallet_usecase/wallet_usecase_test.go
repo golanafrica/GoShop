@@ -6,6 +6,7 @@ import (
 	walletusecase "Goshop/application/usecase/wallet_usecase"
 	"Goshop/domain/entity"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -424,7 +425,7 @@ func TestUnfreezeAccountRequest_Validate_NegativeDepositWithPaid(t *testing.T) {
 // ============================================================
 
 func TestMerchantWallet_Credit_Success(t *testing.T) {
-	wallet := entity.NewMerchantWallet("shop-123")
+	wallet := entity.NewMerchantWallet(uuid.New())
 	initialBalance := wallet.BalanceCents
 
 	err := wallet.Credit(10000)
@@ -433,21 +434,21 @@ func TestMerchantWallet_Credit_Success(t *testing.T) {
 }
 
 func TestMerchantWallet_Credit_NegativeAmount(t *testing.T) {
-	wallet := entity.NewMerchantWallet("shop-123")
+	wallet := entity.NewMerchantWallet(uuid.New())
 
 	err := wallet.Credit(-10000)
 	assert.Error(t, err)
 }
 
 func TestMerchantWallet_Credit_ZeroAmount(t *testing.T) {
-	wallet := entity.NewMerchantWallet("shop-123")
+	wallet := entity.NewMerchantWallet(uuid.New())
 
 	err := wallet.Credit(0)
 	assert.Error(t, err)
 }
 
 func TestMerchantWallet_Debit_Success(t *testing.T) {
-	wallet := entity.NewMerchantWallet("shop-123")
+	wallet := entity.NewMerchantWallet(uuid.New())
 	wallet.Credit(50000) // Créditer d'abord
 	previousBalance := wallet.BalanceCents
 
@@ -458,7 +459,7 @@ func TestMerchantWallet_Debit_Success(t *testing.T) {
 
 // ✅ CORRECTION : Le débit autorise le solde négatif (comportement voulu)
 func TestMerchantWallet_Debit_AllowsNegativeBalance(t *testing.T) {
-	wallet := entity.NewMerchantWallet("shop-123")
+	wallet := entity.NewMerchantWallet(uuid.New())
 	wallet.Credit(10000) // Créditer 100 FCFA
 
 	// Le débit est autorisé même si le solde devient négatif
@@ -470,7 +471,7 @@ func TestMerchantWallet_Debit_AllowsNegativeBalance(t *testing.T) {
 
 // ✅ NOUVEAU : Test de dépassement de la limite négative maximale
 func TestMerchantWallet_Debit_ExceedsMaxNegative(t *testing.T) {
-	wallet := entity.NewMerchantWallet("shop-123")
+	wallet := entity.NewMerchantWallet(uuid.New())
 	wallet.Credit(10000) // Créditer 100 FCFA
 
 	// Tenter de dépasser la limite négative maximale
@@ -479,7 +480,7 @@ func TestMerchantWallet_Debit_ExceedsMaxNegative(t *testing.T) {
 }
 
 func TestMerchantWallet_Debit_NegativeAmount(t *testing.T) {
-	wallet := entity.NewMerchantWallet("shop-123")
+	wallet := entity.NewMerchantWallet(uuid.New())
 	wallet.Credit(50000)
 
 	err := wallet.Debit(-10000)
@@ -487,7 +488,7 @@ func TestMerchantWallet_Debit_NegativeAmount(t *testing.T) {
 }
 
 func TestMerchantWallet_Freeze_Success(t *testing.T) {
-	wallet := entity.NewMerchantWallet("shop-123")
+	wallet := entity.NewMerchantWallet(uuid.New())
 	assert.False(t, wallet.IsFrozen)
 
 	details := "Test freeze"
@@ -497,7 +498,7 @@ func TestMerchantWallet_Freeze_Success(t *testing.T) {
 }
 
 func TestMerchantWallet_Freeze_AlreadyFrozen(t *testing.T) {
-	wallet := entity.NewMerchantWallet("shop-123")
+	wallet := entity.NewMerchantWallet(uuid.New())
 	details := "Test freeze"
 	wallet.Freeze(entity.FreezeReasonNegativeBalance, details)
 
@@ -507,7 +508,7 @@ func TestMerchantWallet_Freeze_AlreadyFrozen(t *testing.T) {
 }
 
 func TestMerchantWallet_ForceUnfreeze_Success(t *testing.T) {
-	wallet := entity.NewMerchantWallet("shop-123")
+	wallet := entity.NewMerchantWallet(uuid.New())
 	details := "Test freeze"
 	wallet.Freeze(entity.FreezeReasonNegativeBalance, details)
 	assert.True(t, wallet.IsFrozen)
@@ -518,7 +519,7 @@ func TestMerchantWallet_ForceUnfreeze_Success(t *testing.T) {
 }
 
 func TestMerchantWallet_ForceUnfreeze_NotFrozen(t *testing.T) {
-	wallet := entity.NewMerchantWallet("shop-123")
+	wallet := entity.NewMerchantWallet(uuid.New())
 	assert.False(t, wallet.IsFrozen)
 
 	err := wallet.ForceUnfreeze()

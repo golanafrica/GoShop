@@ -27,9 +27,9 @@ func walletTestContext() (context.Context, uuid.UUID) {
 	return tenant.WithTenant(context.Background(), shop), shopID
 }
 
-func creditWalletValidRequest(shopID string) *walletusecase.CreditWalletRequest {
+func creditWalletValidRequest(shopID uuid.UUID) *walletusecase.CreditWalletRequest {
 	return &walletusecase.CreditWalletRequest{
-		ShopID:          shopID,
+		ShopID:          shopID.String(),
 		AmountCents:     10000,
 		TransactionType: entity.WalletTxSaleCredit,
 	}
@@ -70,7 +70,7 @@ func TestCreditWalletUsecase_ValidationError(t *testing.T) {
 	uc, _, _, _, _ := newCreditWalletUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
-	req := creditWalletValidRequest(shopID.String())
+	req := creditWalletValidRequest(shopID)
 	req.AmountCents = 0
 
 	resp, err := uc.Execute(ctx, req)
@@ -87,7 +87,7 @@ func TestCreditWalletUsecase_MultiTenantError(t *testing.T) {
 	uc, _, _, _, _ := newCreditWalletUsecase(ctrl)
 
 	ctx := context.Background()
-	req := creditWalletValidRequest("shop-1")
+	req := creditWalletValidRequest(uuid.MustParse("00000000-0000-0000-0000-000000000001"))
 
 	resp, err := uc.Execute(ctx, req)
 
@@ -103,7 +103,7 @@ func TestCreditWalletUsecase_ShopIDMismatch(t *testing.T) {
 	uc, _, _, _, _ := newCreditWalletUsecase(ctrl)
 
 	ctx, _ := walletTestContext()
-	req := creditWalletValidRequest("other-shop-id")
+	req := creditWalletValidRequest(uuid.MustParse("00000000-0000-0000-0000-000000000002"))
 
 	resp, err := uc.Execute(ctx, req)
 
@@ -119,7 +119,7 @@ func TestCreditWalletUsecase_BeginTxError(t *testing.T) {
 	uc, _, _, _, txManager := newCreditWalletUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
-	req := creditWalletValidRequest(shopID.String())
+	req := creditWalletValidRequest(shopID)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(nil, errors.New("db down"))
 
@@ -137,7 +137,7 @@ func TestCreditWalletUsecase_WalletNotFound_AutoCreates_Success(t *testing.T) {
 	uc, walletRepo, txnRepo, _, txManager := newCreditWalletUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
-	req := creditWalletValidRequest(shopID.String())
+	req := creditWalletValidRequest(shopID)
 	mockTx := mockrepo.NewMockTx(ctrl)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
@@ -145,7 +145,7 @@ func TestCreditWalletUsecase_WalletNotFound_AutoCreates_Success(t *testing.T) {
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(nil, repository.ErrWalletNotFound)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(nil, repository.ErrWalletNotFound)
 
 	walletRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
@@ -168,7 +168,7 @@ func TestCreditWalletUsecase_WalletNotFound_CreateError(t *testing.T) {
 	uc, walletRepo, txnRepo, _, txManager := newCreditWalletUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
-	req := creditWalletValidRequest(shopID.String())
+	req := creditWalletValidRequest(shopID)
 	mockTx := mockrepo.NewMockTx(ctrl)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
@@ -176,7 +176,7 @@ func TestCreditWalletUsecase_WalletNotFound_CreateError(t *testing.T) {
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(nil, repository.ErrWalletNotFound)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(nil, repository.ErrWalletNotFound)
 
 	walletRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(errors.New("db error"))
 	mockTx.EXPECT().Rollback().Return(nil)
@@ -195,7 +195,7 @@ func TestCreditWalletUsecase_FindWalletError_Other(t *testing.T) {
 	uc, walletRepo, txnRepo, _, txManager := newCreditWalletUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
-	req := creditWalletValidRequest(shopID.String())
+	req := creditWalletValidRequest(shopID)
 	mockTx := mockrepo.NewMockTx(ctrl)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
@@ -203,7 +203,7 @@ func TestCreditWalletUsecase_FindWalletError_Other(t *testing.T) {
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(nil, errors.New("connection reset"))
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(nil, errors.New("connection reset"))
 	mockTx.EXPECT().Rollback().Return(nil)
 
 	resp, err := uc.Execute(ctx, req)
@@ -220,17 +220,17 @@ func TestCreditWalletUsecase_WalletFrozen(t *testing.T) {
 	uc, walletRepo, txnRepo, _, txManager := newCreditWalletUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
-	req := creditWalletValidRequest(shopID.String())
+	req := creditWalletValidRequest(shopID)
 	mockTx := mockrepo.NewMockTx(ctrl)
 
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.IsFrozen = true
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectTxnRepoWithTXSelf(txnRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	mockTx.EXPECT().Rollback().Return(nil)
 
 	resp, err := uc.Execute(ctx, req)
@@ -247,15 +247,15 @@ func TestCreditWalletUsecase_UpdateWalletError(t *testing.T) {
 	uc, walletRepo, txnRepo, _, txManager := newCreditWalletUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
-	req := creditWalletValidRequest(shopID.String())
+	req := creditWalletValidRequest(shopID)
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectTxnRepoWithTXSelf(txnRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(errors.New("db error"))
 	mockTx.EXPECT().Rollback().Return(nil)
 
@@ -273,15 +273,15 @@ func TestCreditWalletUsecase_CreateTransactionError(t *testing.T) {
 	uc, walletRepo, txnRepo, _, txManager := newCreditWalletUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
-	req := creditWalletValidRequest(shopID.String())
+	req := creditWalletValidRequest(shopID)
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectTxnRepoWithTXSelf(txnRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	txnRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(errors.New("db error"))
 	mockTx.EXPECT().Rollback().Return(nil)
@@ -300,15 +300,15 @@ func TestCreditWalletUsecase_CommitError(t *testing.T) {
 	uc, walletRepo, txnRepo, _, txManager := newCreditWalletUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
-	req := creditWalletValidRequest(shopID.String())
+	req := creditWalletValidRequest(shopID)
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectTxnRepoWithTXSelf(txnRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	txnRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
 	mockTx.EXPECT().Commit().Return(errors.New("commit failed"))
@@ -328,16 +328,16 @@ func TestCreditWalletUsecase_Success(t *testing.T) {
 	uc, walletRepo, txnRepo, _, txManager := newCreditWalletUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
-	req := creditWalletValidRequest(shopID.String())
+	req := creditWalletValidRequest(shopID)
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.BalanceCents = 5000
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectTxnRepoWithTXSelf(txnRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	txnRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
 	mockTx.EXPECT().Commit().Return(nil)
@@ -365,7 +365,7 @@ func TestCreditWalletUsecase_CreditFromSale_SetsCorrectFields(t *testing.T) {
 
 	ctx, shopID := walletTestContext()
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(shopID.String())
+	wallet := entity.NewMerchantWallet(shopID)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectTxnRepoWithTXSelf(txnRepo, mockTx)
@@ -379,7 +379,7 @@ func TestCreditWalletUsecase_CreditFromSale_SetsCorrectFields(t *testing.T) {
 	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), gomock.Any()).Return(nil, sql.ErrNoRows).AnyTimes()
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID.String()).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	txnRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, txn *entity.WalletTransaction) error {
@@ -405,7 +405,7 @@ func TestCreditWalletUsecase_CreditFromCOD_SetsCorrectFields(t *testing.T) {
 
 	ctx, shopID := walletTestContext()
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(shopID.String())
+	wallet := entity.NewMerchantWallet(shopID)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectTxnRepoWithTXSelf(txnRepo, mockTx)
@@ -419,7 +419,7 @@ func TestCreditWalletUsecase_CreditFromCOD_SetsCorrectFields(t *testing.T) {
 	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), gomock.Any()).Return(nil, sql.ErrNoRows).AnyTimes()
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID.String()).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	txnRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
 	mockTx.EXPECT().Commit().Return(nil)
@@ -453,7 +453,7 @@ func TestCreditWalletUsecase_IdempotencyLookupError_Aborts(t *testing.T) {
 		ReferenceID:     &refID,
 	}
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectTxnRepoWithTXSelf(txnRepo, mockTx)
@@ -463,7 +463,7 @@ func TestCreditWalletUsecase_IdempotencyLookupError_Aborts(t *testing.T) {
 	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
 	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), refID).Return(nil, sql.ErrNoRows).AnyTimes()
 
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 
 	txnRepo.EXPECT().
 		FindByReferenceID(gomock.Any(), refType, refID).
@@ -495,13 +495,13 @@ func TestCreditWalletUsecase_IdempotencySkip_WhenCompletedExists(t *testing.T) {
 		ReferenceID:     &refID,
 	}
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.BalanceCents = 25000
 
 	gross := int64(10000)
 	existing := &entity.WalletTransaction{
 		ID:                "txn-already",
-		ShopID:            req.ShopID,
+		ShopID:            shopID,
 		TransactionType:   entity.WalletTxSaleCredit,
 		AmountCents:       10000,
 		GrossAmountCents:  &gross,
@@ -517,7 +517,7 @@ func TestCreditWalletUsecase_IdempotencySkip_WhenCompletedExists(t *testing.T) {
 	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
 	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), refID).Return(nil, sql.ErrNoRows).AnyTimes()
 
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 
 	txnRepo.EXPECT().FindByReferenceID(gomock.Any(), refType, refID).Return(existing, nil)
 
@@ -551,13 +551,13 @@ func TestCreditWalletUsecase_IdempotencyMismatch_ReturnsError(t *testing.T) {
 	}
 
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.BalanceCents = 25000
 
 	gross := int64(10000)
 	existing := &entity.WalletTransaction{
 		ID:                "txn-already",
-		ShopID:            req.ShopID,
+		ShopID:            shopID,
 		TransactionType:   entity.WalletTxSaleCredit,
 		AmountCents:       10000,
 		GrossAmountCents:  &gross,
@@ -573,7 +573,7 @@ func TestCreditWalletUsecase_IdempotencyMismatch_ReturnsError(t *testing.T) {
 	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
 	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), refID).Return(nil, sql.ErrNoRows).AnyTimes()
 
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 
 	txnRepo.EXPECT().FindByReferenceID(gomock.Any(), refType, refID).Return(existing, nil)
 
@@ -586,9 +586,6 @@ func TestCreditWalletUsecase_IdempotencyMismatch_ReturnsError(t *testing.T) {
 	assert.Contains(t, err.Error(), "idempotency conflict: gross amount mismatch")
 }
 
-// ============================================================
-// 🆕 PR-119 FIX : Teste le rejet sur mismatch de montant pour les transactions legacy
-// ============================================================
 func TestCreditWalletUsecase_IdempotencyMismatch_Legacy_ReturnsError(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -599,7 +596,6 @@ func TestCreditWalletUsecase_IdempotencyMismatch_Legacy_ReturnsError(t *testing.
 	refType := "order"
 	refID := "order-legacy-mismatch"
 
-	// La requête demande 15000, mais la transaction legacy existante a un AmountCents de 10000 et GrossAmountCents est nil
 	req := &walletusecase.CreditWalletRequest{
 		ShopID:          shopID.String(),
 		AmountCents:     15000,
@@ -609,16 +605,15 @@ func TestCreditWalletUsecase_IdempotencyMismatch_Legacy_ReturnsError(t *testing.
 	}
 
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.BalanceCents = 25000
 
-	// Legacy transaction : GrossAmountCents est nil
 	existing := &entity.WalletTransaction{
 		ID:                "txn-legacy",
-		ShopID:            req.ShopID,
+		ShopID:            shopID,
 		TransactionType:   entity.WalletTxSaleCredit,
 		AmountCents:       10000,
-		GrossAmountCents:  nil, // 🆕 PR-119 : Transaction legacy
+		GrossAmountCents:  nil,
 		BalanceAfterCents: 25000,
 		Status:            entity.WalletTxCompleted,
 	}
@@ -631,7 +626,7 @@ func TestCreditWalletUsecase_IdempotencyMismatch_Legacy_ReturnsError(t *testing.
 	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
 	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), refID).Return(nil, sql.ErrNoRows).AnyTimes()
 
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 
 	txnRepo.EXPECT().FindByReferenceID(gomock.Any(), refType, refID).Return(existing, nil)
 
@@ -655,7 +650,6 @@ func TestCreditWalletUsecase_IdempotencyEqualNet_Legacy_ReturnsError(t *testing.
 	refType := "order"
 	refID := "order-legacy-equal-net"
 
-	// Equal net does not prove gross: a larger historical credit may have swept debt.
 	req := &walletusecase.CreditWalletRequest{
 		ShopID:          shopID.String(),
 		AmountCents:     10000,
@@ -665,16 +659,15 @@ func TestCreditWalletUsecase_IdempotencyEqualNet_Legacy_ReturnsError(t *testing.
 	}
 
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.BalanceCents = 25000
 
-	// Legacy transaction : GrossAmountCents est nil
 	existing := &entity.WalletTransaction{
 		ID:                "txn-legacy",
-		ShopID:            req.ShopID,
+		ShopID:            shopID,
 		TransactionType:   entity.WalletTxSaleCredit,
 		AmountCents:       10000,
-		GrossAmountCents:  nil, // 🆕 PR-119 : Transaction legacy
+		GrossAmountCents:  nil,
 		BalanceAfterCents: 25000,
 		Status:            entity.WalletTxCompleted,
 	}
@@ -687,7 +680,7 @@ func TestCreditWalletUsecase_IdempotencyEqualNet_Legacy_ReturnsError(t *testing.
 	escrowRepo.EXPECT().WithTX(mockTx).Return(escrowRepo).AnyTimes()
 	escrowRepo.EXPECT().FindByOrderID(gomock.Any(), refID).Return(nil, sql.ErrNoRows).AnyTimes()
 
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 
 	txnRepo.EXPECT().FindByReferenceID(gomock.Any(), refType, refID).Return(existing, nil)
 

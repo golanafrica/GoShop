@@ -32,7 +32,7 @@ func TestOpenDisputeReReadsEscrowUnderLock(t *testing.T) {
 			shopID, orderID := uuid.New(), uuid.New()
 			orderIDStr := orderID.String()
 			ctx := tenant.WithTenant(context.Background(), &entity.Shop{ID: shopID})
-			stale := &entity.EscrowAccount{ID: "escrow", OrderID: &orderIDStr, Status: entity.EscrowAccountFundsHeld}
+			stale := &entity.EscrowAccount{ID: uuid.New(), OrderID: &orderID, Status: entity.EscrowAccountFundsHeld}
 			locked := *stale
 			locked.Status = entity.EscrowAccountFullyReleased
 			orders.EXPECT().FindByID(ctx, orderIDStr).Return(&entity.Order{ID: orderIDStr, ShopID: shopID.String(), Status: string(entity.OrderStatusConfirmed)}, nil)
@@ -40,7 +40,7 @@ func TestOpenDisputeReReadsEscrowUnderLock(t *testing.T) {
 			txm.EXPECT().BeginTx(ctx).Return(tx, nil)
 			disputes.EXPECT().WithTX(tx).Return(disputes)
 			escrows.EXPECT().WithTX(tx).Return(escrows)
-			escrows.EXPECT().FindByIDForUpdate(ctx, stale.ID).Return(&locked, nil)
+			escrows.EXPECT().FindByIDForUpdate(ctx, stale.ID.String()).Return(&locked, nil)
 			disputes.EXPECT().ExistsByOrderID(ctx, orderID).Return(false, tc.err)
 			if tc.err == nil {
 				disputes.EXPECT().Create(ctx, gomock.Any()).Return(nil)

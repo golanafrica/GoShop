@@ -171,7 +171,8 @@ func TestInstallmentFlow_CompleteEscrowWorkflow(t *testing.T) {
 		require.NoError(t, err)
 
 		// b. Geler les fonds en escrow
-		wallet, err := walletRepo.FindByShopIDForUpdate(testCtx, shopID)
+		// ✅ CORRECTION : uuid.MustParse(shopID)
+		wallet, err := walletRepo.FindByShopIDForUpdate(testCtx, uuid.MustParse(shopID))
 		require.NoError(t, err)
 		require.NoError(t, wallet.Hold(trancheAmount))
 		require.NoError(t, walletRepo.Update(testCtx, wallet))
@@ -185,13 +186,15 @@ func TestInstallmentFlow_CompleteEscrowWorkflow(t *testing.T) {
 	}
 
 	// 5. Vérification intermédiaire : tout est gelé, rien de disponible
-	walletAfterPayments, err := walletRepo.FindByShopID(testCtx, shopID)
+	// ✅ CORRECTION : uuid.MustParse(shopID)
+	walletAfterPayments, err := walletRepo.FindByShopID(testCtx, uuid.MustParse(shopID))
 	require.NoError(t, err)
 	assert.Equal(t, totalOrderCents, walletAfterPayments.HeldCents, "Tout l'argent doit être gelé en escrow")
 	assert.Equal(t, int64(0), walletAfterPayments.AvailableCents(), "Le solde disponible doit être à 0 avant la libération")
 
 	// 6. Libération du séquestre (après confirmation de réception)
-	walletForRelease, err := walletRepo.FindByShopIDForUpdate(testCtx, shopID)
+	// ✅ CORRECTION : uuid.MustParse(shopID)
+	walletForRelease, err := walletRepo.FindByShopIDForUpdate(testCtx, uuid.MustParse(shopID))
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, walletForRelease.HeldCents, totalOrderCents, "Fonds insuffisants en escrow")
 
@@ -209,7 +212,8 @@ func TestInstallmentFlow_CompleteEscrowWorkflow(t *testing.T) {
 	require.NoError(t, err)
 
 	// 7. Assertions Finales
-	finalWallet, err := walletRepo.FindByShopID(testCtx, shopID)
+	// ✅ CORRECTION : uuid.MustParse(shopID)
+	finalWallet, err := walletRepo.FindByShopID(testCtx, uuid.MustParse(shopID))
 	require.NoError(t, err)
 
 	t.Logf("💰 Résultat Final : Total=%d, Commission GoShop=%d, Net Marchand=%d",

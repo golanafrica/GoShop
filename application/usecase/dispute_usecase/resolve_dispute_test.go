@@ -30,7 +30,7 @@ type disputeAdjudicationReadRepo struct {
 	repository.PaymentRepository
 	repository.RefundDisputeAdjudicationRepository
 	active bool
-	err error
+	err    error
 }
 
 func (r *disputeAdjudicationReadRepo) HasActiveRefundDisputeAdjudication(context.Context, uuid.UUID) (bool, error) {
@@ -79,18 +79,18 @@ func TestMerchantWinsUsesCanonicalCreditInReleaseTransaction(t *testing.T) {
 			current := *dispute
 			orderID := dispute.OrderID.String()
 			account := &entity.EscrowAccount{
-				ID: "escrow", OrderID: &orderID, Status: entity.EscrowAccountDisputed, TotalAmountCents: 10000, CommissionCents: 500,
+				ID: uuid.New(), OrderID: &dispute.OrderID, Status: entity.EscrowAccountDisputed, TotalAmountCents: 10000, CommissionCents: 500,
 			}
 			disputes.EXPECT().FindByID(ctx, dispute.ID).Return(dispute, nil)
 			escrows.EXPECT().FindByOrderID(ctx, orderID).Return(account, nil)
 			txm.EXPECT().BeginTx(ctx).Return(tx, nil)
 			disputes.EXPECT().WithTX(tx).Return(disputes)
 			escrows.EXPECT().WithTX(tx).Return(escrows)
-			escrows.EXPECT().FindByIDForUpdate(ctx, account.ID).Return(account, nil)
+			escrows.EXPECT().FindByIDForUpdate(ctx, account.ID.String()).Return(account, nil)
 			disputes.EXPECT().FindByID(ctx, dispute.ID).Return(&current, nil)
 			orders.EXPECT().WithTX(tx).Return(orders)
 			orders.EXPECT().FindByIDAdmin(ctx, orderID).Return(&entity.Order{ID: orderID, ShopID: dispute.ShopID.String()}, nil)
-			escrows.EXPECT().ClaimRelease(ctx, account.ID, entity.EscrowAccountDisputed, int64(9500)).Return(true, nil)
+			escrows.EXPECT().ClaimRelease(ctx, account.ID.String(), entity.EscrowAccountDisputed, int64(9500)).Return(true, nil)
 			creditCalls := 0
 			credit := disputeCreditFunc(func(creditCtx context.Context, creditTx repository.Tx, req *walletusecase.CreditWalletRequest) (*walletusecase.CreditWalletResponse, error) {
 				creditCalls++

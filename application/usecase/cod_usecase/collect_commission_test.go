@@ -539,7 +539,7 @@ func TestCollectCommissionUsecase_Success(t *testing.T) {
 	mockWalletUC.EXPECT().
 		GetWallet(gomock.Any(), shop.ID.String()).
 		Return(&entity.MerchantWallet{
-			ShopID:       shop.ID.String(),
+			ShopID:       shop.ID,
 			BalanceCents: 100000, // 1000 FCFA (positif)
 		}, nil)
 
@@ -609,7 +609,7 @@ func TestCollectCommissionUsecase_SuccessWithAutoFreeze(t *testing.T) {
 	mockWalletUC.EXPECT().
 		GetWallet(gomock.Any(), shop.ID.String()).
 		Return(&entity.MerchantWallet{
-			ShopID:       shop.ID.String(),
+			ShopID:       shop.ID,
 			BalanceCents: 1000, // 10 FCFA (faible)
 		}, nil)
 
@@ -685,7 +685,7 @@ func TestCollectCommissionUsecase_DebitFailed(t *testing.T) {
 	mockWalletUC.EXPECT().
 		GetWallet(gomock.Any(), shop.ID.String()).
 		Return(&entity.MerchantWallet{
-			ShopID:       shop.ID.String(),
+			ShopID:       shop.ID,
 			BalanceCents: 100000,
 		}, nil)
 
@@ -747,7 +747,7 @@ func TestCollectCommissionUsecase_CommitError(t *testing.T) {
 
 	// Mock : Wallet
 	mockWalletUC.EXPECT().GetWallet(gomock.Any(), shop.ID.String()).Return(&entity.MerchantWallet{
-		ShopID:       shop.ID.String(),
+		ShopID:       shop.ID,
 		BalanceCents: 100000,
 	}, nil)
 
@@ -808,7 +808,7 @@ func TestCollectCommissionUsecase_FreezeFailed(t *testing.T) {
 
 	// Mock : Wallet faible
 	mockWalletUC.EXPECT().GetWallet(gomock.Any(), shop.ID.String()).Return(&entity.MerchantWallet{
-		ShopID:       shop.ID.String(),
+		ShopID:       shop.ID,
 		BalanceCents: 1000,
 	}, nil)
 
@@ -875,7 +875,7 @@ func TestCollectCommissionUsecase_RollbackCalledOnError(t *testing.T) {
 
 	// Mock : Wallet
 	mockWalletUC.EXPECT().GetWallet(gomock.Any(), shop.ID.String()).Return(&entity.MerchantWallet{
-		ShopID:       shop.ID.String(),
+		ShopID:       shop.ID,
 		BalanceCents: 100000,
 	}, nil)
 
@@ -991,7 +991,7 @@ func TestCollectCommissionUsecase_MarkCommissionDueError(t *testing.T) {
 	mockWalletUC.EXPECT().
 		GetWallet(gomock.Any(), shop.ID.String()).
 		Return(&entity.MerchantWallet{
-			ShopID:       shop.ID.String(),
+			ShopID:       shop.ID,
 			BalanceCents: 100000,
 		}, nil)
 
@@ -1052,7 +1052,7 @@ func TestCollectCommissionUsecase_MarkCommissionCollectedError(t *testing.T) {
 	mockWalletUC.EXPECT().
 		GetWallet(gomock.Any(), shop.ID.String()).
 		Return(&entity.MerchantWallet{
-			ShopID:       shop.ID.String(),
+			ShopID:       shop.ID,
 			BalanceCents: 100000,
 		}, nil)
 
@@ -1115,7 +1115,7 @@ func TestCollectCommissionUsecase_CollectCommissionForced_Success(t *testing.T) 
 	mockWalletUC.EXPECT().
 		GetWallet(gomock.Any(), shop.ID.String()).
 		Return(&entity.MerchantWallet{
-			ShopID:       shop.ID.String(),
+			ShopID:       shop.ID,
 			BalanceCents: 100000,
 		}, nil)
 
@@ -1179,7 +1179,7 @@ func TestCollectCommissionUsecase_RetryCommissionDue_Success(t *testing.T) {
 	mockWalletUC.EXPECT().
 		GetWallet(gomock.Any(), shop.ID.String()).
 		Return(&entity.MerchantWallet{
-			ShopID:       shop.ID.String(),
+			ShopID:       shop.ID,
 			BalanceCents: 100000,
 		}, nil)
 

@@ -136,11 +136,11 @@ func (uc *ResolveDisputeUsecase) Execute(ctx context.Context, req *ResolveDisput
 
 	// Serialize with dispute opening and escrow-release claims. The
 	// pre-transaction snapshot is only used to locate the row, never to write.
-	escrow, err = escrowRepoTx.FindByIDForUpdate(ctx, escrow.ID)
+	escrow, err = escrowRepoTx.FindByIDForUpdate(ctx, escrow.ID.String())
 	if err != nil {
 		return nil, fmt.Errorf("lock escrow: %w", err)
 	}
-	if escrow == nil || escrow.OrderID == nil || *escrow.OrderID != orderID ||
+	if escrow == nil || escrow.OrderID == nil || *escrow.OrderID != dispute.OrderID ||
 		escrow.Status != entity.EscrowAccountDisputed || escrow.ReleasedAmountCents != 0 {
 		return nil, ErrEscrowNotDisputed
 	}
@@ -181,7 +181,7 @@ func (uc *ResolveDisputeUsecase) Execute(ctx context.Context, req *ResolveDisput
 	if merchantAmount <= 0 || escrow.CommissionCents < 0 || merchantAmount > escrow.TotalAmountCents {
 		return nil, errors.New("invalid dispute escrow amount")
 	}
-	claimed, err := escrowRepoTx.ClaimRelease(ctx, escrow.ID, entity.EscrowAccountDisputed, merchantAmount)
+	claimed, err := escrowRepoTx.ClaimRelease(ctx, escrow.ID.String(), entity.EscrowAccountDisputed, merchantAmount)
 	if err != nil {
 		return nil, fmt.Errorf("claim release: %w", err)
 	}

@@ -175,7 +175,7 @@ func (uc *FreezeJobUsecase) ListGraceExpired(ctx context.Context) ([]*GraceExpir
 		}
 
 		result = append(result, &GraceExpiredWallet{
-			ShopID:      w.ShopID,
+			ShopID:      w.ShopID.String(),
 			FrozenAt:    frozenAtStr,
 			FrozenUntil: frozenUntilStr,
 			DebtCents:   w.DebtCents,

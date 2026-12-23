@@ -138,7 +138,7 @@ func TestRefundPrincipal_AtomicOwnerReservationAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
 	defer cancel()
 	type result struct {
-		r *entity.RefundPrincipalReservation
+		r   *entity.RefundPrincipalReservation
 		err error
 	}
 	results := make(chan result, 2)
@@ -175,11 +175,15 @@ func TestRefundPrincipal_AtomicOwnerReservationAndCancellation(t *testing.T) {
 	// Real repository readers and debit usecase must see the reservation,
 	// not merely rely on the database CHECK after attempting a debit.
 	walletRepo := walletinfra.NewMerchantWalletRepositoryInfrastructure(sharedDB)
-	wallet, err := walletRepo.FindByShopID(f.ctx, f.shopID.String())
+
+	// ✅ CORRECTION : f.shopID (uuid.UUID) au lieu de f.shopID.String()
+	wallet, err := walletRepo.FindByShopID(f.ctx, f.shopID)
 	require.NoError(t, err)
 	require.Equal(t, int64(2200), wallet.RefundReservedCents)
 	require.Zero(t, wallet.AvailableCents())
-	snapshot, err := walletRepo.GetReconciliationSnapshot(f.ctx, f.shopID.String())
+
+	// ✅ CORRECTION : f.shopID (uuid.UUID) au lieu de f.shopID.String()
+	snapshot, err := walletRepo.GetReconciliationSnapshot(f.ctx, f.shopID)
 	require.NoError(t, err)
 	require.Equal(t, int64(9000), snapshot.WalletHeld)
 	require.Equal(t, int64(2200), snapshot.WalletRefundReserved)
@@ -206,7 +210,9 @@ func TestRefundPrincipal_AtomicOwnerReservationAndCancellation(t *testing.T) {
 	require.NoError(t, err)
 	defer readTx.Rollback() //nolint:errcheck
 	lockedRepo := walletRepo.WithTX(readTx)
-	locked, err := lockedRepo.FindByShopIDForUpdateAdmin(f.ctx, f.shopID.String())
+
+	// ✅ CORRECTION : f.shopID (uuid.UUID) au lieu de f.shopID.String()
+	locked, err := lockedRepo.FindByShopIDForUpdateAdmin(f.ctx, f.shopID)
 	require.NoError(t, err)
 	require.Equal(t, int64(2200), locked.RefundReservedCents)
 	require.NoError(t, locked.Debit(500))
@@ -248,7 +254,9 @@ func TestRefundPrincipal_AtomicOwnerReservationAndCancellation(t *testing.T) {
 	require.NoError(t, f.uc.CancelRefundRequest(f.ctx, f.paymentID, id))
 	require.NoError(t, f.uc.CancelRefundRequest(f.ctx, f.paymentID, id))
 	assertPrincipalWallet(t, f.shopID, 11700, 8500, 500, 0)
-	wallet, err = walletRepo.FindByShopID(f.ctx, f.shopID.String())
+
+	// ✅ CORRECTION : f.shopID (uuid.UUID) au lieu de f.shopID.String()
+	wallet, err = walletRepo.FindByShopID(f.ctx, f.shopID)
 	require.NoError(t, err)
 	require.Zero(t, wallet.RefundReservedCents)
 	require.Equal(t, int64(2700), wallet.AvailableCents())
@@ -306,7 +314,10 @@ func TestRefundPrincipal_EscrowOnlyAndReleasedEscrow(t *testing.T) {
 		// Two concurrency attempts reserve the exact amount only once.
 		ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
 		defer cancel()
-		type result struct { r *entity.RefundPrincipalReservation; err error }
+		type result struct {
+			r   *entity.RefundPrincipalReservation
+			err error
+		}
 		results := make(chan result, 2)
 		for i := 0; i < 2; i++ {
 			go func() {

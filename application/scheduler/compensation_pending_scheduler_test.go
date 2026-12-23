@@ -61,9 +61,9 @@ func TestCompensationPending_AtomicRollbackOnWithdrawalUpdateFailure(t *testing.
 
 	// 3. Préparer le wallet
 	walletRepo.EXPECT().WithTX(mockTx).Return(walletRepo).AnyTimes()
-	wallet := entity.NewMerchantWallet(shopID.String())
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.BalanceCents = 10000
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID.String()).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 
 	// 4. Opérations de transaction (Idempotence + Création)
 	txnRepo.EXPECT().WithTX(mockTx).Return(txnRepo).AnyTimes()
@@ -135,9 +135,9 @@ func TestCompensationPending_AttemptPersistedOnCreditFailure(t *testing.T) {
 
 	// 3. Le crédit wallet échoue (simulé par une erreur de wallet gelé)
 	walletRepo.EXPECT().WithTX(mockTx).Return(walletRepo).AnyTimes()
-	wallet := entity.NewMerchantWallet(shopID.String())
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.IsFrozen = true // Provoquera l'échec dans ProcessCreditWithinTx
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID.String()).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 
 	// 4. ✅ PREUVE CLÉ (PR-108) : L'incrément de la tentative doit être appelé via la nouvelle méthode conditionnelle (sans WithTX)
 	// On utilise gomock.Any() pour le message d'erreur car il peut varier légèrement selon l'implémentation

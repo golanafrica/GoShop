@@ -154,10 +154,10 @@ func (uc *DeliverOrderUsecase) Execute(ctx context.Context, orderID string, req 
 
 			merchantAmount := escrow.GetMerchantAmount()
 
-			wallet, err := walletRepoTx.FindByShopIDForUpdate(ctx, shop.ID.String())
+			wallet, err := walletRepoTx.FindByShopIDForUpdate(ctx, shop.ID)
 			if err != nil {
 				if err.Error() == "merchant wallet not found" {
-					wallet = entity.NewMerchantWallet(shop.ID.String())
+					wallet = entity.NewMerchantWallet(shop.ID)
 					if err := walletRepoTx.Create(ctx, wallet); err != nil {
 						return nil, fmt.Errorf("failed to create wallet: %w", err)
 					}
@@ -177,7 +177,7 @@ func (uc *DeliverOrderUsecase) Execute(ctx context.Context, orderID string, req 
 			refType := "order"
 			txn := &entity.WalletTransaction{
 				ID:                txnID,
-				ShopID:            shop.ID.String(),
+				ShopID:            shop.ID,
 				TransactionType:   entity.WalletTxSaleCredit,
 				AmountCents:       merchantAmount,
 				BalanceAfterCents: wallet.BalanceCents,
@@ -191,7 +191,7 @@ func (uc *DeliverOrderUsecase) Execute(ctx context.Context, orderID string, req 
 				return nil, fmt.Errorf("failed to create wallet transaction: %w", err)
 			}
 
-			logger.Info().Str("order_id", order.ID).Str("escrow_id", escrow.ID).Int64("released_amount", merchantAmount).Msg("✅ Escrow successfully released and wallet credited")
+			logger.Info().Str("order_id", order.ID).Str("escrow_id", escrow.ID.String()).Int64("released_amount", merchantAmount).Msg("✅ Escrow successfully released and wallet credited")
 		} else {
 			logger.Warn().Str("escrow_status", string(escrow.Status)).Msg("Escrow already processed, skipping wallet credit (Idempotence)")
 		}

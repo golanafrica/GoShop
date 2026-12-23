@@ -61,7 +61,7 @@ func (uc *GetMerchantOverviewUsecase) Execute(ctx context.Context) (*merchantdto
 	cashSales := totalSales - onlineSales
 
 	// 3. Wallet et gel
-	wallet, err := uc.walletRepo.FindByShopID(ctx, shopID)
+	wallet, err := uc.walletRepo.FindByShopID(ctx, shop.ID)
 	if err != nil {
 		logger.Warn().Err(err).Msg("Wallet not found, using default")
 		wallet = nil
