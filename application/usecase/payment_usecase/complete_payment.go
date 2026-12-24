@@ -162,11 +162,11 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 				netAmountCents := paymentEntity.AmountCents - providerFeesCents - commissionCents
 
 				if netAmountCents > 0 && uc.escrowRepo != nil {
-					orderIDStr := paymentEntity.OrderID.String()
 					now := time.Now().UTC()
 
 					escrow := &entity.EscrowAccount{
-						OrderID:             &orderIDStr,
+						ShopID:              paymentEntity.ShopID,
+						OrderID:             &paymentEntity.OrderID,
 						SourceType:          entity.EscrowSourceOrder,
 						TotalAmountCents:    paymentEntity.AmountCents - providerFeesCents,
 						ReleasedAmountCents: 0,
@@ -206,7 +206,7 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 						Int64("provider_fees_cents", providerFeesCents).
 						Int64("commission_cents", commissionCents).
 						Int64("escrow_amount", netAmountCents).
-						Str("escrow_id", escrow.ID).
+						Str("escrow_id", escrow.ID.String()).
 						Msg("✅ Funds successfully locked in Escrow via /complete")
 
 					// 🛡️ PR4 : confirmation order obligatoire et récupérable (erreur = retry)

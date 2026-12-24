@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // ============================================================
@@ -125,15 +127,10 @@ const (
 // ============================================================
 // MERCHANT WALLET
 // ============================================================
-//
-// balance_cents = ledger disponible (peut être 0 après clawback)
-// held_cents    = gelé (tontine, etc.)
-// refund_reserved_cents = principal réservé aux remboursements (pool séparé)
-// debt_cents    = dû plateforme (clawback partiel) — toujours >= 0
-// available     = max(0, balance - held - refund_reserved - debt)
 
 type MerchantWallet struct {
-	ShopID string `json:"shop_id" db:"shop_id"`
+	// 🆕 ShopID typé uuid.UUID au lieu de string
+	ShopID uuid.UUID `json:"shop_id" db:"shop_id"`
 
 	BalanceCents        int64 `json:"balance_cents" db:"balance_cents"`
 	HeldCents           int64 `json:"held_cents" db:"held_cents"`
@@ -155,7 +152,8 @@ type MerchantWallet struct {
 	UpdatedAt time.Time `json:"updated_at" db:"updated_at"`
 }
 
-func NewMerchantWallet(shopID string) *MerchantWallet {
+// 🆕 NewMerchantWallet prend maintenant un uuid.UUID
+func NewMerchantWallet(shopID uuid.UUID) *MerchantWallet {
 	now := time.Now().UTC()
 	return &MerchantWallet{
 		ShopID:                  shopID,
@@ -172,8 +170,6 @@ func NewMerchantWallet(shopID string) *MerchantWallet {
 // AVAILABLE / HELD / DEBT
 // ============================================================
 
-// unreservedCents excludes both independent hold pools, without underflow.
-// Debt is excluded separately when estimating spendable funds.
 func (w *MerchantWallet) unreservedCents() int64 {
 	if w == nil || w.HeldCents < 0 || w.RefundReservedCents < 0 || w.BalanceCents <= w.HeldCents {
 		return 0
@@ -196,8 +192,6 @@ func (w *MerchantWallet) AvailableCents() int64 {
 	return unreserved - w.DebtCents
 }
 
-// Ordinary debits may use the permitted overdraft only when no funds are
-// held. Never consume another order's hold or a refund principal reservation.
 func (w *MerchantWallet) canDebitWithoutConsumingHolds(amountCents int64) bool {
 	if w == nil || amountCents <= 0 || w.HeldCents < 0 || w.RefundReservedCents < 0 ||
 		w.BalanceCents < math.MinInt64+amountCents {
@@ -349,7 +343,6 @@ func (w *MerchantWallet) ApplyClawbackToDebt(amountCents int64) (fromBalance int
 	if w.HeldCents < 0 || w.RefundReservedCents < 0 || w.DebtCents < 0 {
 		return 0, 0, errors.New("invalid wallet held, refund reserve or debt amount")
 	}
-	// Do not consume either hold pool or funds committed to existing debt.
 	available := w.AvailableCents()
 	fromBalance = amountCents
 	if fromBalance > available {
@@ -490,7 +483,7 @@ func (w *MerchantWallet) GetDebt() int64 {
 
 func (w *MerchantWallet) CanCoverCommission(commissionCents int64) bool {
 	return w.canDebitWithoutConsumingHolds(commissionCents) &&
-		(w.BalanceCents - commissionCents) >= w.MaxNegativeBalanceCents
+		(w.BalanceCents-commissionCents) >= w.MaxNegativeBalanceCents
 }
 
 func (w *MerchantWallet) GracePeriodExpired() bool {
@@ -535,8 +528,9 @@ func (w *MerchantWallet) ShouldSendReminder3() bool {
 	return elapsed.Hours()/24 >= Reminder3Days && elapsed.Hours()/24 < Reminder3Days+1
 }
 
+// 🆕 Validate utilise uuid.Nil pour la vérification
 func (w *MerchantWallet) Validate() error {
-	if w.ShopID == "" {
+	if w.ShopID == uuid.Nil {
 		return errors.New("shop_id is required")
 	}
 	if w.HeldCents < 0 {
@@ -573,10 +567,10 @@ func (w *MerchantWallet) Validate() error {
 
 type WalletTransaction struct {
 	ID                string                  `json:"id" db:"id"`
-	ShopID            string                  `json:"shop_id" db:"shop_id"`
+	ShopID            uuid.UUID               `json:"shop_id" db:"shop_id"` // 🆕 typé uuid.UUID
 	TransactionType   WalletTransactionType   `json:"transaction_type" db:"transaction_type"`
 	AmountCents       int64                   `json:"amount_cents" db:"amount_cents"`
-	GrossAmountCents  *int64                  `json:"gross_amount_cents,omitempty" db:"gross_amount_cents"` // 🆕 PR-C FIX
+	GrossAmountCents  *int64                  `json:"gross_amount_cents,omitempty" db:"gross_amount_cents"`
 	BalanceAfterCents int64                   `json:"balance_after_cents" db:"balance_after_cents"`
 	ReferenceType     *string                 `json:"reference_type,omitempty" db:"reference_type"`
 	ReferenceID       *string                 `json:"reference_id,omitempty" db:"reference_id"`
@@ -585,14 +579,15 @@ type WalletTransaction struct {
 	CreatedAt         time.Time               `json:"created_at" db:"created_at"`
 }
 
+// 🆕 NewWalletTransaction prend maintenant un uuid.UUID
 func NewWalletTransaction(
-	shopID string,
+	shopID uuid.UUID,
 	transactionType WalletTransactionType,
 	amountCents int64,
 	balanceAfterCents int64,
 	referenceType, referenceID, description *string,
 ) (*WalletTransaction, error) {
-	if shopID == "" {
+	if shopID == uuid.Nil {
 		return nil, errors.New("shop_id is required")
 	}
 	if !transactionType.IsValid() {

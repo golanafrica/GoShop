@@ -3,10 +3,15 @@ package entity
 import (
 	"errors"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestEscrowAccount_ReleaseFunds_DisputedReturnsErrInvalidStatus(t *testing.T) {
-	account, err := NewEscrowAccountForOrder("order-123", 10000, 500)
+	shopID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	orderID := uuid.MustParse("22222222-2222-2222-2222-222222222222")
+
+	account, err := NewEscrowAccountForOrder(shopID, orderID, 10000, 500)
 	if err != nil {
 		t.Fatalf("NewEscrowAccountForOrder() unexpected error: %v", err)
 	}

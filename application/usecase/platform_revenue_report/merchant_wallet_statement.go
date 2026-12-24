@@ -35,7 +35,6 @@ func (uc *MerchantWalletStatementUsecase) ListTransactions(
 	if err != nil {
 		return nil, 0, fmt.Errorf("multi-tenant: %w", err)
 	}
-	shopID := shop.ID.String()
 
 	if limit <= 0 {
 		limit = 50
@@ -47,7 +46,7 @@ func (uc *MerchantWalletStatementUsecase) ListTransactions(
 		offset = 0
 	}
 
-	total, err := uc.walletTxnRepo.CountByShopID(ctx, shopID)
+	total, err := uc.walletTxnRepo.CountByShopID(ctx, shop.ID)
 	if err != nil {
 		return nil, 0, fmt.Errorf("count wallet txns: %w", err)
 	}
@@ -61,7 +60,7 @@ func (uc *MerchantWalletStatementUsecase) ListTransactions(
 		if end.IsZero() {
 			end = time.Now().UTC().Add(24 * time.Hour)
 		}
-		rows, err = uc.walletTxnRepo.FindByDateRange(ctx, shopID, start, end)
+		rows, err = uc.walletTxnRepo.FindByDateRange(ctx, shop.ID, start, end)
 		if err != nil {
 			return nil, 0, fmt.Errorf("find wallet txns by date: %w", err)
 		}
@@ -77,7 +76,7 @@ func (uc *MerchantWalletStatementUsecase) ListTransactions(
 			rows = rows[offset:endIdx]
 		}
 	} else {
-		rows, err = uc.walletTxnRepo.FindByShopIDPaginated(ctx, shopID, limit, offset)
+		rows, err = uc.walletTxnRepo.FindByShopIDPaginated(ctx, shop.ID, limit, offset)
 		if err != nil {
 			return nil, 0, fmt.Errorf("find wallet txns paginated: %w", err)
 		}
@@ -104,22 +103,22 @@ func (uc *MerchantWalletStatementUsecase) GetStatement(
 		to = time.Now().UTC()
 	}
 
-	credits, err := uc.walletTxnRepo.SumCreditsByDateRange(ctx, shopID, from, to)
+	credits, err := uc.walletTxnRepo.SumCreditsByDateRange(ctx, shop.ID, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("sum credits: %w", err)
 	}
-	debits, err := uc.walletTxnRepo.SumDebitsByDateRange(ctx, shopID, from, to)
+	debits, err := uc.walletTxnRepo.SumDebitsByDateRange(ctx, shop.ID, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("sum debits: %w", err)
 	}
 
-	rows, err := uc.walletTxnRepo.FindByDateRange(ctx, shopID, from, to)
+	rows, err := uc.walletTxnRepo.FindByDateRange(ctx, shop.ID, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("find wallet txns: %w", err)
 	}
 
 	var closing int64
-	wallet, werr := uc.walletRepo.FindByShopID(ctx, shopID)
+	wallet, werr := uc.walletRepo.FindByShopID(ctx, shop.ID)
 	if werr == nil && wallet != nil {
 		closing = wallet.BalanceCents
 	}
@@ -143,7 +142,7 @@ func mapWalletTxns(rows []*entity.WalletTransaction) []reportingdto.WalletTransa
 	for _, t := range rows {
 		items = append(items, reportingdto.WalletTransactionItem{
 			ID:                t.ID,
-			ShopID:            t.ShopID,
+			ShopID:            t.ShopID.String(),
 			TransactionType:   string(t.TransactionType),
 			AmountCents:       t.AmountCents,
 			BalanceAfterCents: t.BalanceAfterCents,

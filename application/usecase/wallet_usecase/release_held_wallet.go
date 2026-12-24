@@ -36,7 +36,7 @@ type ReleaseHeldWalletResponse struct {
 	ShopID              string `json:"shop_id"`
 	BalanceCents        int64  `json:"balance_cents"`
 	HeldCents           int64  `json:"held_cents"`
-	RefundReservedCents int64 `json:"refund_reserved_cents"`
+	RefundReservedCents int64  `json:"refund_reserved_cents"`
 	AvailableCents      int64  `json:"available_cents"`
 	ReleasedCents       int64  `json:"released_cents"`
 	SweptCents          int64  `json:"swept_cents,omitempty"`
@@ -118,13 +118,13 @@ func (uc *ReleaseHeldWalletUsecase) ExecuteWithTx(
 		return nil, fmt.Errorf("access denied: shop_id does not match tenant")
 	}
 
-	wallet, err := uc.walletRepo.WithTX(tx).FindByShopIDForUpdate(ctx, req.ShopID)
+	wallet, err := uc.walletRepo.WithTX(tx).FindByShopIDForUpdate(ctx, shop.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find wallet: %w", err)
 	}
 
 	// 🆕 FIX : Utiliser le repository pour une mise à jour atomique en base de données
-	if err := uc.walletRepo.WithTX(tx).ReleaseHeld(ctx, req.ShopID, req.AmountCents); err != nil {
+	if err := uc.walletRepo.WithTX(tx).ReleaseHeld(ctx, shop.ID, req.AmountCents); err != nil {
 		logger.Warn().Err(err).
 			Int64("requested", req.AmountCents).
 			Msg("ReleaseHeld refused")
@@ -178,7 +178,7 @@ func (uc *ReleaseHeldWalletUsecase) ExecuteWithTx(
 		sweepAmt := -swept
 		sweepTxn := &entity.WalletTransaction{
 			ID:                uuid.New().String(),
-			ShopID:            req.ShopID,
+			ShopID:            shop.ID,
 			TransactionType:   entity.WalletTxDebtSweep,
 			AmountCents:       sweepAmt,
 			BalanceAfterCents: wallet.BalanceCents,
@@ -198,7 +198,7 @@ func (uc *ReleaseHeldWalletUsecase) ExecuteWithTx(
 	}
 
 	return &ReleaseHeldWalletResponse{
-		ShopID:              wallet.ShopID,
+		ShopID:              wallet.ShopID.String(),
 		BalanceCents:        wallet.BalanceCents,
 		HeldCents:           wallet.HeldCents,
 		RefundReservedCents: wallet.RefundReservedCents,

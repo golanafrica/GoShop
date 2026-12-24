@@ -181,7 +181,7 @@ func TestFreezeAccountUsecase_WalletNotFound(t *testing.T) {
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), req.ShopID).Return(nil, errors.New("no active freeze"))
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(nil, errors.New("not found"))
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(nil, errors.New("not found"))
 	mockTx.EXPECT().Rollback().Return(nil)
 
 	resp, err := uc.Execute(ctx, req)
@@ -200,7 +200,7 @@ func TestFreezeAccountUsecase_WalletAlreadyFrozen(t *testing.T) {
 	ctx, shopID := walletTestContext()
 	req := freezeAccountValidRequest(shopID.String())
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.IsFrozen = true
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
@@ -208,7 +208,7 @@ func TestFreezeAccountUsecase_WalletAlreadyFrozen(t *testing.T) {
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), req.ShopID).Return(nil, errors.New("no active freeze"))
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	mockTx.EXPECT().Rollback().Return(nil)
 
 	resp, err := uc.Execute(ctx, req)
@@ -227,14 +227,14 @@ func TestFreezeAccountUsecase_UpdateWalletError(t *testing.T) {
 	ctx, shopID := walletTestContext()
 	req := freezeAccountValidRequest(shopID.String())
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectFreezeRepoWithTXSelf(freezeRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), req.ShopID).Return(nil, errors.New("no active freeze"))
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(errors.New("db error"))
 	mockTx.EXPECT().Rollback().Return(nil)
 
@@ -254,14 +254,14 @@ func TestFreezeAccountUsecase_SaveFreezeError(t *testing.T) {
 	ctx, shopID := walletTestContext()
 	req := freezeAccountValidRequest(shopID.String())
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectFreezeRepoWithTXSelf(freezeRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), req.ShopID).Return(nil, errors.New("no active freeze"))
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	freezeRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(errors.New("db error"))
 	mockTx.EXPECT().Rollback().Return(nil)
@@ -282,14 +282,14 @@ func TestFreezeAccountUsecase_CommitError(t *testing.T) {
 	ctx, shopID := walletTestContext()
 	req := freezeAccountValidRequest(shopID.String())
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectFreezeRepoWithTXSelf(freezeRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), req.ShopID).Return(nil, errors.New("no active freeze"))
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	freezeRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
 	mockTx.EXPECT().Commit().Return(errors.New("commit failed"))
@@ -311,14 +311,14 @@ func TestFreezeAccountUsecase_Success_DefaultGracePeriod(t *testing.T) {
 	ctx, shopID := walletTestContext()
 	req := freezeAccountValidRequest(shopID.String())
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectFreezeRepoWithTXSelf(freezeRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), req.ShopID).Return(nil, errors.New("no active freeze"))
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 
 	freezeRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -358,14 +358,14 @@ func TestFreezeAccountUsecase_Success_CustomGracePeriod(t *testing.T) {
 	customGrace := 14
 	req.GracePeriodDays = &customGrace
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectFreezeRepoWithTXSelf(freezeRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), req.ShopID).Return(nil, errors.New("no active freeze"))
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	freezeRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
 	mockTx.EXPECT().Commit().Return(nil)
@@ -487,7 +487,7 @@ func TestUnfreezeAccountUsecase_WalletNotFrozen(t *testing.T) {
 	req := unfreezeAccountValidRequest(shopID.String())
 	mockTx := mockrepo.NewMockTx(ctrl)
 	freeze := &entity.AccountFreeze{ID: "freeze-1", ShopID: req.ShopID}
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectFreezeRepoWithTXSelf(freezeRepo, mockTx)
@@ -495,7 +495,7 @@ func TestUnfreezeAccountUsecase_WalletNotFrozen(t *testing.T) {
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), req.ShopID).Return(freeze, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	mockTx.EXPECT().Rollback().Return(nil)
 
 	resp, err := uc.Execute(ctx, req)
@@ -519,7 +519,7 @@ func TestUnfreezeAccountUsecase_ResolutionPaid_Success(t *testing.T) {
 	req.DepositAmountCents = 50000
 	mockTx := mockrepo.NewMockTx(ctrl)
 	freeze := &entity.AccountFreeze{ID: "freeze-1", ShopID: req.ShopID, AmountDueCents: 50000}
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.IsFrozen = true
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
@@ -528,7 +528,7 @@ func TestUnfreezeAccountUsecase_ResolutionPaid_Success(t *testing.T) {
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), req.ShopID).Return(freeze, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 
 	// Le wallet est dégélé AVANT le crédit, donc Credit() et Update() réussissent !
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
@@ -556,7 +556,7 @@ func TestUnfreezeAccountUsecase_ResolutionSuspended_Success(t *testing.T) {
 	req.Resolution = entity.FreezeResolutionSuspended
 	mockTx := mockrepo.NewMockTx(ctrl)
 	freeze := &entity.AccountFreeze{ID: "freeze-1", ShopID: req.ShopID}
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.IsFrozen = true
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
@@ -565,7 +565,7 @@ func TestUnfreezeAccountUsecase_ResolutionSuspended_Success(t *testing.T) {
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), req.ShopID).Return(freeze, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	freezeRepo.EXPECT().UpdateResolution(gomock.Any(), freeze.ID, req.Resolution, req.ResolvedBy).Return(nil)
 	mockTx.EXPECT().Commit().Return(nil)
@@ -589,7 +589,7 @@ func TestUnfreezeAccountUsecase_UpdateWalletError(t *testing.T) {
 	req := unfreezeAccountValidRequest(shopID.String())
 	mockTx := mockrepo.NewMockTx(ctrl)
 	freeze := &entity.AccountFreeze{ID: "freeze-1", ShopID: req.ShopID}
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.IsFrozen = true
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
@@ -598,7 +598,7 @@ func TestUnfreezeAccountUsecase_UpdateWalletError(t *testing.T) {
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), req.ShopID).Return(freeze, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(errors.New("db error"))
 	mockTx.EXPECT().Rollback().Return(nil)
 
@@ -619,7 +619,7 @@ func TestUnfreezeAccountUsecase_ResolveFreezeError(t *testing.T) {
 	req := unfreezeAccountValidRequest(shopID.String())
 	mockTx := mockrepo.NewMockTx(ctrl)
 	freeze := &entity.AccountFreeze{ID: "freeze-1", ShopID: req.ShopID}
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.IsFrozen = true
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
@@ -628,7 +628,7 @@ func TestUnfreezeAccountUsecase_ResolveFreezeError(t *testing.T) {
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), req.ShopID).Return(freeze, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	freezeRepo.EXPECT().UpdateResolution(gomock.Any(), freeze.ID, req.Resolution, req.ResolvedBy).Return(errors.New("db error"))
 	mockTx.EXPECT().Rollback().Return(nil)
@@ -650,7 +650,7 @@ func TestUnfreezeAccountUsecase_CommitError(t *testing.T) {
 	req := unfreezeAccountValidRequest(shopID.String())
 	mockTx := mockrepo.NewMockTx(ctrl)
 	freeze := &entity.AccountFreeze{ID: "freeze-1", ShopID: req.ShopID}
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.IsFrozen = true
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
@@ -659,7 +659,7 @@ func TestUnfreezeAccountUsecase_CommitError(t *testing.T) {
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), req.ShopID).Return(freeze, nil)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	freezeRepo.EXPECT().UpdateResolution(gomock.Any(), freeze.ID, req.Resolution, req.ResolvedBy).Return(nil)
 	mockTx.EXPECT().Commit().Return(errors.New("commit failed"))
@@ -684,14 +684,14 @@ func TestFreezeAccountUsecase_FreezeForNegativeBalance_SetsCorrectReason(t *test
 
 	ctx, shopID := walletTestContext()
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(shopID.String())
+	wallet := entity.NewMerchantWallet(shopID)
 
 	expectWalletRepoWithTXSelf(walletRepo, mockTx)
 	expectFreezeRepoWithTXSelf(freezeRepo, mockTx)
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), shopID.String()).Return(nil, errors.New("no active freeze"))
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID.String()).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	freezeRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, f *entity.AccountFreeze) error {
@@ -721,17 +721,17 @@ func TestDebitWithAutoFreeze_NoFreeze_WhenShouldFreezeFalse(t *testing.T) {
 	freezeUC, _, _, _ := newFreezeAccountUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
-	req := debitWalletValidRequest(shopID.String())
+	req := debitWalletValidRequest(shopID)
 	req.AmountCents = 10000
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.BalanceCents = 50000
 
 	expectWalletRepoWithTXSelf(debitWalletRepo, mockTx)
 	expectTxnRepoWithTXSelf(debitTxnRepo, mockTx)
 
 	debitTxManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
-	debitWalletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	debitWalletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	debitWalletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	debitTxnRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
 	mockTx.EXPECT().Commit().Return(nil)
@@ -752,16 +752,16 @@ func TestDebitWithAutoFreeze_DebitFails_NoFreezeAttempted(t *testing.T) {
 	freezeUC, _, _, _ := newFreezeAccountUsecase(ctrl)
 
 	ctx, shopID := walletTestContext()
-	req := debitWalletValidRequest(shopID.String())
+	req := debitWalletValidRequest(shopID)
 	mockTx := mockrepo.NewMockTx(ctrl)
-	wallet := entity.NewMerchantWallet(req.ShopID)
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.IsFrozen = true
 
 	expectWalletRepoWithTXSelf(debitWalletRepo, mockTx)
 	expectTxnRepoWithTXSelf(debitTxnRepo, mockTx)
 
 	debitTxManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
-	debitWalletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), req.ShopID).Return(wallet, nil)
+	debitWalletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
 	mockTx.EXPECT().Rollback().Return(nil)
 
 	resp, err := walletusecase.DebitWithAutoFreeze(ctx, debitUC, freezeUC, req)

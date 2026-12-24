@@ -10,6 +10,7 @@ import (
 	"Goshop/domain/repository"
 	"Goshop/domain/service"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 )
 
@@ -46,6 +47,11 @@ type ProcessPaymentRequest struct {
 }
 
 func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req ProcessPaymentRequest) error {
+	shopUUID, err := uuid.Parse(req.ShopID)
+	if err != nil {
+		return fmt.Errorf("identifiant boutique invalide: %w", err)
+	}
+
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
@@ -88,7 +94,7 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 		return fmt.Errorf("échec de la mise à jour de la tranche: %w", err)
 	}
 
-	wallet, err := uc.walletRepo.FindByShopIDForUpdate(ctx, req.ShopID)
+	wallet, err := uc.walletRepo.FindByShopIDForUpdate(ctx, shopUUID)
 	if err != nil {
 		return fmt.Errorf("portefeuille marchand introuvable: %w", err)
 	}

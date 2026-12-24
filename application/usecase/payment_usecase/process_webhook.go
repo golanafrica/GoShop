@@ -346,11 +346,12 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 					)
 				}
 
-				orderIDStr := paymentEntity.OrderID.String()
+				orderID := paymentEntity.OrderID
 				now := time.Now().UTC()
 
 				escrow := &entity.EscrowAccount{
-					OrderID:             &orderIDStr,
+					ShopID:              paymentEntity.ShopID,
+					OrderID:             &orderID,
 					SourceType:          entity.EscrowSourceOrder,
 					TotalAmountCents:    settlement.EscrowTotalCents,
 					ReleasedAmountCents: 0,
@@ -385,7 +386,7 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 					Int64("commission_cents", settlement.CommissionCents).
 					Int64("escrow_total_cents", settlement.EscrowTotalCents).
 					Int64("merchant_net_cents", settlement.MerchantNetCents).
-					Str("escrow_id", escrow.ID).
+					Str("escrow_id", escrow.ID.String()).
 					Msg("Funds locked in Escrow atomically (Phase 2 settlement)")
 
 				if ensureErr := uc.ensureOrderConfirmed(ctx, paymentEntity, logger); ensureErr != nil {

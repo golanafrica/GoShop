@@ -16,6 +16,7 @@ import (
 	reflect "reflect"
 	time "time"
 
+	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -44,7 +45,7 @@ func (m *MockWalletTransactionRepository) EXPECT() *MockWalletTransactionReposit
 }
 
 // CountByShopID mocks base method.
-func (m *MockWalletTransactionRepository) CountByShopID(ctx context.Context, shopID string) (int, error) {
+func (m *MockWalletTransactionRepository) CountByShopID(ctx context.Context, shopID uuid.UUID) (int, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "CountByShopID", ctx, shopID)
 	ret0, _ := ret[0].(int)
@@ -59,7 +60,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) CountByShopID(ctx, shopID
 }
 
 // CountByShopIDAndType mocks base method.
-func (m *MockWalletTransactionRepository) CountByShopIDAndType(ctx context.Context, shopID string, txType entity.WalletTransactionType) (int, error) {
+func (m *MockWalletTransactionRepository) CountByShopIDAndType(ctx context.Context, shopID uuid.UUID, txType entity.WalletTransactionType) (int, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "CountByShopIDAndType", ctx, shopID, txType)
 	ret0, _ := ret[0].(int)
@@ -102,7 +103,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) CreateAdmin(ctx, tx any) 
 }
 
 // FindByDateRange mocks base method.
-func (m *MockWalletTransactionRepository) FindByDateRange(ctx context.Context, shopID string, startDate, endDate time.Time) ([]*entity.WalletTransaction, error) {
+func (m *MockWalletTransactionRepository) FindByDateRange(ctx context.Context, shopID uuid.UUID, startDate, endDate time.Time) ([]*entity.WalletTransaction, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FindByDateRange", ctx, shopID, startDate, endDate)
 	ret0, _ := ret[0].([]*entity.WalletTransaction)
@@ -162,7 +163,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) FindByReferenceIDAdmin(ct
 }
 
 // FindByShopID mocks base method.
-func (m *MockWalletTransactionRepository) FindByShopID(ctx context.Context, shopID string) ([]*entity.WalletTransaction, error) {
+func (m *MockWalletTransactionRepository) FindByShopID(ctx context.Context, shopID uuid.UUID) ([]*entity.WalletTransaction, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FindByShopID", ctx, shopID)
 	ret0, _ := ret[0].([]*entity.WalletTransaction)
@@ -177,7 +178,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) FindByShopID(ctx, shopID 
 }
 
 // FindByShopIDAndType mocks base method.
-func (m *MockWalletTransactionRepository) FindByShopIDAndType(ctx context.Context, shopID string, txType entity.WalletTransactionType) ([]*entity.WalletTransaction, error) {
+func (m *MockWalletTransactionRepository) FindByShopIDAndType(ctx context.Context, shopID uuid.UUID, txType entity.WalletTransactionType) ([]*entity.WalletTransaction, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FindByShopIDAndType", ctx, shopID, txType)
 	ret0, _ := ret[0].([]*entity.WalletTransaction)
@@ -192,7 +193,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) FindByShopIDAndType(ctx, 
 }
 
 // FindByShopIDPaginated mocks base method.
-func (m *MockWalletTransactionRepository) FindByShopIDPaginated(ctx context.Context, shopID string, limit, offset int) ([]*entity.WalletTransaction, error) {
+func (m *MockWalletTransactionRepository) FindByShopIDPaginated(ctx context.Context, shopID uuid.UUID, limit, offset int) ([]*entity.WalletTransaction, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FindByShopIDPaginated", ctx, shopID, limit, offset)
 	ret0, _ := ret[0].([]*entity.WalletTransaction)
@@ -237,7 +238,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) FindByType(ctx, txType an
 }
 
 // FindCreditsByShopID mocks base method.
-func (m *MockWalletTransactionRepository) FindCreditsByShopID(ctx context.Context, shopID string) ([]*entity.WalletTransaction, error) {
+func (m *MockWalletTransactionRepository) FindCreditsByShopID(ctx context.Context, shopID uuid.UUID) ([]*entity.WalletTransaction, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FindCreditsByShopID", ctx, shopID)
 	ret0, _ := ret[0].([]*entity.WalletTransaction)
@@ -252,7 +253,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) FindCreditsByShopID(ctx, 
 }
 
 // FindDebitsByShopID mocks base method.
-func (m *MockWalletTransactionRepository) FindDebitsByShopID(ctx context.Context, shopID string) ([]*entity.WalletTransaction, error) {
+func (m *MockWalletTransactionRepository) FindDebitsByShopID(ctx context.Context, shopID uuid.UUID) ([]*entity.WalletTransaction, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FindDebitsByShopID", ctx, shopID)
 	ret0, _ := ret[0].([]*entity.WalletTransaction)
@@ -297,7 +298,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) FindPendingTransactions(c
 }
 
 // FindRecent mocks base method.
-func (m *MockWalletTransactionRepository) FindRecent(ctx context.Context, shopID string, limit int) ([]*entity.WalletTransaction, error) {
+func (m *MockWalletTransactionRepository) FindRecent(ctx context.Context, shopID uuid.UUID, limit int) ([]*entity.WalletTransaction, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FindRecent", ctx, shopID, limit)
 	ret0, _ := ret[0].([]*entity.WalletTransaction)
@@ -312,7 +313,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) FindRecent(ctx, shopID, l
 }
 
 // SumCreditsByDateRange mocks base method.
-func (m *MockWalletTransactionRepository) SumCreditsByDateRange(ctx context.Context, shopID string, startDate, endDate time.Time) (int64, error) {
+func (m *MockWalletTransactionRepository) SumCreditsByDateRange(ctx context.Context, shopID uuid.UUID, startDate, endDate time.Time) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SumCreditsByDateRange", ctx, shopID, startDate, endDate)
 	ret0, _ := ret[0].(int64)
@@ -327,7 +328,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) SumCreditsByDateRange(ctx
 }
 
 // SumCreditsByShopID mocks base method.
-func (m *MockWalletTransactionRepository) SumCreditsByShopID(ctx context.Context, shopID string) (int64, error) {
+func (m *MockWalletTransactionRepository) SumCreditsByShopID(ctx context.Context, shopID uuid.UUID) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SumCreditsByShopID", ctx, shopID)
 	ret0, _ := ret[0].(int64)
@@ -342,7 +343,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) SumCreditsByShopID(ctx, s
 }
 
 // SumCreditsByType mocks base method.
-func (m *MockWalletTransactionRepository) SumCreditsByType(ctx context.Context, shopID string, txType entity.WalletTransactionType) (int64, error) {
+func (m *MockWalletTransactionRepository) SumCreditsByType(ctx context.Context, shopID uuid.UUID, txType entity.WalletTransactionType) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SumCreditsByType", ctx, shopID, txType)
 	ret0, _ := ret[0].(int64)
@@ -357,7 +358,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) SumCreditsByType(ctx, sho
 }
 
 // SumDebitsByDateRange mocks base method.
-func (m *MockWalletTransactionRepository) SumDebitsByDateRange(ctx context.Context, shopID string, startDate, endDate time.Time) (int64, error) {
+func (m *MockWalletTransactionRepository) SumDebitsByDateRange(ctx context.Context, shopID uuid.UUID, startDate, endDate time.Time) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SumDebitsByDateRange", ctx, shopID, startDate, endDate)
 	ret0, _ := ret[0].(int64)
@@ -372,7 +373,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) SumDebitsByDateRange(ctx,
 }
 
 // SumDebitsByShopID mocks base method.
-func (m *MockWalletTransactionRepository) SumDebitsByShopID(ctx context.Context, shopID string) (int64, error) {
+func (m *MockWalletTransactionRepository) SumDebitsByShopID(ctx context.Context, shopID uuid.UUID) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SumDebitsByShopID", ctx, shopID)
 	ret0, _ := ret[0].(int64)
@@ -387,7 +388,7 @@ func (mr *MockWalletTransactionRepositoryMockRecorder) SumDebitsByShopID(ctx, sh
 }
 
 // SumDebitsByType mocks base method.
-func (m *MockWalletTransactionRepository) SumDebitsByType(ctx context.Context, shopID string, txType entity.WalletTransactionType) (int64, error) {
+func (m *MockWalletTransactionRepository) SumDebitsByType(ctx context.Context, shopID uuid.UUID, txType entity.WalletTransactionType) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SumDebitsByType", ctx, shopID, txType)
 	ret0, _ := ret[0].(int64)

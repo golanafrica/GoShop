@@ -212,13 +212,13 @@ func (s *WalletGraceExpiryScheduler) executeJobRun(ctx context.Context, runID st
 
 			if mode == "dry_run" {
 				processed++
-				log.Info().Str("shop_id", wallet.ShopID).Msg("🔍 [DRY RUN] Would process wallet")
+				log.Info().Str("shop_id", wallet.ShopID.String()).Msg("🔍 [DRY RUN] Would process wallet")
 				continue
 			}
 
-			alreadyProcessed, err := s.isAlreadyProcessed(ctx, wallet.ShopID, wallet.FrozenUntil)
+			alreadyProcessed, err := s.isAlreadyProcessed(ctx, wallet.ShopID.String(), wallet.FrozenUntil)
 			if err != nil {
-				log.Error().Err(err).Str("shop_id", wallet.ShopID).Msg("Failed to check idempotence")
+				log.Error().Err(err).Str("shop_id", wallet.ShopID.String()).Msg("Failed to check idempotence")
 				failed++
 				jobErrs = append(jobErrs, fmt.Errorf("shop %s: idempotence check: %w", wallet.ShopID, err))
 				continue
@@ -229,7 +229,7 @@ func (s *WalletGraceExpiryScheduler) executeJobRun(ctx context.Context, runID st
 			}
 
 			if err := s.processExpiredWallet(ctx, runID, wallet, policy); err != nil {
-				log.Error().Err(err).Str("shop_id", wallet.ShopID).Msg("Failed to process expired wallet")
+				log.Error().Err(err).Str("shop_id", wallet.ShopID.String()).Msg("Failed to process expired wallet")
 				failed++
 				jobErrs = append(jobErrs, fmt.Errorf("shop %s: %w", wallet.ShopID, err))
 				continue
@@ -257,14 +257,14 @@ func (s *WalletGraceExpiryScheduler) executeJobRun(ctx context.Context, runID st
 }
 
 func (s *WalletGraceExpiryScheduler) processExpiredWallet(ctx context.Context, runID string, wallet *entity.MerchantWallet, policy string) error {
-	log := s.logger.With().Str("shop_id", wallet.ShopID).Logger()
+	log := s.logger.With().Str("shop_id", wallet.ShopID.String()).Logger()
 
 	if policy == "auto_suspend" || policy == "auto_freeze" {
 		if s.freezeRepo == nil {
 			return fmt.Errorf("freezeRepo is not configured, cannot execute policy %s for shop %s", policy, wallet.ShopID)
 		}
 
-		freeze, err := s.freezeRepo.FindActiveByShopID(ctx, wallet.ShopID)
+		freeze, err := s.freezeRepo.FindActiveByShopID(ctx, wallet.ShopID.String())
 		if err != nil {
 			return fmt.Errorf("failed to find active freeze: %w", err)
 		}
@@ -283,7 +283,7 @@ func (s *WalletGraceExpiryScheduler) processExpiredWallet(ctx context.Context, r
 		return fmt.Errorf("failed to notify admin, aborting action recording to allow retry: %w", err)
 	}
 
-	if err := s.insertJobAction(ctx, runID, wallet.ShopID, wallet.FrozenUntil, "grace_expired_detected", policy); err != nil {
+	if err := s.insertJobAction(ctx, runID, wallet.ShopID.String(), wallet.FrozenUntil, "grace_expired_detected", policy); err != nil {
 		return fmt.Errorf("failed to insert job action: %w", err)
 	}
 
@@ -315,7 +315,7 @@ func (s *WalletGraceExpiryScheduler) notifyAdmin(ctx context.Context, wallet *en
 
 	req := &service.NotificationRequest{
 		Type:   "wallet_grace_expired",
-		ShopID: wallet.ShopID,
+		ShopID: wallet.ShopID.String(),
 		Data: map[string]interface{}{
 			"shop_id":      wallet.ShopID,
 			"subject":      "🚨 Action Required: Wallet Grace Period Expired",
@@ -326,11 +326,11 @@ func (s *WalletGraceExpiryScheduler) notifyAdmin(ctx context.Context, wallet *en
 	}
 
 	if err := s.notifService.SendNotification(ctx, req); err != nil {
-		s.logger.Error().Err(err).Str("shop_id", wallet.ShopID).Msg("Failed to send admin notification for expired grace period")
+		s.logger.Error().Err(err).Str("shop_id", wallet.ShopID.String()).Msg("Failed to send admin notification for expired grace period")
 		return fmt.Errorf("failed to send notification: %w", err)
 	}
 
-	s.logger.Info().Str("shop_id", wallet.ShopID).Msg("📧 Admin notification sent successfully for expired grace period")
+	s.logger.Info().Str("shop_id", wallet.ShopID.String()).Msg("📧 Admin notification sent successfully for expired grace period")
 	return nil
 }
 

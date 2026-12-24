@@ -217,7 +217,8 @@ func (uc *CheckPaymentStatusUsecase) ensureEscrowOnSuccess(
 
 	now := time.Now().UTC()
 	escrow := &entity.EscrowAccount{
-		OrderID:             &orderIDStr,
+		ShopID:              paymentEntity.ShopID,
+		OrderID:             &paymentEntity.OrderID,
 		SourceType:          entity.EscrowSourceOrder,
 		TotalAmountCents:    settlement.EscrowTotalCents,
 		ReleasedAmountCents: 0,

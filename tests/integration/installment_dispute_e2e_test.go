@@ -86,7 +86,8 @@ func TestInstallmentFlow_DisputeBlocksRelease(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		wallet, err := walletRepo.FindByShopIDForUpdate(testCtx, shopID)
+		// ✅ CORRECTION : uuid.MustParse(shopID)
+		wallet, err := walletRepo.FindByShopIDForUpdate(testCtx, uuid.MustParse(shopID))
 		require.NoError(t, err)
 		require.NoError(t, wallet.Hold(trancheAmount))
 		require.NoError(t, walletRepo.Update(testCtx, wallet))
@@ -96,7 +97,8 @@ func TestInstallmentFlow_DisputeBlocksRelease(t *testing.T) {
 	}
 
 	// Vérification intermédiaire : tout est gelé
-	walletAfter, _ := walletRepo.FindByShopID(testCtx, shopID)
+	// ✅ CORRECTION : uuid.MustParse(shopID)
+	walletAfter, _ := walletRepo.FindByShopID(testCtx, uuid.MustParse(shopID))
 	assert.Equal(t, totalOrderCents, walletAfter.HeldCents, "Fonds doivent être en séquestre")
 
 	// 4. 🚨 LE CLIENT OUVRE UN LITIGE

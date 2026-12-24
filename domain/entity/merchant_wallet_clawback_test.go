@@ -1,9 +1,14 @@
 package entity
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/google/uuid"
+)
 
 func TestCreditReducesNegativeBalance(t *testing.T) {
-	w := NewMerchantWallet("shop-1")
+	shopID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	w := NewMerchantWallet(shopID)
 	w.BalanceCents = -50_000
 	w.MaxNegativeBalanceCents = -5_000_000
 
@@ -19,7 +24,8 @@ func TestCreditReducesNegativeBalance(t *testing.T) {
 }
 
 func TestCreditAllowedWhenFrozen(t *testing.T) {
-	w := NewMerchantWallet("shop-1")
+	shopID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	w := NewMerchantWallet(shopID)
 	w.BalanceCents = -10_000
 	_ = w.Freeze(FreezeReasonNegativeBalance, "test")
 
@@ -32,7 +38,8 @@ func TestCreditAllowedWhenFrozen(t *testing.T) {
 }
 
 func TestApplyClawbackGoesNegative(t *testing.T) {
-	w := NewMerchantWallet("shop-1")
+	shopID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	w := NewMerchantWallet(shopID)
 	w.BalanceCents = 95_000
 	w.MaxNegativeBalanceCents = -5_000_000
 
@@ -51,7 +58,8 @@ func TestApplyClawbackGoesNegative(t *testing.T) {
 }
 
 func TestApplyClawbackRespectsMaxNegative(t *testing.T) {
-	w := NewMerchantWallet("shop-1")
+	shopID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	w := NewMerchantWallet(shopID)
 	w.BalanceCents = 0
 	w.MaxNegativeBalanceCents = -1_000
 
@@ -62,7 +70,8 @@ func TestApplyClawbackRespectsMaxNegative(t *testing.T) {
 }
 
 func TestPayoutStillBlockedWhenFrozen(t *testing.T) {
-	w := NewMerchantWallet("shop-1")
+	shopID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	w := NewMerchantWallet(shopID)
 	w.BalanceCents = 50_000
 	_ = w.Freeze(FreezeReasonAdminDecision, "test")
 

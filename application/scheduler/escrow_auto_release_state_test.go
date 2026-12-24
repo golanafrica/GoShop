@@ -59,7 +59,7 @@ func TestEscrowAutoRelease_FailedClaimRequiresLedgerEvidence(t *testing.T) {
 				Return(false, nil)
 			escrowRepo.EXPECT().FindByIDForUpdate(ctx, escrowID).
 				Return(&entity.EscrowAccount{
-					ID: escrowID, Status: tt.status, ReleasedAmountCents: tt.releasedAmount,
+					ID: uuid.MustParse(escrowID), Status: tt.status, ReleasedAmountCents: tt.releasedAmount,
 				}, nil)
 			if tt.marker != "" {
 				ledgerRepo.EXPECT().WithTX(tx).Return(ledgerRepo)
@@ -73,7 +73,7 @@ func TestEscrowAutoRelease_FailedClaimRequiresLedgerEvidence(t *testing.T) {
 				default:
 					markerGross := gross
 					winner := &entity.WalletTransaction{
-						ID: uuid.NewString(), ShopID: shopID.String(), TransactionType: entity.WalletTxSaleCredit,
+						ID: uuid.NewString(), ShopID: shopID, TransactionType: entity.WalletTxSaleCredit,
 						Status: entity.WalletTxCompleted, AmountCents: 0, GrossAmountCents: &markerGross,
 						ReferenceType: &refType, ReferenceID: &proofID,
 					}
@@ -117,12 +117,12 @@ func TestEscrowAutoRelease_ExistingMarkerRequiresReleasedEscrow(t *testing.T) {
 	manager := mockrepo.NewMockTxManager(ctrl)
 	ledgerRepo.EXPECT().FindByReferenceIDAdmin(ctx, refType, proofID).
 		Return(&entity.WalletTransaction{
-			ID: uuid.NewString(), ShopID: shopID, TransactionType: entity.WalletTxSaleCredit,
+			ID: uuid.NewString(), ShopID: uuid.MustParse(shopID), TransactionType: entity.WalletTxSaleCredit,
 			Status: entity.WalletTxCompleted, AmountCents: gross, GrossAmountCents: &gross,
 			ReferenceType: &refType, ReferenceID: &proofID,
 		}, nil)
 	escrowRepo.EXPECT().FindByID(ctx, escrowID).
-		Return(&entity.EscrowAccount{ID: escrowID, Status: entity.EscrowAccountDisputed}, nil)
+		Return(&entity.EscrowAccount{ID: uuid.MustParse(escrowID), Status: entity.EscrowAccountDisputed}, nil)
 	s := &EscrowAutoReleaseScheduler{
 		escrowRepo: escrowRepo, walletTxnRepo: ledgerRepo, txManager: manager, logger: zerolog.Nop(),
 	}

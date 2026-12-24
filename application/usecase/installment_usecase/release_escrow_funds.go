@@ -73,6 +73,10 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 		return nil, fmt.Errorf("commande introuvable: %w", err)
 	}
 	shopID := order.ShopID
+	shopUUID, err := uuid.Parse(shopID)
+	if err != nil {
+		return nil, fmt.Errorf("shop_id invalide sur la commande %s: %w", orderID, err)
+	}
 
 	// 2. 🛡️ P1 FIX : Taux commission dynamique via commissionRateRepo
 	// Fallback audité à 5% (500 bps) si le repo est indisponible ou aucun taux actif n'est trouvé.
@@ -110,7 +114,7 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 		walletRepoTx = withTX.WithTX(tx)
 	}
 
-	wallet, err := walletRepoTx.FindByShopIDForUpdate(ctx, shopID)
+	wallet, err := walletRepoTx.FindByShopIDForUpdate(ctx, shopUUID)
 	if err != nil {
 		return nil, fmt.Errorf("portefeuille marchand introuvable: %w", err)
 	}
@@ -190,7 +194,7 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 			balanceAfterCommission := wallet.BalanceCents + swept
 			commTxn := &entity.WalletTransaction{
 				ID:                uuid.New().String(),
-				ShopID:            shopID,
+				ShopID:            shopUUID,
 				TransactionType:   entity.WalletTxCommissionDebit,
 				AmountCents:       -commissionCents,
 				BalanceAfterCents: balanceAfterCommission,
@@ -218,7 +222,7 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 			)
 			sweepTxn := &entity.WalletTransaction{
 				ID:                uuid.New().String(),
-				ShopID:            shopID,
+				ShopID:            shopUUID,
 				TransactionType:   entity.WalletTxDebtSweep,
 				AmountCents:       -swept,
 				BalanceAfterCents: wallet.BalanceCents,

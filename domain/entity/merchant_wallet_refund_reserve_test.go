@@ -4,21 +4,23 @@ import (
 	"math"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
 func TestWalletRefundReserveAvailable(t *testing.T) {
+	shopID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 	for _, tc := range []struct {
 		name string
 		w    MerchantWallet
 		want int64
 	}{
-		{"separate pools and debt", MerchantWallet{BalanceCents: 1000, HeldCents: 300, RefundReservedCents: 400, DebtCents: 100}, 200},
-		{"all funds reserved", MerchantWallet{BalanceCents: 1000, HeldCents: 300, RefundReservedCents: 700}, 0},
-		{"negative balance", MerchantWallet{BalanceCents: math.MinInt64, HeldCents: 10, RefundReservedCents: 1}, 0},
-		{"overflowing pools", MerchantWallet{BalanceCents: math.MaxInt64, HeldCents: math.MaxInt64, RefundReservedCents: 1, DebtCents: math.MaxInt64}, 0},
-		{"invalid reserve", MerchantWallet{BalanceCents: 1000, RefundReservedCents: -1}, 0},
-		{"invalid debt", MerchantWallet{BalanceCents: 1000, DebtCents: -1}, 0},
+		{"separate pools and debt", MerchantWallet{ShopID: shopID, BalanceCents: 1000, HeldCents: 300, RefundReservedCents: 400, DebtCents: 100}, 200},
+		{"all funds reserved", MerchantWallet{ShopID: shopID, BalanceCents: 1000, HeldCents: 300, RefundReservedCents: 700}, 0},
+		{"negative balance", MerchantWallet{ShopID: shopID, BalanceCents: math.MinInt64, HeldCents: 10, RefundReservedCents: 1}, 0},
+		{"overflowing pools", MerchantWallet{ShopID: shopID, BalanceCents: math.MaxInt64, HeldCents: math.MaxInt64, RefundReservedCents: 1, DebtCents: math.MaxInt64}, 0},
+		{"invalid reserve", MerchantWallet{ShopID: shopID, BalanceCents: 1000, RefundReservedCents: -1}, 0},
+		{"invalid debt", MerchantWallet{ShopID: shopID, BalanceCents: 1000, DebtCents: -1}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, tc.w.AvailableCents())
@@ -27,7 +29,8 @@ func TestWalletRefundReserveAvailable(t *testing.T) {
 }
 
 func TestWalletRefundReserveCannotBeSpentOrReleasedAsOrdinaryHold(t *testing.T) {
-	w := MerchantWallet{ShopID: "shop", BalanceCents: 1000, HeldCents: 300, RefundReservedCents: 400, MaxNegativeBalanceCents: -1000}
+	shopID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	w := MerchantWallet{ShopID: shopID, BalanceCents: 1000, HeldCents: 300, RefundReservedCents: 400, MaxNegativeBalanceCents: -1000}
 	before := w
 	require.Error(t, w.RequestPayout(301))
 	require.Error(t, w.Debit(301))
@@ -55,7 +58,8 @@ func TestWalletRefundReserveCannotBeSpentOrReleasedAsOrdinaryHold(t *testing.T) 
 }
 
 func TestWalletRefundReserveClawbackUsesDebtForShortfall(t *testing.T) {
-	w := MerchantWallet{BalanceCents: 1000, HeldCents: 300, RefundReservedCents: 400, DebtCents: 100}
+	shopID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	w := MerchantWallet{ShopID: shopID, BalanceCents: 1000, HeldCents: 300, RefundReservedCents: 400, DebtCents: 100}
 	fromBalance, toDebt, err := w.ApplyClawbackToDebt(500)
 	require.NoError(t, err)
 	require.Equal(t, int64(200), fromBalance)

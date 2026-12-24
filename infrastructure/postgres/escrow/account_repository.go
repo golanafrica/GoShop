@@ -8,6 +8,8 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
+
+	"github.com/google/uuid"
 )
 
 // EscrowAccountRepositoryInfrastructure implémente repository.EscrowAccountRepository
@@ -62,7 +64,7 @@ func (r *EscrowAccountRepositoryInfrastructure) getShopID(ctx context.Context) (
 // scanAccount scanne une ligne dans une entité EscrowAccount
 func (r *EscrowAccountRepositoryInfrastructure) scanAccount(row *sql.Row) (*entity.EscrowAccount, error) {
 	account := &entity.EscrowAccount{}
-	var orderID, creditContractID, tontineGroupID sql.NullString
+	var orderID, creditContractID, tontineGroupID uuid.NullUUID
 	var fundsReleasedAt sql.NullTime
 
 	err := row.Scan(
@@ -89,13 +91,16 @@ func (r *EscrowAccountRepositoryInfrastructure) scanAccount(row *sql.Row) (*enti
 	}
 
 	if orderID.Valid {
-		account.OrderID = &orderID.String
+		id := orderID.UUID
+		account.OrderID = &id
 	}
 	if creditContractID.Valid {
-		account.CreditContractID = &creditContractID.String
+		id := creditContractID.UUID
+		account.CreditContractID = &id
 	}
 	if tontineGroupID.Valid {
-		account.TontineGroupID = &tontineGroupID.String
+		id := tontineGroupID.UUID
+		account.TontineGroupID = &id
 	}
 	if fundsReleasedAt.Valid {
 		account.FundsReleasedAt = &fundsReleasedAt.Time
@@ -115,7 +120,7 @@ func (r *EscrowAccountRepositoryInfrastructure) scanAccounts(ctx context.Context
 	var accounts []*entity.EscrowAccount
 	for rows.Next() {
 		account := &entity.EscrowAccount{}
-		var orderID, creditContractID, tontineGroupID sql.NullString
+		var orderID, creditContractID, tontineGroupID uuid.NullUUID
 		var fundsReleasedAt sql.NullTime
 
 		err := rows.Scan(
@@ -138,13 +143,16 @@ func (r *EscrowAccountRepositoryInfrastructure) scanAccounts(ctx context.Context
 		}
 
 		if orderID.Valid {
-			account.OrderID = &orderID.String
+			id := orderID.UUID
+			account.OrderID = &id
 		}
 		if creditContractID.Valid {
-			account.CreditContractID = &creditContractID.String
+			id := creditContractID.UUID
+			account.CreditContractID = &id
 		}
 		if tontineGroupID.Valid {
-			account.TontineGroupID = &tontineGroupID.String
+			id := tontineGroupID.UUID
+			account.TontineGroupID = &id
 		}
 		if fundsReleasedAt.Valid {
 			account.FundsReleasedAt = &fundsReleasedAt.Time

@@ -235,11 +235,12 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 
 		// Créer l'escrow si le montant net est > 0
 		if netAmountCents > 0 && uc.escrowRepo != nil {
-			orderIDStr := req.OrderID
+			orderID := orderUUID
 			now := time.Now().UTC()
 
 			escrow := &entity.EscrowAccount{
-				OrderID:             &orderIDStr,
+				ShopID:              shop.ID,
+				OrderID:             &orderID,
 				SourceType:          entity.EscrowSourceOrder,
 				TotalAmountCents:    grossAmountCents,
 				ReleasedAmountCents: 0,
@@ -261,10 +262,10 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 					newPayment.Metadata = make(map[string]interface{})
 				}
 				newPayment.Metadata["escrow_created"] = true
-				newPayment.Metadata["escrow_id"] = escrow.ID
+				newPayment.Metadata["escrow_id"] = escrow.ID.String()
 
 				logger.Info().
-					Str("escrow_id", escrow.ID).
+					Str("escrow_id", escrow.ID.String()).
 					Int64("gross_amount", grossAmountCents).
 					Int64("provider_fees", providerFeesCents).
 					Int64("commission", commissionCents).

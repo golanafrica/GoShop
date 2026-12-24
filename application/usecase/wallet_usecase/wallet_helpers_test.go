@@ -99,11 +99,12 @@ func simulateSuccessfulCredit(
 		Return(nil, sql.ErrNoRows).
 		AnyTimes()
 
-	wallet := entity.NewMerchantWallet(shopID)
+	shopUUID := uuid.MustParse(shopID)
+	wallet := entity.NewMerchantWallet(shopUUID)
 	wallet.BalanceCents = 50000
 
 	// ✅ CORRECTION : Utilisation de FindByShopIDForUpdate
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopUUID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	txnRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
 }
@@ -123,11 +124,12 @@ func simulateSuccessfulDebit(
 	walletRepo.EXPECT().WithTX(mockTx).Return(walletRepo).AnyTimes()
 	txnRepo.EXPECT().WithTX(mockTx).Return(txnRepo).AnyTimes()
 
-	wallet := entity.NewMerchantWallet(shopID)
+	shopUUID := uuid.MustParse(shopID)
+	wallet := entity.NewMerchantWallet(shopUUID)
 	wallet.BalanceCents = 100000
 
 	// ✅ CORRECTION : Utilisation de FindByShopIDForUpdate
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopUUID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	txnRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
 }
@@ -368,8 +370,9 @@ func TestFreezeAccountUsecase_FreezeForNegativeBalance_Success(t *testing.T) {
 
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), shopID).Return(nil, nil)
 
-	wallet := entity.NewMerchantWallet(shopID)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
+	shopUUID := uuid.MustParse(shopID)
+	wallet := entity.NewMerchantWallet(shopUUID)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopUUID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 
 	freezeRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -411,8 +414,9 @@ func TestFreezeAccountUsecase_FreezeForUnpaidCommission_Success(t *testing.T) {
 
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), shopID).Return(nil, nil)
 
-	wallet := entity.NewMerchantWallet(shopID)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
+	shopUUID := uuid.MustParse(shopID)
+	wallet := entity.NewMerchantWallet(shopUUID)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopUUID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 
 	freezeRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -454,8 +458,9 @@ func TestFreezeAccountUsecase_FreezeForFraud_Success(t *testing.T) {
 
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), shopID).Return(nil, nil)
 
-	wallet := entity.NewMerchantWallet(shopID)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
+	shopUUID := uuid.MustParse(shopID)
+	wallet := entity.NewMerchantWallet(shopUUID)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopUUID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 
 	freezeRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -497,8 +502,9 @@ func TestFreezeAccountUsecase_FreezeByAdmin_Success(t *testing.T) {
 
 	freezeRepo.EXPECT().FindActiveByShopID(gomock.Any(), shopID).Return(nil, nil)
 
-	wallet := entity.NewMerchantWallet(shopID)
-	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopID).Return(wallet, nil)
+	shopUUID := uuid.MustParse(shopID)
+	wallet := entity.NewMerchantWallet(shopUUID)
+	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopUUID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 
 	freezeRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(

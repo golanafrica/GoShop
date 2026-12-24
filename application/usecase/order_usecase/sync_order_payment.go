@@ -272,8 +272,8 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 
 		orderIDStr := req.OrderID
 		escrow := &entity.EscrowAccount{
-			ID:                  uuid.New().String(),
-			OrderID:             &orderIDStr,
+			ID:                  uuid.New(),
+			OrderID:             &orderUUID,
 			SourceType:          entity.EscrowSourceOrder,
 			TotalAmountCents:    settlement.EscrowTotalCents,
 			CommissionCents:     settlement.CommissionCents,
@@ -346,6 +346,11 @@ func (uc *SyncOrderPaymentUsecase) repairMissingEscrow(
 ) error {
 	logger := zerolog.Ctx(ctx)
 
+	orderUUID, err := uuid.Parse(order.ID)
+	if err != nil {
+		return fmt.Errorf("invalid order ID during repair: %w", err)
+	}
+
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin repair tx: %w", err)
@@ -373,8 +378,8 @@ func (uc *SyncOrderPaymentUsecase) repairMissingEscrow(
 	// ✅ FIX : order.ID est déjà un string, pas besoin de .String()
 	orderIDStr := order.ID
 	escrow := &entity.EscrowAccount{
-		ID:                  uuid.New().String(),
-		OrderID:             &orderIDStr,
+		ID:                  uuid.New(),
+		OrderID:             &orderUUID,
 		SourceType:          entity.EscrowSourceOrder,
 		TotalAmountCents:    settlement.EscrowTotalCents,
 		CommissionCents:     settlement.CommissionCents,
@@ -407,7 +412,7 @@ func (uc *SyncOrderPaymentUsecase) repairMissingEscrow(
 
 	logger.Info().
 		Str("order_id", orderIDStr).
-		Str("escrow_id", escrow.ID).
+		Str("escrow_id", escrow.ID.String()).
 		Msg("Missing escrow repaired successfully")
 
 	return nil

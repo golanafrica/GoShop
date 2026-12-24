@@ -8,6 +8,7 @@ import (
 	"Goshop/application/dto/reconciliation_dto"
 	"Goshop/domain/repository"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 )
 
@@ -31,8 +32,13 @@ func NewReconciliationUsecase(
 
 // CheckShop vérifie la cohérence financière d'un shop spécifique via un snapshot atomique
 func (uc *ReconciliationUsecase) CheckShop(ctx context.Context, shopID string) (*reconciliation_dto.ShopReconciliationResponse, error) {
+	shopUUID, err := uuid.Parse(shopID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid shop ID: %w", err)
+	}
+
 	// 🆕 PR-D FIX : Utilisation du snapshot atomique pour éviter les race conditions
-	snapshot, err := uc.walletRepo.GetReconciliationSnapshot(ctx, shopID)
+	snapshot, err := uc.walletRepo.GetReconciliationSnapshot(ctx, shopUUID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get reconciliation snapshot: %w", err)
 	}

@@ -104,9 +104,9 @@ func TestProcessPayoutWebhookUsecase_PayoutFailed_UniqueConflict_MismatchedWinne
 	withdrawalRepo.EXPECT().Update(ctx, gomock.Any()).Return(nil)
 
 	walletRepo.EXPECT().WithTX(mockTx).Return(walletRepo).AnyTimes()
-	wallet := entity.NewMerchantWallet(shopID.String())
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.BalanceCents = 50000
-	walletRepo.EXPECT().FindByShopIDForUpdate(ctx, shopID.String()).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(ctx, shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(ctx, gomock.Any()).Return(nil)
 
 	txnRepo.EXPECT().WithTX(mockTx).Return(txnRepo).AnyTimes()
@@ -117,7 +117,7 @@ func TestProcessPayoutWebhookUsecase_PayoutFailed_UniqueConflict_MismatchedWinne
 
 	wrongTxn := &entity.WalletTransaction{
 		ID:          "wrong-txn-id",
-		ShopID:      shopID.String(),
+		ShopID:      shopID,
 		AmountCents: 99999,
 		Status:      entity.WalletTxCompleted,
 	}
@@ -165,9 +165,9 @@ func TestProcessPayoutWebhookUsecase_PayoutFailed_UniqueConflict_CorrectWinner(t
 	withdrawalRepo.EXPECT().Update(ctx, gomock.Any()).Return(nil)
 
 	walletRepo.EXPECT().WithTX(mockTx).Return(walletRepo).AnyTimes()
-	wallet := entity.NewMerchantWallet(shopID.String())
+	wallet := entity.NewMerchantWallet(shopID)
 	wallet.BalanceCents = 50000
-	walletRepo.EXPECT().FindByShopIDForUpdate(ctx, shopID.String()).Return(wallet, nil)
+	walletRepo.EXPECT().FindByShopIDForUpdate(ctx, shopID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(ctx, gomock.Any()).Return(nil)
 
 	txnRepo.EXPECT().WithTX(mockTx).Return(txnRepo).AnyTimes()
@@ -178,7 +178,7 @@ func TestProcessPayoutWebhookUsecase_PayoutFailed_UniqueConflict_CorrectWinner(t
 
 	correctTxn := &entity.WalletTransaction{
 		ID:          "correct-txn-id",
-		ShopID:      shopID.String(),
+		ShopID:      shopID,
 		AmountCents: 10000,
 		Status:      entity.WalletTxCompleted,
 	}
@@ -189,7 +189,6 @@ func TestProcessPayoutWebhookUsecase_PayoutFailed_UniqueConflict_CorrectWinner(t
 
 	assert.NoError(t, err)
 }
-
 
 func TestProcessPayoutWebhook_ConflictingOutcomes(t *testing.T) {
 	tests := []struct {

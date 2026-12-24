@@ -67,9 +67,10 @@ func createSyncTestPayment(orderID uuid.UUID, shopID uuid.UUID, status entity.Pa
 
 func createSyncTestEscrow(orderID string) *entity.EscrowAccount {
 	now := time.Now().UTC()
+	orderUUID := uuid.MustParse(orderID)
 	return &entity.EscrowAccount{
-		ID:                  uuid.New().String(),
-		OrderID:             &orderID,
+		ID:                  uuid.New(),
+		OrderID:             &orderUUID,
 		SourceType:          entity.EscrowSourceOrder,
 		TotalAmountCents:    50000,
 		CommissionCents:     1250,

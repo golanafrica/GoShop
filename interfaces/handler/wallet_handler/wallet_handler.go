@@ -41,7 +41,7 @@ type WalletResponse struct {
 	BalanceFormatted        string `json:"balance_formatted"`
 	HeldCents               int64  `json:"held_cents"`
 	HeldFormatted           string `json:"held_formatted"`
-	RefundReservedCents     int64 `json:"refund_reserved_cents"`
+	RefundReservedCents     int64  `json:"refund_reserved_cents"`
 	RefundReservedFormatted string `json:"refund_reserved_formatted"`
 	AvailableCents          int64  `json:"available_cents"`
 	AvailableFormatted      string `json:"available_formatted"`
@@ -132,7 +132,7 @@ func (h *WalletHandler) GetWallet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response := WalletResponse{
-		ShopID:                  wallet.ShopID,
+		ShopID:                  wallet.ShopID.String(),
 		BalanceCents:            wallet.BalanceCents,
 		BalanceFormatted:        formatMoney(wallet.BalanceCents),
 		HeldCents:               wallet.HeldCents,

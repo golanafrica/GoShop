@@ -12,7 +12,8 @@ import (
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
 
-	"github.com/lib/pq" // 🆕 PR-C FIX : Pour la détection robuste des codes d'erreur PostgreSQL
+	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 // ============================================================
@@ -57,15 +58,14 @@ func (r *MerchantWalletRepositoryInfrastructure) execContext(ctx context.Context
 	return r.db.ExecContext(ctx, query, args...)
 }
 
-func (r *MerchantWalletRepositoryInfrastructure) getShopID(ctx context.Context) (string, error) {
+func (r *MerchantWalletRepositoryInfrastructure) getShopID(ctx context.Context) (uuid.UUID, error) {
 	shop, err := tenant.FromContext(ctx)
 	if err != nil {
-		return "", fmt.Errorf("multi-tenant: %w", err)
+		return uuid.Nil, fmt.Errorf("multi-tenant: %w", err)
 	}
-	return shop.ID.String(), nil
+	return shop.ID, nil
 }
 
-// Le compteur de réserve de remboursement est uniquement écrit par la migration 081.
 const merchantWalletSelectCols = `
 	shop_id, balance_cents, held_cents, refund_reserved_cents, debt_cents, is_frozen, frozen_at, frozen_reason, frozen_until,
 	max_negative_balance_cents,
@@ -208,7 +208,7 @@ func (r *MerchantWalletRepositoryInfrastructure) Create(ctx context.Context, wal
 	return nil
 }
 
-func (r *MerchantWalletRepositoryInfrastructure) FindByShopID(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
+func (r *MerchantWalletRepositoryInfrastructure) FindByShopID(ctx context.Context, shopID uuid.UUID) (*entity.MerchantWallet, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return nil, err
@@ -220,7 +220,7 @@ func (r *MerchantWalletRepositoryInfrastructure) FindByShopID(ctx context.Contex
 	return r.scanWallet(r.queryRowContext(ctx, query, shopID))
 }
 
-func (r *MerchantWalletRepositoryInfrastructure) FindByShopIDForUpdate(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
+func (r *MerchantWalletRepositoryInfrastructure) FindByShopIDForUpdate(ctx context.Context, shopID uuid.UUID) (*entity.MerchantWallet, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return nil, err
@@ -242,7 +242,7 @@ func (r *MerchantWalletRepositoryInfrastructure) FindFrozen(ctx context.Context)
 	return r.scanWallets(ctx, query)
 }
 
-func (r *MerchantWalletRepositoryInfrastructure) FindFrozenByShopID(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
+func (r *MerchantWalletRepositoryInfrastructure) FindFrozenByShopID(ctx context.Context, shopID uuid.UUID) (*entity.MerchantWallet, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return nil, err
@@ -347,8 +347,7 @@ func (r *MerchantWalletRepositoryInfrastructure) CountNegativeBalance(ctx contex
 	return count, nil
 }
 
-// Le ledger mesure les variations effectives de balance_cents, jamais le montant brut.
-func (r *MerchantWalletRepositoryInfrastructure) GetLedgerSum(ctx context.Context, shopID string) (*repository.LedgerSum, error) {
+func (r *MerchantWalletRepositoryInfrastructure) GetLedgerSum(ctx context.Context, shopID uuid.UUID) (*repository.LedgerSum, error) {
 	query := `
 		SELECT
 			COALESCE(SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END), 0) as total_credits,
@@ -415,7 +414,7 @@ func (r *MerchantWalletRepositoryInfrastructure) Update(ctx context.Context, wal
 	return nil
 }
 
-func (r *MerchantWalletRepositoryInfrastructure) UpdateBalance(ctx context.Context, shopID string, balanceCents int64) error {
+func (r *MerchantWalletRepositoryInfrastructure) UpdateBalance(ctx context.Context, shopID uuid.UUID, balanceCents int64) error {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return err
@@ -438,7 +437,7 @@ func (r *MerchantWalletRepositoryInfrastructure) UpdateBalance(ctx context.Conte
 	return nil
 }
 
-func (r *MerchantWalletRepositoryInfrastructure) UpdateHeld(ctx context.Context, shopID string, heldCents int64) error {
+func (r *MerchantWalletRepositoryInfrastructure) UpdateHeld(ctx context.Context, shopID uuid.UUID, heldCents int64) error {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return err
@@ -464,9 +463,7 @@ func (r *MerchantWalletRepositoryInfrastructure) UpdateHeld(ctx context.Context,
 	return nil
 }
 
-// ⚠️ CORRECTION P0 : ReleaseHeld ne modifie QUE held_cents.
-// held_cents fait déjà partie de balance_cents. L'incrémenter créerait de l'argent artificiel.
-func (r *MerchantWalletRepositoryInfrastructure) ReleaseHeld(ctx context.Context, shopID string, amountCents int64) error {
+func (r *MerchantWalletRepositoryInfrastructure) ReleaseHeld(ctx context.Context, shopID uuid.UUID, amountCents int64) error {
 	query := `
 		UPDATE merchant_wallets
 		SET held_cents = held_cents - $1,
@@ -485,7 +482,7 @@ func (r *MerchantWalletRepositoryInfrastructure) ReleaseHeld(ctx context.Context
 	return nil
 }
 
-func (r *MerchantWalletRepositoryInfrastructure) Freeze(ctx context.Context, shopID string, reason string, details string) error {
+func (r *MerchantWalletRepositoryInfrastructure) Freeze(ctx context.Context, shopID uuid.UUID, reason string, details string) error {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return err
@@ -511,7 +508,7 @@ func (r *MerchantWalletRepositoryInfrastructure) Freeze(ctx context.Context, sho
 	return nil
 }
 
-func (r *MerchantWalletRepositoryInfrastructure) Unfreeze(ctx context.Context, shopID string) error {
+func (r *MerchantWalletRepositoryInfrastructure) Unfreeze(ctx context.Context, shopID uuid.UUID) error {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return err
@@ -595,18 +592,18 @@ func (r *WalletTransactionRepositoryInfrastructure) execContext(ctx context.Cont
 	return r.db.ExecContext(ctx, query, args...)
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) getShopID(ctx context.Context) (string, error) {
+func (r *WalletTransactionRepositoryInfrastructure) getShopID(ctx context.Context) (uuid.UUID, error) {
 	shop, err := tenant.FromContext(ctx)
 	if err != nil {
-		return "", fmt.Errorf("multi-tenant: %w", err)
+		return uuid.Nil, fmt.Errorf("multi-tenant: %w", err)
 	}
-	return shop.ID.String(), nil
+	return shop.ID, nil
 }
 
 func (r *WalletTransactionRepositoryInfrastructure) scanTransaction(row *sql.Row) (*entity.WalletTransaction, error) {
 	txn := &entity.WalletTransaction{}
 	var referenceType, referenceID, description sql.NullString
-	var grossAmountCents sql.NullInt64 // 🆕 PR-C FIX
+	var grossAmountCents sql.NullInt64
 
 	err := row.Scan(
 		&txn.ID, &txn.ShopID, &txn.TransactionType, &txn.AmountCents, &grossAmountCents, &txn.BalanceAfterCents,
@@ -644,7 +641,7 @@ func (r *WalletTransactionRepositoryInfrastructure) scanTransactions(ctx context
 	for rows.Next() {
 		txn := &entity.WalletTransaction{}
 		var referenceType, referenceID, description sql.NullString
-		var grossAmountCents sql.NullInt64 // 🆕 PR-C FIX
+		var grossAmountCents sql.NullInt64
 
 		err := rows.Scan(
 			&txn.ID, &txn.ShopID, &txn.TransactionType, &txn.AmountCents, &grossAmountCents, &txn.BalanceAfterCents,
@@ -720,7 +717,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByID(ctx context.Context
 	return r.scanTransaction(r.queryRowContext(ctx, query, id, shopID))
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) FindByShopID(ctx context.Context, shopID string) ([]*entity.WalletTransaction, error) {
+func (r *WalletTransactionRepositoryInfrastructure) FindByShopID(ctx context.Context, shopID uuid.UUID) ([]*entity.WalletTransaction, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return nil, err
@@ -736,7 +733,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByShopID(ctx context.Con
 	return r.scanTransactions(ctx, query, shopID)
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) FindByShopIDPaginated(ctx context.Context, shopID string, limit, offset int) ([]*entity.WalletTransaction, error) {
+func (r *WalletTransactionRepositoryInfrastructure) FindByShopIDPaginated(ctx context.Context, shopID uuid.UUID, limit, offset int) ([]*entity.WalletTransaction, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return nil, err
@@ -765,7 +762,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByType(ctx context.Conte
 	return r.scanTransactions(ctx, query, shopID, txType)
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) FindByShopIDAndType(ctx context.Context, shopID string, txType entity.WalletTransactionType) ([]*entity.WalletTransaction, error) {
+func (r *WalletTransactionRepositoryInfrastructure) FindByShopIDAndType(ctx context.Context, shopID uuid.UUID, txType entity.WalletTransactionType) ([]*entity.WalletTransaction, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return nil, err
@@ -794,7 +791,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByStatus(ctx context.Con
 	return r.scanTransactions(ctx, query, shopID, status)
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) FindByDateRange(ctx context.Context, shopID string, startDate, endDate time.Time) ([]*entity.WalletTransaction, error) {
+func (r *WalletTransactionRepositoryInfrastructure) FindByDateRange(ctx context.Context, shopID uuid.UUID, startDate, endDate time.Time) ([]*entity.WalletTransaction, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return nil, err
@@ -825,7 +822,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindByReferenceID(ctx contex
 	return r.scanTransaction(r.queryRowContext(ctx, query, shopID, refType, refID))
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) FindCreditsByShopID(ctx context.Context, shopID string) ([]*entity.WalletTransaction, error) {
+func (r *WalletTransactionRepositoryInfrastructure) FindCreditsByShopID(ctx context.Context, shopID uuid.UUID) ([]*entity.WalletTransaction, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return nil, err
@@ -841,7 +838,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindCreditsByShopID(ctx cont
 	return r.scanTransactions(ctx, query, shopID)
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) FindDebitsByShopID(ctx context.Context, shopID string) ([]*entity.WalletTransaction, error) {
+func (r *WalletTransactionRepositoryInfrastructure) FindDebitsByShopID(ctx context.Context, shopID uuid.UUID) ([]*entity.WalletTransaction, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return nil, err
@@ -883,7 +880,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindFailedTransactions(ctx c
 	return r.scanTransactions(ctx, query, shopID)
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) FindRecent(ctx context.Context, shopID string, limit int) ([]*entity.WalletTransaction, error) {
+func (r *WalletTransactionRepositoryInfrastructure) FindRecent(ctx context.Context, shopID uuid.UUID, limit int) ([]*entity.WalletTransaction, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return nil, err
@@ -899,7 +896,7 @@ func (r *WalletTransactionRepositoryInfrastructure) FindRecent(ctx context.Conte
 	return r.scanTransactions(ctx, query, shopID, limit)
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) CountByShopID(ctx context.Context, shopID string) (int, error) {
+func (r *WalletTransactionRepositoryInfrastructure) CountByShopID(ctx context.Context, shopID uuid.UUID) (int, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return 0, err
@@ -915,7 +912,7 @@ func (r *WalletTransactionRepositoryInfrastructure) CountByShopID(ctx context.Co
 	return count, nil
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) CountByShopIDAndType(ctx context.Context, shopID string, txType entity.WalletTransactionType) (int, error) {
+func (r *WalletTransactionRepositoryInfrastructure) CountByShopIDAndType(ctx context.Context, shopID uuid.UUID, txType entity.WalletTransactionType) (int, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return 0, err
@@ -933,7 +930,7 @@ func (r *WalletTransactionRepositoryInfrastructure) CountByShopIDAndType(ctx con
 	return count, nil
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) SumCreditsByShopID(ctx context.Context, shopID string) (int64, error) {
+func (r *WalletTransactionRepositoryInfrastructure) SumCreditsByShopID(ctx context.Context, shopID uuid.UUID) (int64, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return 0, err
@@ -951,7 +948,7 @@ func (r *WalletTransactionRepositoryInfrastructure) SumCreditsByShopID(ctx conte
 	return total, nil
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) SumDebitsByShopID(ctx context.Context, shopID string) (int64, error) {
+func (r *WalletTransactionRepositoryInfrastructure) SumDebitsByShopID(ctx context.Context, shopID uuid.UUID) (int64, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return 0, err
@@ -969,7 +966,7 @@ func (r *WalletTransactionRepositoryInfrastructure) SumDebitsByShopID(ctx contex
 	return total, nil
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) SumCreditsByDateRange(ctx context.Context, shopID string, startDate, endDate time.Time) (int64, error) {
+func (r *WalletTransactionRepositoryInfrastructure) SumCreditsByDateRange(ctx context.Context, shopID uuid.UUID, startDate, endDate time.Time) (int64, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return 0, err
@@ -988,7 +985,7 @@ func (r *WalletTransactionRepositoryInfrastructure) SumCreditsByDateRange(ctx co
 	return total, nil
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) SumDebitsByDateRange(ctx context.Context, shopID string, startDate, endDate time.Time) (int64, error) {
+func (r *WalletTransactionRepositoryInfrastructure) SumDebitsByDateRange(ctx context.Context, shopID uuid.UUID, startDate, endDate time.Time) (int64, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return 0, err
@@ -1007,7 +1004,7 @@ func (r *WalletTransactionRepositoryInfrastructure) SumDebitsByDateRange(ctx con
 	return total, nil
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) SumCreditsByType(ctx context.Context, shopID string, txType entity.WalletTransactionType) (int64, error) {
+func (r *WalletTransactionRepositoryInfrastructure) SumCreditsByType(ctx context.Context, shopID uuid.UUID, txType entity.WalletTransactionType) (int64, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return 0, err
@@ -1026,7 +1023,7 @@ func (r *WalletTransactionRepositoryInfrastructure) SumCreditsByType(ctx context
 	return total, nil
 }
 
-func (r *WalletTransactionRepositoryInfrastructure) SumDebitsByType(ctx context.Context, shopID string, txType entity.WalletTransactionType) (int64, error) {
+func (r *WalletTransactionRepositoryInfrastructure) SumDebitsByType(ctx context.Context, shopID uuid.UUID, txType entity.WalletTransactionType) (int64, error) {
 	currentShopID, err := r.getShopID(ctx)
 	if err != nil {
 		return 0, err
@@ -1070,7 +1067,7 @@ func (r *WalletTransactionRepositoryInfrastructure) UpdateStatus(ctx context.Con
 // ADMIN (bypass tenant)
 // ============================================================
 
-func (r *MerchantWalletRepositoryInfrastructure) FindByShopIDForUpdateAdmin(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
+func (r *MerchantWalletRepositoryInfrastructure) FindByShopIDForUpdateAdmin(ctx context.Context, shopID uuid.UUID) (*entity.MerchantWallet, error) {
 	query := `SELECT ` + merchantWalletSelectCols + ` FROM merchant_wallets WHERE shop_id = $1 FOR UPDATE`
 	return r.scanWallet(r.queryRowContext(ctx, query, shopID))
 }
@@ -1174,7 +1171,6 @@ func (r *WalletTransactionRepositoryInfrastructure) CreateAdmin(ctx context.Cont
 	return nil
 }
 
-// FindByReferenceIDAdmin — sans filtre tenant (scheduler / system)
 func (r *WalletTransactionRepositoryInfrastructure) FindByReferenceIDAdmin(
 	ctx context.Context,
 	refType string,
@@ -1241,7 +1237,6 @@ func (r *MerchantWalletRepositoryInfrastructure) FindGracePeriodExpiredPaginated
 // HELPERS D'ERREUR
 // ============================================================
 
-// isUniqueViolation détecte une violation de contrainte unique (23505) de manière robuste.
 func isUniqueViolation(err error) bool {
 	if err == nil {
 		return false
@@ -1250,7 +1245,6 @@ func isUniqueViolation(err error) bool {
 	if errors.As(err, &pqErr) {
 		return pqErr.Code == "23505"
 	}
-	// Fallback de sécurité si l'erreur est enveloppée différemment
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "duplicate key") ||
 		strings.Contains(msg, "unique constraint") ||
@@ -1258,17 +1252,13 @@ func isUniqueViolation(err error) bool {
 		strings.Contains(msg, "23505")
 }
 
-// ✅ P0-03 FIX : GetReconciliationSnapshot récupère le wallet et le ledger en une seule opération cohérente.
-// On utilise UNIQUEMENT t.amount_cents pour les crédits, car c'est la variation réelle appliquée au solde.
-// L'ancien usage de gross_amount_cents créait un écart artificiel lors des debt_sweeps.
-func (r *MerchantWalletRepositoryInfrastructure) GetReconciliationSnapshot(ctx context.Context, shopID string) (*repository.ReconciliationSnapshot, error) {
+func (r *MerchantWalletRepositoryInfrastructure) GetReconciliationSnapshot(ctx context.Context, shopID uuid.UUID) (*repository.ReconciliationSnapshot, error) {
 	query := `
 		SELECT
 			COALESCE(w.balance_cents, 0) as wallet_balance,
 			COALESCE(w.held_cents, 0) as wallet_held,
 			COALESCE(w.refund_reserved_cents, 0) as wallet_refund_reserved,
 			COALESCE(w.debt_cents, 0) as wallet_debt,
-			-- ✅ FIX : Utiliser t.amount_cents (variation réelle du solde) au lieu de gross_amount_cents
 			COALESCE(SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents ELSE 0 END), 0) as ledger_credits,
 			COALESCE(SUM(CASE WHEN t.amount_cents < 0 THEN t.amount_cents ELSE 0 END), 0) as ledger_debits,
 			CASE WHEN w.shop_id IS NOT NULL THEN true ELSE false END as wallet_exists
@@ -1292,7 +1282,6 @@ func (r *MerchantWalletRepositoryInfrastructure) GetReconciliationSnapshot(ctx c
 	)
 
 	if err != nil {
-		// ✅ Si le wallet n'existe pas, on retourne un snapshot à zéro au lieu d'une erreur.
 		if errors.Is(err, sql.ErrNoRows) {
 			return &repository.ReconciliationSnapshot{
 				WalletExists:  false,

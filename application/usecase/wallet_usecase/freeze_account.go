@@ -127,7 +127,7 @@ func (uc *FreezeAccountUsecase) Execute(ctx context.Context, req *FreezeAccountR
 	}
 
 	// 5. 🛡️ SÉCURITÉ : Récupérer le wallet avec verrouillage (FOR UPDATE)
-	wallet, err := uc.walletRepo.WithTX(tx).FindByShopIDForUpdate(ctx, req.ShopID)
+	wallet, err := uc.walletRepo.WithTX(tx).FindByShopIDForUpdate(ctx, shop.ID)
 	if err != nil {
 		logger.Error().Err(err).Msg("Failed to find wallet")
 		return nil, fmt.Errorf("failed to find wallet: %w", err)
@@ -319,7 +319,7 @@ func (uc *UnfreezeAccountUsecase) Execute(ctx context.Context, req *UnfreezeAcco
 	}
 
 	// 5. 🛡️ SÉCURITÉ : Récupérer le wallet avec verrouillage (FOR UPDATE)
-	wallet, err := uc.walletRepo.WithTX(tx).FindByShopIDForUpdate(ctx, req.ShopID)
+	wallet, err := uc.walletRepo.WithTX(tx).FindByShopIDForUpdate(ctx, shop.ID)
 	if err != nil {
 		logger.Error().Err(err).Msg("Failed to find wallet")
 		return nil, fmt.Errorf("failed to find wallet: %w", err)
@@ -364,7 +364,7 @@ func (uc *UnfreezeAccountUsecase) Execute(ctx context.Context, req *UnfreezeAcco
 
 		txn := &entity.WalletTransaction{
 			ID:                transactionID,
-			ShopID:            req.ShopID,
+			ShopID:            shop.ID,
 			TransactionType:   entity.WalletTxUnfreezeDeposit,
 			AmountCents:       req.DepositAmountCents,
 			BalanceAfterCents: wallet.BalanceCents,

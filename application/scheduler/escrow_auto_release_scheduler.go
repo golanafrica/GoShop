@@ -195,7 +195,7 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 	}
 
 	itemLogger = itemLogger.With().
-		Str("escrow_id", escrow.ID).
+		Str("escrow_id", escrow.ID.String()).
 		Int64("total_cents", escrow.TotalAmountCents).
 		Int64("commission_cents", escrow.CommissionCents).
 		Logger()
@@ -204,7 +204,7 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 
 	// 🛡️ CAS TONTINE : crédit wallet géré ailleurs (idempotent). Claim ici uniquement.
 	if proof.TontineVoucherID != nil {
-		_, err = s.escrowRepo.ClaimRelease(ctx, escrow.ID, entity.EscrowAccountFundsHeld, merchantAmount)
+		_, err = s.escrowRepo.ClaimRelease(ctx, escrow.ID.String(), entity.EscrowAccountFundsHeld, merchantAmount)
 		if err != nil {
 			return 0, fmt.Errorf("claim release failed: %w", err)
 		}
@@ -215,7 +215,7 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 		if err := s.deliveryProofRepo.Update(ctx, proof); err != nil {
 			itemLogger.Error().Err(err).
 				Str("proof_id", proof.ID).
-				Str("escrow_id", escrow.ID).
+				Str("escrow_id", escrow.ID.String()).
 				Msg("CRITICAL: tontine claim OK but delivery proof update failed")
 			return 0, fmt.Errorf("delivery proof update failed after tontine claim: %w", err)
 		}
@@ -227,7 +227,7 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 	var isIdempotentConflict bool
 
 	for attempt := 1; attempt <= s.maxRetries; attempt++ {
-		err := s.creditMerchantWallet(ctx, shopID, merchantAmount, escrow.CommissionCents, proof.ID, escrow.ID, escrow.Status)
+		err := s.creditMerchantWallet(ctx, shopID, merchantAmount, escrow.CommissionCents, proof.ID, escrow.ID.String(), escrow.Status)
 		if err != nil {
 			if strings.Contains(err.Error(), "unique constraint violation on marker") {
 				isIdempotentConflict = true
@@ -263,7 +263,7 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 			return 0, fmt.Errorf("unique conflict but winning transaction validation failed: %w", err)
 		}
 
-		winnerEscrow, err := s.escrowRepo.FindByID(ctx, escrow.ID)
+		winnerEscrow, err := s.escrowRepo.FindByID(ctx, escrow.ID.String())
 		if err != nil {
 			return 0, fmt.Errorf("failed to verify escrow after unique conflict: %w", err)
 		}
@@ -282,7 +282,7 @@ func (s *EscrowAutoReleaseScheduler) processProof(ctx context.Context, proof *en
 	if err := s.deliveryProofRepo.Update(ctx, proof); err != nil {
 		itemLogger.Error().Err(err).
 			Str("proof_id", proof.ID).
-			Str("escrow_id", escrow.ID).
+			Str("escrow_id", escrow.ID.String()).
 			Msg("CRITICAL: wallet credited but delivery proof update failed — ledger intact, no blind re-credit")
 		return 0, fmt.Errorf("delivery proof update failed after successful wallet credit: %w", err)
 	}
@@ -428,10 +428,10 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 			Msg("Platform revenue credited atomically")
 	}
 
-	wallet, err := s.walletRepo.WithTX(tx).FindByShopIDForUpdate(shopCtx, shopID)
+	wallet, err := s.walletRepo.WithTX(tx).FindByShopIDForUpdate(shopCtx, shopUUID)
 	if err != nil {
 		if errors.Is(err, repository.ErrWalletNotFound) {
-			wallet = entity.NewMerchantWallet(shopID)
+			wallet = entity.NewMerchantWallet(shopUUID)
 			if err := s.walletRepo.WithTX(tx).Create(shopCtx, wallet); err != nil {
 				return fmt.Errorf("failed to create merchant wallet: %w", err)
 			}
@@ -451,7 +451,7 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 
 	markerTxn := &entity.WalletTransaction{
 		ID:                uuid.New().String(),
-		ShopID:            shopID,
+		ShopID:            shopUUID,
 		TransactionType:   entity.WalletTxSaleCredit,
 		AmountCents:       netToBalance,
 		GrossAmountCents:  &merchantAmountCents,
@@ -526,8 +526,8 @@ func validateEscrowReleaseTxn(
 	if txn.TransactionType != entity.WalletTxSaleCredit {
 		return fmt.Errorf("transaction type is not sale credit (type=%s)", txn.TransactionType)
 	}
-	if txn.ShopID != expectedShopID {
-		return fmt.Errorf("shop_id mismatch (existing=%s, expected=%s)", txn.ShopID, expectedShopID)
+	if txn.ShopID.String() != expectedShopID {
+		return fmt.Errorf("shop_id mismatch (existing=%s, expected=%s)", txn.ShopID.String(), expectedShopID)
 	}
 
 	// Legacy net may equal expected gross purely because debt was swept from

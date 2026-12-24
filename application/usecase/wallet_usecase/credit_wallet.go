@@ -38,7 +38,7 @@ type CreditWalletResponse struct {
 	ShopID              string                       `json:"shop_id"`
 	BalanceCents        int64                        `json:"balance_cents"`
 	HeldCents           int64                        `json:"held_cents"`
-	RefundReservedCents int64                      `json:"refund_reserved_cents"`
+	RefundReservedCents int64                        `json:"refund_reserved_cents"`
 	AvailableCents      int64                        `json:"available_cents"`
 	PreviousBalance     int64                        `json:"previous_balance"`
 	IsFrozen            bool                         `json:"is_frozen"`
@@ -184,10 +184,10 @@ func (uc *CreditWalletUsecase) ProcessCreditWithinTx(ctx context.Context, tx rep
 	}
 
 	// 1. Trouver ou créer le wallet (avec verrou FOR UPDATE via la TX)
-	wallet, err := uc.walletRepo.WithTX(tx).FindByShopIDForUpdate(ctx, req.ShopID)
+	wallet, err := uc.walletRepo.WithTX(tx).FindByShopIDForUpdate(ctx, shop.ID)
 	if err != nil {
 		if isNotFound(err) {
-			wallet = entity.NewMerchantWallet(req.ShopID)
+			wallet = entity.NewMerchantWallet(shop.ID)
 			if err := uc.walletRepo.WithTX(tx).Create(ctx, wallet); err != nil {
 				return nil, fmt.Errorf("failed to create wallet: %w", err)
 			}
@@ -225,7 +225,7 @@ func (uc *CreditWalletUsecase) ProcessCreditWithinTx(ctx context.Context, tx rep
 			// Succès idempotent. Le caller (scheduler ou Execute) fera le Commit de sa propre TX
 			// ou retournera simplement la réponse sans nouvelle mutation.
 			return &CreditWalletResponse{
-				ShopID:              existing.ShopID,
+				ShopID:              existing.ShopID.String(),
 				BalanceCents:        wallet.BalanceCents, // Balance actuelle réelle du wallet
 				HeldCents:           wallet.HeldCents,
 				RefundReservedCents: wallet.RefundReservedCents,
@@ -293,7 +293,7 @@ func (uc *CreditWalletUsecase) ProcessCreditWithinTx(ctx context.Context, tx rep
 
 	txn := &entity.WalletTransaction{
 		ID:                txnID,
-		ShopID:            req.ShopID,
+		ShopID:            shop.ID,
 		TransactionType:   req.TransactionType,
 		AmountCents:       netToBalance, // 0 si full debt sweep
 		GrossAmountCents:  &grossCents,
@@ -324,7 +324,7 @@ func (uc *CreditWalletUsecase) ProcessCreditWithinTx(ctx context.Context, tx rep
 		Msg("Wallet credit logic processed successfully within transaction")
 
 	return &CreditWalletResponse{
-		ShopID:              wallet.ShopID,
+		ShopID:              wallet.ShopID.String(),
 		BalanceCents:        wallet.BalanceCents,
 		HeldCents:           wallet.HeldCents,
 		RefundReservedCents: wallet.RefundReservedCents,
@@ -495,8 +495,8 @@ func isUniqueViolation(err error) bool {
 // assertIdempotentCreditMatch vérifie qu'une requête de crédit correspond exactement
 // à une transaction existante complétée, garantissant une idempotence stricte.
 func assertIdempotentCreditMatch(existing *entity.WalletTransaction, req *CreditWalletRequest) error {
-	if existing.ShopID != req.ShopID {
-		return fmt.Errorf("idempotency conflict: shop_id mismatch (existing=%s, requested=%s)", existing.ShopID, req.ShopID)
+	if existing.ShopID.String() != req.ShopID {
+		return fmt.Errorf("idempotency conflict: shop_id mismatch (existing=%s, requested=%s)", existing.ShopID.String(), req.ShopID)
 	}
 	if existing.TransactionType != req.TransactionType {
 		return fmt.Errorf("idempotency conflict: transaction_type mismatch (existing=%s, requested=%s)", existing.TransactionType, req.TransactionType)
