@@ -35,6 +35,9 @@ func TestTontineCycleCompletionE2E(t *testing.T) {
 		t.Setenv("YENGA_PAY_WEBHOOK_SECRET", webhookSecret)
 	}
 
+	// 🆕 Initialisation du mock YengaPay AVANT le serveur de test
+	setupMockYengaPay(t)
+
 	server := testutils.NewTestServer(t)
 	client := testutils.NewHTTPClient(server.URL)
 	client.Client.Timeout = 60 * time.Second // défaut testutils = 10s trop court

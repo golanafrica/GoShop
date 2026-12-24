@@ -36,6 +36,7 @@ type YengaPayConfig struct {
 	ProjectID      string
 	WebhookSecret  string
 	Env            string
+	BaseURL        string // 🆕 Ajout pour permettre le mock en E2E
 }
 
 // NewYengaPayProvider crée un nouveau provider Yenga Pay
@@ -50,7 +51,11 @@ func NewYengaPayProvider(config YengaPayConfig) (*YengaPayProvider, error) {
 		return nil, fmt.Errorf("Yenga Pay project ID is required")
 	}
 
+	// 🆕 Utilisation de BaseURL si fourni, sinon défaut production
 	baseURL := "https://api.yengapay.com/api/v1"
+	if strings.TrimSpace(config.BaseURL) != "" {
+		baseURL = strings.TrimRight(strings.TrimSpace(config.BaseURL), "/")
+	}
 
 	return &YengaPayProvider{
 		httpClient: &http.Client{
@@ -1162,5 +1167,6 @@ func (p *YengaPayProvider) GetConfig() YengaPayConfig {
 		ProjectID:      p.projectID,
 		WebhookSecret:  p.webhookSecret,
 		Env:            p.env,
+		BaseURL:        p.baseURL,
 	}
 }

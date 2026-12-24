@@ -300,12 +300,19 @@ func (a *App) setupRouter() {
 		a.Logger.Fatal().Msg("❌ FATAL: YENGA_PAY_WEBHOOK_SECRET is required in production to verify webhook signatures.")
 	}
 
+	// 🆕 Lecture de YENGA_PAY_BASE_URL uniquement hors production (sécurité)
+	yengaBaseURL := ""
+	if appEnv != "production" && appEnv != "prod" {
+		yengaBaseURL = os.Getenv("YENGA_PAY_BASE_URL")
+	}
+
 	yengaPayConfig := paymentinfra.YengaPayConfig{
 		APIKey:         os.Getenv("YENGA_PAY_API_KEY"),
 		OrganizationID: os.Getenv("YENGA_PAY_ORGANIZATION_ID"),
 		ProjectID:      os.Getenv("YENGA_PAY_PROJECT_ID"),
 		WebhookSecret:  yengaWebhookSecret,
 		Env:            os.Getenv("YENGA_PAY_ENV"),
+		BaseURL:        yengaBaseURL, // 🆕 Injection de l'URL de base (mock ou prod)
 	}
 
 	if yengaPayConfig.APIKey != "" {

@@ -26,6 +26,7 @@ func TestTontineWorkflowE2E(t *testing.T) {
 	t.Log("🏦 E2E TEST : Workflow complet Tontine + KYC")
 	t.Log(strings.Repeat("=", 70))
 
+	setupMockYengaPay(t)
 	server := testutils.NewTestServer(t)
 	client := testutils.NewHTTPClient(server.URL)
 	client.Client.Timeout = 60 * time.Second
