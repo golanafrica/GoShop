@@ -52,6 +52,8 @@ func TestInitiatePaymentUsecase_ProviderInitiateError(t *testing.T) {
 
 	order := &entity.Order{
 		ID: orderID,
+		ShopID: shop.ID.String(),
+		Status: "pending",
 		Items: []*entity.OrderItem{
 			{PriceCents: 1000, Quantity: 1},
 		},
@@ -96,6 +98,8 @@ func TestInitiatePaymentUsecase_OrderAlreadyHasActivePayment(t *testing.T) {
 
 	order := &entity.Order{
 		ID: orderID,
+		ShopID: shop.ID.String(),
+		Status: "pending",
 		Items: []*entity.OrderItem{
 			{PriceCents: 1000, Quantity: 1},
 		},
