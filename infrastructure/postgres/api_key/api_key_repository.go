@@ -576,7 +576,10 @@ func (r *APIKeyRepositoryImpl) GetUsageLogs(ctx context.Context, apiKeyID string
 
 		logs = append(logs, &log)
 	}
-
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate usage logs: %w", err)
+	}
+	
 	return logs, nil
 }
 
@@ -627,7 +630,10 @@ func (r *APIKeyRepositoryImpl) GetRecentUsageLogs(ctx context.Context, apiKeyID 
 
 		logs = append(logs, &log)
 	}
-
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate recent usage logs: %w", err)
+	}
+	
 	return logs, nil
 }
 
@@ -947,7 +953,10 @@ func (r *APIKeyRepositoryImpl) GetMostUsedKeys(ctx context.Context, limit int) (
 		}
 		counts = append(counts, c)
 	}
-
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate most used keys: %w", err)
+	}
+	
 	return counts, nil
 }
 
