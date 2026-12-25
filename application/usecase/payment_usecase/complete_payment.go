@@ -2,6 +2,7 @@ package paymentusecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -107,6 +108,22 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 
 	completeResp, err := completable.CompletePayment(ctx, providerRef, operatorCode, customerPhone, req.OTP)
 	if err != nil {
+		var initUnknown *payment.ErrPaymentInitUnknown
+		if errors.As(err, &initUnknown) {
+			logger.Error().Err(err).
+				Str("payment_id", paymentEntity.ID.String()).
+				Msg("CRITICAL: Payment completion outcome UNKNOWN. Leaving as PROCESSING for reconciliation.")
+			if paymentEntity.Metadata == nil {
+				paymentEntity.Metadata = make(map[string]interface{})
+			}
+			paymentEntity.Metadata["reconciliation_required"] = true
+			paymentEntity.Metadata["last_complete_error"] = err.Error()
+			if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
+				logger.Error().Err(updateErr).Msg("Failed to update payment with reconciliation flag")
+			}
+			return nil, fmt.Errorf("payment completion outcome uncertain (reconciliation required): %w", err)
+		}
+
 		if markErr := paymentEntity.MarkFailed(err.Error()); markErr != nil {
 			logger.Error().Err(markErr).Msg("Failed to mark payment as failed")
 		}
@@ -158,6 +175,12 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 
 				commissionCents := (paymentEntity.AmountCents * int64(commissionRate)) / 10000
 				providerFeesCents := completeResp.Fees * 100
+				if providerFeesCents < 0 {
+					providerFeesCents = 0
+				}
+				if providerFeesCents > paymentEntity.AmountCents {
+					providerFeesCents = paymentEntity.AmountCents
+				}
 				paymentEntity.ProviderFeesCents = providerFeesCents
 				netAmountCents := paymentEntity.AmountCents - providerFeesCents - commissionCents
 
