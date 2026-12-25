@@ -1,0 +1,3 @@
+# Ensure Unix line endings for shell scripts and migration manifest
+*.sh text eol=lf
+migrations/manifest.txt text eol=lf
