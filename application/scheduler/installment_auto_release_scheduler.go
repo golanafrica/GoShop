@@ -167,7 +167,6 @@ func (s *InstallmentAutoReleaseScheduler) notifyClientReleaseSoon(ctx context.Co
 		Type:       "installment_release_soon",
 		OrderID:    order.ID,
 		ShopID:     order.ShopID,
-		CustomerID: order.CustomerID,
 		Data: map[string]interface{}{
 			"subject": subject,
 			"message": message,
