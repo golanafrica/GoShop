@@ -55,6 +55,11 @@ func (s *InstallmentAutoReleaseScheduler) RunAutoRelease(ctx context.Context) er
 	notifiedCount := 0
 
 	for _, order := range orders {
+		switch entity.OrderStatus(order.Status) {
+		case entity.OrderStatusCancelled, entity.OrderStatusRejected, entity.OrderStatusExpired, entity.OrderStatusDisputed:
+			continue
+		}
+
 		// 🆕 Vérification robuste : on ne traite que les commandes qui ont des tranches
 		installments, err := s.installmentRepo.GetByOrderID(ctx, order.ID)
 		if err != nil || len(installments) == 0 {
@@ -87,7 +92,11 @@ func (s *InstallmentAutoReleaseScheduler) RunAutoRelease(ctx context.Context) er
 		if hoursUntilRelease > 0 && hoursUntilRelease <= 24 {
 			orderUUID, parseErr := uuid.Parse(order.ID)
 			if parseErr == nil {
-				hasDispute, _ := s.disputeRepo.ExistsByOrderID(ctx, orderUUID)
+				hasDispute, err := s.disputeRepo.ExistsByOrderID(ctx, orderUUID)
+				if err != nil {
+					s.logger.Warn().Err(err).Str("order_id", order.ID).Msg("Failed to check dispute for pre-release warning, skipping")
+					continue
+				}
 				if !hasDispute {
 					go s.notifyClientReleaseSoon(context.Background(), order, releaseDate)
 					notifiedCount++
@@ -143,15 +152,21 @@ func (s *InstallmentAutoReleaseScheduler) notifyClientReleaseSoon(ctx context.Co
 		return
 	}
 
-	subject := fmt.Sprintf("⏰ Rappel : Vérifiez votre commande #%s", order.ID[:8])
+	shortOrderID := order.ID
+	if len(shortOrderID) > 8 {
+		shortOrderID = shortOrderID[:8]
+	}
+
+	subject := fmt.Sprintf("⏰ Rappel : Vérifiez votre commande #%s", shortOrderID)
 	message := fmt.Sprintf(
 		"La libération des fonds de votre commande #%s est prévue le %s. Si vous avez un problème avec le produit, signalez-le avant cette date.",
-		order.ID[:8], releaseDate.Format("02/01/2006 à 15h04"),
+		shortOrderID, releaseDate.Format("02/01/2006 à 15h04"),
 	)
 
 	req := &service.NotificationRequest{
-		Type:    "installment_release_soon",
-		OrderID: order.ID,
+		Type:       "installment_release_soon",
+		OrderID:    order.ID,
+		ShopID:     order.ShopID,
 		Data: map[string]interface{}{
 			"subject": subject,
 			"message": message,
