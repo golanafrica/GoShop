@@ -3,7 +3,6 @@ package installmentusecase
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"Goshop/domain/entity"
@@ -71,6 +70,10 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 	order, err := uc.orderRepo.FindByID(ctx, orderID)
 	if err != nil {
 		return nil, fmt.Errorf("commande introuvable: %w", err)
+	}
+	switch entity.OrderStatus(order.Status) {
+	case entity.OrderStatusCancelled, entity.OrderStatusRejected, entity.OrderStatusExpired, entity.OrderStatusDisputed:
+		return nil, fmt.Errorf("impossible de libérer les fonds pour une commande en statut %s", order.Status)
 	}
 	shopID := order.ShopID
 	shopUUID, err := uuid.Parse(shopID)
@@ -204,12 +207,7 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 				Status:            entity.WalletTxCompleted,
 			}
 			if err := txnRepoTx.Create(ctx, commTxn); err != nil {
-				msg := strings.ToLower(err.Error())
-				if !(strings.Contains(msg, "duplicate key") ||
-					strings.Contains(msg, "unique constraint") ||
-					strings.Contains(msg, "23505")) {
-					return nil, fmt.Errorf("failed to create commission_debit transaction: %w", err)
-				}
+				return nil, fmt.Errorf("failed to create commission_debit transaction: %w", err)
 			}
 		}
 
@@ -232,12 +230,7 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 				Status:            entity.WalletTxCompleted,
 			}
 			if err := txnRepoTx.Create(ctx, sweepTxn); err != nil {
-				msg := strings.ToLower(err.Error())
-				if !(strings.Contains(msg, "duplicate key") ||
-					strings.Contains(msg, "unique constraint") ||
-					strings.Contains(msg, "23505")) {
-					return nil, fmt.Errorf("failed to create debt_sweep transaction: %w", err)
-				}
+				return nil, fmt.Errorf("failed to create debt_sweep transaction: %w", err)
 			}
 		}
 	}
