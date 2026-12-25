@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"Goshop/domain/tenant"
 
 	paymentdto "Goshop/application/dto/payment_dto"
 	paymentusecase "Goshop/application/usecase/payment_usecase"
@@ -48,6 +49,13 @@ func createValidInitiateRequest(orderID string) *paymentdto.InitiatePaymentReque
 		PhoneNumber: "+22670123456",
 		CallbackURL: "https://example.com/callback",
 	}
+}
+
+func attachTestShop(ctx context.Context, order *entity.Order) *entity.Order {
+	if shop, err := tenant.FromContext(ctx); err == nil {
+		order.ShopID = shop.ID.String()
+	}
+	return order
 }
 
 // ============================================================
@@ -177,7 +185,7 @@ func TestInitiatePaymentUsecase_ExistingActivePayment(t *testing.T) {
 
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(testOrder, nil)
+		Return(attachTestShop(ctx, testOrder), nil)
 
 	existingPayment, _ := entity.NewPayment(uuid.New(), orderUUID, entity.ProviderYengaPay, 50000)
 	existingPayment.MarkProcessing()
@@ -223,7 +231,7 @@ func TestInitiatePaymentUsecase_OrderTotalZero(t *testing.T) {
 
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(zeroOrder, nil)
+		Return(attachTestShop(ctx, zeroOrder), nil)
 
 	mockPaymentRepo.EXPECT().
 		FindByOrderID(gomock.Any(), orderUUID).
@@ -266,7 +274,7 @@ func TestInitiatePaymentUsecase_ProviderNotAvailable(t *testing.T) {
 
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(testOrder, nil)
+		Return(attachTestShop(ctx, testOrder), nil)
 
 	mockPaymentRepo.EXPECT().
 		FindByOrderID(gomock.Any(), orderUUID).
@@ -311,7 +319,7 @@ func TestInitiatePaymentUsecase_ProviderInitiationFailed(t *testing.T) {
 
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(testOrder, nil)
+		Return(attachTestShop(ctx, testOrder), nil)
 
 	mockPaymentRepo.EXPECT().
 		FindByOrderID(gomock.Any(), orderUUID).
@@ -371,7 +379,7 @@ func TestInitiatePaymentUsecase_Success(t *testing.T) {
 
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(testOrder, nil)
+		Return(attachTestShop(ctx, testOrder), nil)
 
 	mockPaymentRepo.EXPECT().
 		FindByOrderID(gomock.Any(), orderUUID).
@@ -438,7 +446,7 @@ func TestInitiatePaymentUsecase_Success_WithCustomerEmail(t *testing.T) {
 
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(testOrder, nil)
+		Return(attachTestShop(ctx, testOrder), nil)
 
 	mockPaymentRepo.EXPECT().
 		FindByOrderID(gomock.Any(), orderUUID).
@@ -500,7 +508,7 @@ func TestInitiatePaymentUsecase_Success_WithMetadata(t *testing.T) {
 
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(testOrder, nil)
+		Return(attachTestShop(ctx, testOrder), nil)
 
 	mockPaymentRepo.EXPECT().
 		FindByOrderID(gomock.Any(), orderUUID).
@@ -571,7 +579,7 @@ func TestInitiatePaymentUsecase_CheckExistingPaymentsError(t *testing.T) {
 
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(testOrder, nil)
+		Return(attachTestShop(ctx, testOrder), nil)
 
 	mockPaymentRepo.EXPECT().
 		FindByOrderID(gomock.Any(), orderUUID).
@@ -610,7 +618,7 @@ func TestInitiatePaymentUsecase_SavePaymentError(t *testing.T) {
 
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(testOrder, nil)
+		Return(attachTestShop(ctx, testOrder), nil)
 
 	mockPaymentRepo.EXPECT().
 		FindByOrderID(gomock.Any(), orderUUID).
@@ -659,7 +667,7 @@ func TestInitiatePaymentUsecase_UpdatePaymentError(t *testing.T) {
 
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(testOrder, nil)
+		Return(attachTestShop(ctx, testOrder), nil)
 
 	mockPaymentRepo.EXPECT().
 		FindByOrderID(gomock.Any(), orderUUID).
@@ -718,7 +726,7 @@ func TestInitiatePaymentUsecase_EmptyProviderRef(t *testing.T) {
 
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(testOrder, nil)
+		Return(attachTestShop(ctx, testOrder), nil)
 
 	mockPaymentRepo.EXPECT().
 		FindByOrderID(gomock.Any(), orderUUID).
@@ -783,7 +791,7 @@ func TestInitiatePaymentUsecase_WithNilShopPaymentSettings(t *testing.T) {
 
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(testOrder, nil)
+		Return(attachTestShop(ctx, testOrder), nil)
 
 	mockPaymentRepo.EXPECT().
 		FindByOrderID(gomock.Any(), orderUUID).
@@ -842,7 +850,7 @@ func TestInitiatePaymentUsecase_DatabaseFailure(t *testing.T) {
 
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(testOrder, nil)
+		Return(attachTestShop(ctx, testOrder), nil)
 
 	mockPaymentRepo.EXPECT().
 		FindByOrderID(gomock.Any(), orderUUID).
@@ -906,7 +914,7 @@ func TestInitiatePaymentUsecase_OneStepEscrowCreationFails(t *testing.T) {
 	// 🛡️ PR 4 AUDIT : FindByID peut être appelé plusieurs fois (récupération initiale + tentative de confirmation commande)
 	mockOrderRepo.EXPECT().
 		FindByID(gomock.Any(), orderID).
-		Return(testOrder, nil).
+		Return(attachTestShop(ctx, testOrder), nil).
 		AnyTimes()
 
 	mockPaymentRepo.EXPECT().
@@ -970,7 +978,7 @@ func TestInitiatePaymentUsecase_OrangeDirectUnqualifiedDoesNotPersist(t *testing
 	uc := paymentusecase.NewInitiatePaymentUsecase(paymentRepo, orderRepo, registry, nil, escrowRepo)
 	ctx := createTestContextForPayment()
 	orderID := uuid.NewString()
-	orderRepo.EXPECT().FindByID(gomock.Any(), orderID).Return(createTestOrderWithItems(orderID, 100000), nil)
+	orderRepo.EXPECT().FindByID(gomock.Any(), orderID).Return(attachTestShop(ctx, createTestOrderWithItems(orderID, 100000)), nil)
 	paymentRepo.EXPECT().FindByOrderID(gomock.Any(), uuid.MustParse(orderID)).Return([]*entity.Payment{}, nil)
 	req := createValidInitiateRequest(orderID)
 	req.Provider = entity.ProviderOrangeMoney
