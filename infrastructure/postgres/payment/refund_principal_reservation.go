@@ -105,12 +105,12 @@ func (r *PaymentRepositoryPostgres) ReserveRefundPrincipal(ctx context.Context, 
 	if err != nil {
 		return nil, fmt.Errorf("lock refund principal escrow: %w", err)
 	}
+	defer rows.Close()
 	var escrowID uuid.UUID
 	count := 0
 	for rows.Next() {
 		count++
 		if err := rows.Scan(&escrowID); err != nil {
-			_ = rows.Close()
 			return nil, fmt.Errorf("scan refund principal escrow: %w", err)
 		}
 	}
