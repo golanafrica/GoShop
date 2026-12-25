@@ -57,14 +57,42 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 
-	// 🛡️ ROLLBACK ROBUSTE : Ignore l'erreur normale sql.ErrTxDone si le Commit a déjà réussi
+	// 🛡 ROLLBACK ROBUSTE : Ignore l'erreur normale sql.ErrTxDone si le Commit a déjà réussi
 	defer func() {
 		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
 			log.Error().Err(err).Msg("unexpected error during transaction rollback")
 		}
 	}()
 
-	installments, err := uc.installmentRepo.GetByOrderID(ctx, req.OrderID)
+	installmentRepoTx := uc.installmentRepo
+	if withTX, ok := interface{}(uc.installmentRepo).(interface {
+		WithTX(tx repository.Tx) repository.OrderInstallmentRepository
+	}); ok {
+		installmentRepoTx = withTX.WithTX(tx)
+	}
+
+	walletRepoTx := uc.walletRepo
+	if withTX, ok := interface{}(uc.walletRepo).(interface {
+		WithTX(tx repository.Tx) repository.MerchantWalletRepository
+	}); ok {
+		walletRepoTx = withTX.WithTX(tx)
+	}
+
+	if uc.orderRepo != nil {
+		order, err := uc.orderRepo.FindByID(ctx, req.OrderID)
+		if err != nil {
+			return fmt.Errorf("commande introuvable: %w", err)
+		}
+		if order.ShopID != req.ShopID {
+			return fmt.Errorf("shop_id mismatch pour la commande %s", req.OrderID)
+		}
+		switch entity.OrderStatus(order.Status) {
+		case entity.OrderStatusCancelled, entity.OrderStatusRejected, entity.OrderStatusExpired:
+			return fmt.Errorf("impossible de payer une tranche pour une commande en statut %s", order.Status)
+		}
+	}
+
+	installments, err := installmentRepoTx.GetByOrderID(ctx, req.OrderID)
 	if err != nil {
 		return fmt.Errorf("échec de la récupération des tranches: %w", err)
 	}
@@ -90,11 +118,11 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 		return fmt.Errorf("montant invalide: attendu %d, reçu %d", targetInst.AmountCents, req.AmountCents)
 	}
 
-	if err := uc.installmentRepo.MarkAsPaid(ctx, targetInst.ID, req.PaymentRef); err != nil {
+	if err := installmentRepoTx.MarkAsPaid(ctx, targetInst.ID, req.PaymentRef); err != nil {
 		return fmt.Errorf("échec de la mise à jour de la tranche: %w", err)
 	}
 
-	wallet, err := uc.walletRepo.FindByShopIDForUpdate(ctx, shopUUID)
+	wallet, err := walletRepoTx.FindByShopIDForUpdate(ctx, shopUUID)
 	if err != nil {
 		return fmt.Errorf("portefeuille marchand introuvable: %w", err)
 	}
@@ -103,7 +131,7 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 		return fmt.Errorf("échec du blocage des fonds en séquestre: %w", err)
 	}
 
-	if err := uc.walletRepo.Update(ctx, wallet); err != nil {
+	if err := walletRepoTx.Update(ctx, wallet); err != nil {
 		return fmt.Errorf("échec de la mise à jour du portefeuille: %w", err)
 	}
 
@@ -149,7 +177,7 @@ func (uc *ProcessInstallmentPaymentUsecase) notifyMerchantAllPaid(ctx context.Co
 		delayDays = order.InstallmentReleaseDelayDays
 	}
 
-	// 🛡️ Correction ineffassign : déclaration simple, assignation conditionnelle
+	// 🛡 Correction ineffassign : déclaration simple, assignation conditionnelle
 	var releaseDate string
 	if order.DeliveredAt != nil {
 		releaseDate = order.DeliveredAt.AddDate(0, 0, delayDays).Format("02/01/2006")
@@ -157,10 +185,15 @@ func (uc *ProcessInstallmentPaymentUsecase) notifyMerchantAllPaid(ctx context.Co
 		releaseDate = order.CreatedAt.AddDate(0, 0, 30).Format("02/01/2006")
 	}
 
-	subject := fmt.Sprintf("🎉 Toutes les tranches payées - Commande #%s", orderID[:8])
+	shortOrderID := orderID
+	if len(shortOrderID) > 8 {
+		shortOrderID = shortOrderID[:8]
+	}
+
+	subject := fmt.Sprintf("🎉 Toutes les tranches payées - Commande #%s", shortOrderID)
 	message := fmt.Sprintf(
 		"Toutes les tranches de la commande #%s sont payées. Montant total : %d FCFA. Libération prévue le %s (dans %d jours).",
-		orderID[:8], order.TotalCents, releaseDate, delayDays,
+		shortOrderID, order.TotalCents, releaseDate, delayDays,
 	)
 
 	// ✅ Utilisation réelle du NotificationService via la méthode générique SendNotification
