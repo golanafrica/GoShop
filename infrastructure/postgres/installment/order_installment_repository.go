@@ -16,6 +16,11 @@ func NewOrderInstallmentRepository(db repository.DBExecutor) repository.OrderIns
 	return &orderInstallmentRepository{db: db}
 }
 
+// WithTX retourne une copie du repository exécutant toutes les requêtes dans tx.
+func (r *orderInstallmentRepository) WithTX(tx repository.Tx) repository.OrderInstallmentRepository {
+	return &orderInstallmentRepository{db: tx}
+}
+
 func (r *orderInstallmentRepository) CreateBatch(ctx context.Context, installments []*entity.OrderInstallment) error {
 	if len(installments) == 0 {
 		return nil
@@ -63,10 +68,20 @@ func (r *orderInstallmentRepository) MarkAsPaid(ctx context.Context, id string, 
 	query := `
 		UPDATE order_installments
 		SET status = 'paid', paid_at = NOW(), payment_ref = $2
-		WHERE id = $1
+		WHERE id = $1 AND status != 'paid'
 	`
-	_, err := r.db.ExecContext(ctx, query, id, paymentRef)
-	return err
+	res, err := r.db.ExecContext(ctx, query, id, paymentRef)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("installment %s not found or already paid", id)
+	}
+	return nil
 }
 
 func (r *orderInstallmentRepository) GetOverdueInstallments(ctx context.Context) ([]*entity.OrderInstallment, error) {
@@ -95,7 +110,7 @@ func (r *orderInstallmentRepository) GetOverdueInstallments(ctx context.Context)
 }
 
 func (r *orderInstallmentRepository) MarkAsOverdue(ctx context.Context, id string) error {
-	query := `UPDATE order_installments SET status = 'overdue' WHERE id = $1`
+	query := `UPDATE order_installments SET status = 'overdue' WHERE id = $1 AND status = 'pending'`
 	_, err := r.db.ExecContext(ctx, query, id)
 	return err
 }
