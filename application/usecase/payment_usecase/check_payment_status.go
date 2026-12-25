@@ -3,6 +3,7 @@ package paymentusecase
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	paymentdto "Goshop/application/dto/payment_dto"
@@ -46,7 +47,7 @@ func NewCheckPaymentStatusUsecase(
 func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID string) (*paymentdto.PaymentResponse, error) {
 	logger := zerolog.Ctx(ctx)
 
-	_, err := tenant.FromContext(ctx)
+	shop, err := tenant.FromContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("multi-tenant: %w", err)
 	}
@@ -59,6 +60,10 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 	paymentEntity, err := uc.paymentRepo.FindByID(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("payment not found: %w", err)
+	}
+
+	if paymentEntity.ShopID != shop.ID {
+		return nil, fmt.Errorf("payment does not belong to current shop")
 	}
 
 	// 🆕 C3-B : Lookup par référence marchande si provider_ref est manquant
@@ -200,14 +205,11 @@ func (uc *CheckPaymentStatusUsecase) ensureEscrowOnSuccess(
 	if paymentEntity.Metadata == nil {
 		paymentEntity.Metadata = make(map[string]interface{})
 	}
-	paymentEntity.Metadata["escrow_created"] = true
-
-	if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
-		logger.Error().Err(updateErr).Msg("Failed to update payment with commission data in fallback")
-		return
-	}
 
 	if settlement.MerchantNetCents <= 0 {
+		if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
+			logger.Error().Err(updateErr).Msg("Failed to update payment with commission data in fallback")
+		}
 		logger.Warn().
 			Str("order_id", orderIDStr).
 			Int64("merchant_net_cents", settlement.MerchantNetCents).
@@ -231,6 +233,17 @@ func (uc *CheckPaymentStatusUsecase) ensureEscrowOnSuccess(
 
 	if err := uc.escrowRepo.Create(ctx, escrow); err != nil {
 		logger.Error().Err(err).Str("order_id", orderIDStr).Msg("Failed to create fallback escrow account")
+		paymentEntity.Metadata["escrow_pending"] = true
+		if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
+			logger.Error().Err(updateErr).Msg("Failed to update payment with escrow_pending flag in fallback")
+		}
+		return
+	}
+
+	paymentEntity.Metadata["escrow_created"] = true
+	delete(paymentEntity.Metadata, "escrow_pending")
+	if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
+		logger.Error().Err(updateErr).Msg("Failed to update payment with commission data in fallback")
 		return
 	}
 
@@ -252,21 +265,33 @@ func extractProviderFeesCents(status *paymentinfra.PaymentStatus) int64 {
 	if v, ok := status.Metadata["provider_fees_cents"]; ok {
 		switch n := v.(type) {
 		case float64:
-			return int64(n)
+			if n > 0 && !math.IsNaN(n) && !math.IsInf(n, 0) {
+				return int64(math.Round(n))
+			}
 		case int64:
-			return n
+			if n > 0 {
+				return n
+			}
 		case int:
-			return int64(n)
+			if n > 0 {
+				return int64(n)
+			}
 		}
 	}
 	if v, ok := status.Metadata["payment_fees"]; ok {
 		switch n := v.(type) {
 		case float64:
-			return int64(n * 100)
+			if n > 0 && !math.IsNaN(n) && !math.IsInf(n, 0) {
+				return int64(math.Round(n * 100))
+			}
 		case int64:
-			return n * 100
+			if n > 0 {
+				return n * 100
+			}
 		case int:
-			return int64(n) * 100
+			if n > 0 {
+				return int64(n) * 100
+			}
 		}
 	}
 	return 0
