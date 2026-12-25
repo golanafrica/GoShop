@@ -74,6 +74,13 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 	if err != nil {
 		return nil, fmt.Errorf("order not found: %w", err)
 	}
+	if order.ShopID != shop.ID.String() {
+		return nil, fmt.Errorf("order does not belong to shop")
+	}
+	switch entity.OrderStatus(order.Status) {
+	case entity.OrderStatusCancelled, entity.OrderStatusRejected, entity.OrderStatusExpired:
+		return nil, fmt.Errorf("cannot initiate payment for order in status %s", order.Status)
+	}
 
 	// 4. Vérifier que la commande n'a pas déjà un paiement actif
 	existingPayments, err := uc.paymentRepo.FindByOrderID(ctx, orderUUID)
@@ -82,7 +89,13 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 	}
 
 	for _, p := range existingPayments {
-		if p.Status == entity.PaymentStatusSuccess || p.Status == entity.PaymentStatusProcessing {
+		if p.Status == entity.PaymentStatusSuccess || p.Status == entity.PaymentStatusProcessing ||
+			p.Status == entity.PaymentStatusPending {
+			if p.Metadata != nil {
+				if rec, ok := p.Metadata["reconciliation_required"].(bool); ok && rec {
+					return nil, fmt.Errorf("order has a pending payment awaiting reconciliation")
+				}
+			}
 			return nil, fmt.Errorf("order already has an active payment")
 		}
 	}
@@ -111,6 +124,9 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 	newPayment.Metadata = make(map[string]interface{})
 	if req.Metadata != nil {
 		for k, v := range req.Metadata {
+			if k == "otp" || k == "pin" {
+				continue
+			}
 			newPayment.Metadata[k] = v
 		}
 	}
