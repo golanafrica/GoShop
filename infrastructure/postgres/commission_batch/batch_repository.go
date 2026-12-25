@@ -194,6 +194,9 @@ func (r *CommissionBatchRepositoryPostgres) FindRecentBatches(ctx context.Contex
 		}
 		batches = append(batches, batch)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating batches: %w", err)
+	}
 	return batches, nil
 }
 
@@ -273,6 +276,9 @@ func (r *CommissionBatchRepositoryPostgres) FindItemsByBatchID(ctx context.Conte
 		}
 		items = append(items, item)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating batch items: %w", err)
+	}
 	return items, nil
 }
 
@@ -320,6 +326,9 @@ func (r *CommissionBatchRepositoryPostgres) FindPendingProofsForCollection(
 			return nil, fmt.Errorf("failed to scan proof: %w", err)
 		}
 		proofs = append(proofs, proof)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating pending proofs: %w", err)
 	}
 	return proofs, nil
 }
