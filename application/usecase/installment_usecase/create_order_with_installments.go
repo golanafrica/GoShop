@@ -43,17 +43,41 @@ func NewCreateInstallmentOrderUsecase(
 
 // Execute crée la commande ET les tranches de manière atomique.
 func (uc *CreateInstallmentOrderUsecase) Execute(ctx context.Context, shopID, customerID string, totalCents int64, items []*entity.OrderItem) (*entity.Order, error) {
+	if _, err := uuid.Parse(shopID); err != nil {
+		return nil, fmt.Errorf("identifiant boutique invalide: %w", err)
+	}
+	if totalCents <= 0 {
+		return nil, fmt.Errorf("montant commande invalide: %d", totalCents)
+	}
+	if len(items) == 0 {
+		return nil, errors.New("au moins un article est requis")
+	}
+
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
 	}
 
-	// 🛡️ ROLLBACK ROBUSTE : Ignore l'erreur normale sql.ErrTxDone si le Commit a déjà réussi
+	// 🛡 ROLLBACK ROBUSTE : Ignore l'erreur normale sql.ErrTxDone si le Commit a déjà réussi
 	defer func() {
 		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
 			log.Error().Err(err).Msg("unexpected error during transaction rollback")
 		}
 	}()
+
+	orderRepoTx := uc.orderRepo
+	if withTX, ok := interface{}(uc.orderRepo).(interface {
+		WithTX(tx repository.Tx) repository.OrderRepository
+	}); ok {
+		orderRepoTx = withTX.WithTX(tx)
+	}
+
+	installmentRepoTx := uc.installmentRepo
+	if withTX, ok := interface{}(uc.installmentRepo).(interface {
+		WithTX(tx repository.Tx) repository.OrderInstallmentRepository
+	}); ok {
+		installmentRepoTx = withTX.WithTX(tx)
+	}
 
 	// 1. Initialiser la commande
 	order := &entity.Order{
@@ -68,13 +92,6 @@ func (uc *CreateInstallmentOrderUsecase) Execute(ctx context.Context, shopID, cu
 		Items:         items,
 	}
 
-	// ✅ CORRECTION : Capturer les deux valeurs de retour (*entity.Order, error)
-	createdOrder, err := uc.orderRepo.Create(ctx, order)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create order: %w", err)
-	}
-	orderID := createdOrder.ID
-
 	// 2. Vérifier si un plan en tranches est actif pour le premier produit
 	productID := items[0].ProductID
 	plan, err := uc.planRepo.GetByProductID(ctx, productID)
@@ -83,7 +100,11 @@ func (uc *CreateInstallmentOrderUsecase) Execute(ctx context.Context, shopID, cu
 	}
 
 	if plan == nil || !plan.IsActive {
-		// Pas de plan en tranches, on commit juste la commande classique
+		// Pas de plan en tranches, on crée et commit juste la commande classique
+		createdOrder, err := orderRepoTx.Create(ctx, order)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create order: %w", err)
+		}
 		if err := tx.Commit(); err != nil {
 			return nil, fmt.Errorf("failed to commit transaction: %w", err)
 		}
@@ -109,8 +130,15 @@ func (uc *CreateInstallmentOrderUsecase) Execute(ctx context.Context, shopID, cu
 	}
 
 	// 🆕 v5.1.0 : Copier les informations de délai dynamique du plan vers la commande
-	createdOrder.DeliveryZoneID = plan.DeliveryZoneID
-	createdOrder.InstallmentReleaseDelayDays = plan.InstallmentReleaseDelayDays
+	order.DeliveryZoneID = plan.DeliveryZoneID
+	order.InstallmentReleaseDelayDays = plan.InstallmentReleaseDelayDays
+
+	// ✅ CORRECTION : Capturer les deux valeurs de retour (*entity.Order, error)
+	createdOrder, err := orderRepoTx.Create(ctx, order)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create order: %w", err)
+	}
+	orderID := createdOrder.ID
 
 	// 3. Calculer les montants et dates des tranches
 	amounts := entity.CalculateInstallmentAmount(totalCents, plan.NbTranches)
@@ -124,7 +152,7 @@ func (uc *CreateInstallmentOrderUsecase) Execute(ctx context.Context, shopID, cu
 	}
 
 	// 5. Sauvegarder les tranches en batch via le repository
-	if err := uc.installmentRepo.CreateBatch(ctx, installments); err != nil {
+	if err := installmentRepoTx.CreateBatch(ctx, installments); err != nil {
 		return nil, fmt.Errorf("échec de la création des tranches: %w", err)
 	}
 
