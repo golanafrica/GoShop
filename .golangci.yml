@@ -12,20 +12,12 @@ linters:
     - errcheck
     - bodyclose
     - ineffassign
-    - misspell
-
-linters-settings:
-  gosec:
-    excludes:
-      - G201
 
 issues:
   exclude-rules:
     - path: _test\.go
-      linters: [gosec, errcheck, unparam, prealloc, gocritic, bodyclose, ineffassign]
+      linters: [gosec, errcheck, bodyclose, ineffassign]
     - path: mocks/
-      linters: [gosec, errcheck, unparam, gocritic, ineffassign]
+      linters: [gosec, errcheck, ineffassign]
     - path: tests/
-      linters: [gosec, errcheck, unparam, gocritic, bodyclose, ineffassign]
-    - linters: [misspell]
-      text: "is a misspelling of"
+      linters: [gosec, errcheck, bodyclose, ineffassign]
