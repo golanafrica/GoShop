@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -221,17 +222,22 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 	}()
 
 	paymentRepoTx := uc.paymentRepo.WithTX(tx)
-	paymentEntity, err = paymentRepoTx.FindByProviderRefForUpdate(ctx, providerCode, event.ProviderRef)
+	lockRef := event.ProviderRef
+	if paymentEntity.ProviderRef != nil && strings.TrimSpace(*paymentEntity.ProviderRef) != "" {
+		lockRef = *paymentEntity.ProviderRef
+	}
+	paymentEntity, err = paymentRepoTx.FindByProviderRefForUpdate(ctx, providerCode, lockRef)
 	if err != nil {
 		return fmt.Errorf("failed to lock payment: %w", err)
 	}
 
 	// Re-vérifier sous verrou
 	if paymentEntity.IsTerminal() && event.Status != paymentEntity.Status {
-		logger.Info().
+		logger.Error().
 			Str("payment_id", paymentEntity.ID.String()).
 			Str("current_status", string(paymentEntity.Status)).
-			Msg("Payment already terminal under lock, ignoring conflicting webhook")
+			Str("webhook_status", string(event.Status)).
+			Msg("CONFLICT: payment already terminal under lock, ignoring conflicting webhook (review required)")
 		return nil
 	}
 
@@ -268,6 +274,24 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 	} else {
 		switch event.Status {
 		case entity.PaymentStatusSuccess:
+			if event.AmountCents > 0 && event.AmountCents != paymentEntity.AmountCents {
+				logger.Error().
+					Str("payment_id", paymentEntity.ID.String()).
+					Int64("expected_cents", paymentEntity.AmountCents).
+					Int64("received_cents", event.AmountCents).
+					Msg("BLOCKED: webhook amount mismatch")
+				return fmt.Errorf("%w: amount mismatch (expected %d, got %d)",
+					ErrWebhookValidation, paymentEntity.AmountCents, event.AmountCents)
+			}
+			if curr := strings.TrimSpace(metaString(event.Metadata, "currency")); curr != "" && !strings.EqualFold(curr, string(paymentEntity.Currency)) {
+				logger.Error().
+					Str("payment_id", paymentEntity.ID.String()).
+					Str("expected_currency", string(paymentEntity.Currency)).
+					Str("received_currency", curr).
+					Msg("BLOCKED: webhook currency mismatch")
+				return fmt.Errorf("%w: currency mismatch (expected %s, got %s)",
+					ErrWebhookValidation, paymentEntity.Currency, curr)
+			}
 			successRef := markSuccessProviderRef(paymentEntity, event)
 			if markErr := paymentEntity.MarkSuccess(successRef); markErr != nil {
 				return fmt.Errorf("%w: mark success: %v", ErrWebhookProcessing, markErr)
@@ -324,8 +348,11 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 			rateBps := ResolveOnlineCommissionBps(ctx, uc.commissionRateRepo, shopIDStr, logger)
 
 			providerFeesCents := int64(0)
-			if fees, ok := event.Metadata["payment_fees"].(float64); ok {
-				providerFeesCents = int64(fees * 100)
+			if fees, ok := event.Metadata["payment_fees"].(float64); ok && fees > 0 && !math.IsNaN(fees) && !math.IsInf(fees, 0) {
+				providerFeesCents = int64(math.Round(fees * 100))
+				if providerFeesCents > paymentEntity.AmountCents {
+					providerFeesCents = paymentEntity.AmountCents
+				}
 			}
 
 			settlement := ComputeOrderSettlement(
