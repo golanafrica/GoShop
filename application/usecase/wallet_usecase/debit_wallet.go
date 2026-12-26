@@ -80,6 +80,7 @@ type DebitWalletUsecase struct {
 	walletRepo repository.MerchantWalletRepository
 	txnRepo    repository.WalletTransactionRepository
 	txManager  repository.TxManager
+	uow        repository.UnitOfWork
 }
 
 // NewDebitWalletUsecase crée une nouvelle instance
@@ -93,6 +94,11 @@ func NewDebitWalletUsecase(
 		txnRepo:    txnRepo,
 		txManager:  txManager,
 	}
+}
+
+func (uc *DebitWalletUsecase) WithUnitOfWork(uow repository.UnitOfWork) *DebitWalletUsecase {
+	uc.uow = uow
+	return uc
 }
 
 // Execute débite le wallet et enregistre la transaction
@@ -113,6 +119,127 @@ func (uc *DebitWalletUsecase) Execute(ctx context.Context, req *DebitWalletReque
 	}
 	if shop.ID.String() != req.ShopID {
 		return nil, fmt.Errorf("access denied: shop_id does not match tenant")
+	}
+
+	if uc.uow != nil {
+		var resp *DebitWalletResponse
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			wallet, err := uc.walletRepo.FindByShopIDForUpdate(txCtx, shop.ID)
+			if err != nil {
+				logger.Error().Err(err).Msg("Failed to find wallet")
+				return fmt.Errorf("failed to find wallet: %w", err)
+			}
+
+			if wallet.IsFrozen {
+				logger.Warn().
+					Str("shop_id", req.ShopID).
+					Bool("is_frozen", wallet.IsFrozen).
+					Msg("Attempted to debit frozen wallet")
+				return fmt.Errorf("wallet is frozen, cannot debit")
+			}
+
+			if req.TransactionType == entity.WalletTxPayout {
+				available := wallet.AvailableCents()
+				if req.AmountCents > available {
+					logger.Warn().
+						Str("shop_id", req.ShopID).
+						Int64("requested", req.AmountCents).
+						Int64("balance_cents", wallet.BalanceCents).
+						Int64("held_cents", wallet.HeldCents).
+						Int64("refund_reserved_cents", wallet.RefundReservedCents).
+						Int64("available_cents", available).
+						Msg("❌ Débit payout refusé : dépasserait les fonds disponibles (held exclu)")
+					return fmt.Errorf(
+						"insufficient available balance: requested=%d available=%d (balance=%d held=%d refund_reserved=%d)",
+						req.AmountCents, available, wallet.BalanceCents, wallet.HeldCents, wallet.RefundReservedCents,
+					)
+				}
+				if wallet.DebtCents > 0 {
+					return fmt.Errorf("cannot process payout while wallet has residual debt: debt_cents=%d", wallet.DebtCents)
+				}
+			}
+
+			previousBalance := wallet.BalanceCents
+
+			if wallet.BalanceCents < math.MinInt64+req.AmountCents {
+				return fmt.Errorf("insufficient balance: debit underflow")
+			}
+			newBalance := wallet.BalanceCents - req.AmountCents
+
+			limit := int64(0)
+			if req.AllowNegative {
+				limit = wallet.MaxNegativeBalanceCents
+			}
+
+			if newBalance < limit {
+				logger.Warn().
+					Str("shop_id", req.ShopID).
+					Int64("amount_cents", req.AmountCents).
+					Int64("current_balance", wallet.BalanceCents).
+					Int64("max_negative", wallet.MaxNegativeBalanceCents).
+					Msg("Debit would exceed allowed negative balance")
+				return fmt.Errorf("insufficient balance: debit would exceed max negative balance (%d < %d)",
+					newBalance, limit)
+			}
+
+			if err := wallet.Debit(req.AmountCents); err != nil {
+				logger.Error().Err(err).Msg("Failed to debit wallet")
+				return fmt.Errorf("failed to debit wallet: %w", err)
+			}
+
+			if err := uc.walletRepo.Update(txCtx, wallet); err != nil {
+				logger.Error().Err(err).Msg("Failed to update wallet")
+				return fmt.Errorf("failed to update wallet: %w", err)
+			}
+
+			txnID := uuid.New().String()
+			txn := &entity.WalletTransaction{
+				ID:                txnID,
+				ShopID:            shop.ID,
+				TransactionType:   req.TransactionType,
+				AmountCents:       -req.AmountCents,
+				BalanceAfterCents: wallet.BalanceCents,
+				ReferenceType:     req.ReferenceType,
+				ReferenceID:       req.ReferenceID,
+				Description:       req.Description,
+				Status:            entity.WalletTxCompleted,
+			}
+
+			if err := uc.txnRepo.Create(txCtx, txn); err != nil {
+				logger.Error().Err(err).Msg("Failed to create transaction")
+				return fmt.Errorf("failed to create transaction: %w", err)
+			}
+
+			shouldFreeze := wallet.BalanceCents < 0 && previousBalance >= 0
+
+			logger.Info().
+				Str("shop_id", req.ShopID).
+				Int64("amount_cents", req.AmountCents).
+				Int64("previous_balance", previousBalance).
+				Int64("new_balance", wallet.BalanceCents).
+				Str("transaction_type", string(req.TransactionType)).
+				Str("transaction_id", txnID).
+				Bool("is_now_negative", wallet.BalanceCents < 0).
+				Bool("should_freeze", shouldFreeze).
+				Msg("Wallet debited successfully")
+
+			resp = &DebitWalletResponse{
+				ShopID:            wallet.ShopID.String(),
+				BalanceCents:      wallet.BalanceCents,
+				PreviousBalance:   previousBalance,
+				IsFrozen:          wallet.IsFrozen,
+				TransactionID:     txnID,
+				TransactionType:   req.TransactionType,
+				AmountCents:       req.AmountCents,
+				BalanceAfterCents: wallet.BalanceCents,
+				IsNowNegative:     wallet.BalanceCents < 0,
+				ShouldFreeze:      shouldFreeze,
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return resp, nil
 	}
 
 	// 3. Démarrer une transaction
