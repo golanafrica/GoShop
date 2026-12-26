@@ -20,17 +20,17 @@ import (
 // - En dev/test/staging : AUTORISÉ pour faciliter les tests E2E et Postman
 func allowShopSlugHeader() bool {
 	// Escape hatch explicite pour ops (ex: migration temporaire)
-	if os.Getenv("ALLOW_X_SHOP_SLUG") == "true" {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_X_SHOP_SLUG")), "true") {
 		return true
 	}
 
-	env := strings.ToLower(os.Getenv("APP_ENV"))
+	env := strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
 	switch env {
-	case "production", "prod":
-		return false // 🔒 Production : header ignoré par défaut
-	default:
-		// development, test, local, staging, empty → allow for DX
+	case "development", "dev", "test", "local", "staging":
 		return true
+	default:
+		// Fail-closed : production, vide ou inconnu -> header ignoré
+		return false
 	}
 }
 

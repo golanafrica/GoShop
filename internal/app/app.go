@@ -624,7 +624,7 @@ func (a *App) setupRouter() {
 		tontineGroupRepo,
 		tontineParticipantRepo,
 		postgresCustomerRepo,
-	)
+	).WithTxManager(txmanagerRepo)
 
 	payCycleUC := tontineusecase.NewPayCycleUsecase(
 		tontineGroupRepo,
