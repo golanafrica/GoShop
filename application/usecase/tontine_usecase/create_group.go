@@ -21,6 +21,7 @@ type CreateTontineGroupUsecase struct {
 	customerRepo    repository.CustomerRepositoryInterface
 	scoreRepo       repository.CustomerReliabilityScoreRepository // 🆕 AJOUTÉ
 	txManager       repository.TxManager
+	uow             repository.UnitOfWork
 }
 
 // NewCreateTontineGroupUsecase crée une nouvelle instance
@@ -42,6 +43,12 @@ func NewCreateTontineGroupUsecase(
 		scoreRepo:       scoreRepo, // 🆕 AJOUTÉ
 		txManager:       txManager,
 	}
+}
+
+// WithUnitOfWork configure l'UnitOfWork pour l'exécution transactionnelle via contexte.
+func (uc *CreateTontineGroupUsecase) WithUnitOfWork(uow repository.UnitOfWork) *CreateTontineGroupUsecase {
+	uc.uow = uow
+	return uc
 }
 
 // CreateGroupRequest représente la requête de création de groupe
@@ -165,6 +172,29 @@ func (uc *CreateTontineGroupUsecase) Execute(ctx context.Context, req *CreateGro
 	}
 
 	// 11. Utiliser une transaction pour garantir l'atomicité Groupe + Participant
+	if uc.uow != nil {
+		err = uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			if err := uc.groupRepo.Create(txCtx, group); err != nil {
+				return fmt.Errorf("failed to save group: %w", err)
+			}
+			// 12. Si créé par un client, l'ajouter comme premier participant
+			if creatorType == entity.TontineCreatorCustomer && creatorCustomerID != nil {
+				participant, err := entity.NewTontineParticipant(group.ID, *creatorCustomerID, 1)
+				if err != nil {
+					return fmt.Errorf("failed to create participant entity: %w", err)
+				}
+				if err := uc.participantRepo.Add(txCtx, participant); err != nil {
+					return fmt.Errorf("failed to add creator as participant: %w", err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return group, nil
+	}
+
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to start transaction: %w", err)

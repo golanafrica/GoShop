@@ -618,13 +618,13 @@ func (a *App) setupRouter() {
 		postgresCustomerRepo,
 		customerReliabilityScoreRepo,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	joinTontineGroupUC := tontineusecase.NewJoinTontineGroupUsecase(
 		tontineGroupRepo,
 		tontineParticipantRepo,
 		postgresCustomerRepo,
-	).WithTxManager(txmanagerRepo)
+	).WithTxManager(txmanagerRepo).WithUnitOfWork(txmanagerRepo)
 
 	payCycleUC := tontineusecase.NewPayCycleUsecase(
 		tontineGroupRepo,
@@ -633,7 +633,7 @@ func (a *App) setupRouter() {
 		rateRepo,
 		txmanagerRepo,
 		paymentRegistry,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	listCustomerPaymentsUC := tontineusecase.NewListCustomerPaymentsUsecase(
 		tontinePaymentRepo,
@@ -646,7 +646,7 @@ func (a *App) setupRouter() {
 		paymentRegistry,
 		processTontineWebhookUC,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	a.Logger.Info().Msg("✅ Tontine usecases initialized (create_group, join_group, pay_cycle, list_payments, sync)")
 
