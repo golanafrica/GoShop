@@ -101,10 +101,7 @@ func NewAuthMiddleware(config ...AuthMiddlewareConfig) func(http.Handler) http.H
 			// ============================================================
 			// 🆕 v4.0.0 : Extraction du rôle
 			// ============================================================
-			role, ok := claims["role"].(string)
-			if !ok || role == "" {
-				role = "merchant"
-			}
+			role, _ := claims["role"].(string)
 
 			// ============================================================
 			// 🆕 v4.4.2 : Extraction du session_id (jti)
@@ -119,7 +116,14 @@ func NewAuthMiddleware(config ...AuthMiddlewareConfig) func(http.Handler) http.H
 			// ============================================================
 			// 🆕 v4.4.2 : VÉRIFICATION DE LA SESSION ACTIVE
 			// ============================================================
-			if sessionRepo != nil && sessionID != "" {
+			if sessionRepo != nil {
+if sessionID == "" {
+logger.Warn().
+Str("user_id", userID).
+Msg("❌ Session ID (jti) manquant - accès refusé")
+utils.WriteAppError(w, utils.ErrUnauthorized)
+return
+}
 				sessionCheckStart := time.Now()
 
 				session, err := sessionRepo.FindBySessionID(r.Context(), sessionID)
@@ -132,6 +136,16 @@ func NewAuthMiddleware(config ...AuthMiddlewareConfig) func(http.Handler) http.H
 					utils.WriteAppError(w, utils.ErrUnauthorized)
 					return
 				}
+
+if session.UserID != "" && session.UserID != userID {
+logger.Warn().
+Str("user_id", userID).
+Str("session_user_id", session.UserID).
+Str("session_id", sessionID).
+Msg("❌ Session user_id mismatch - accès refusé")
+utils.WriteAppError(w, utils.ErrUnauthorized)
+return
+}
 
 				// Vérifier si la session est active
 				if !session.IsActiveSession() {
