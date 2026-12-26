@@ -338,7 +338,7 @@ func TestCheckPaymentStatus_EscrowCreatedNotSetWhenCreateFails(t *testing.T) {
 		ProviderRef: *paymentEntity.ProviderRef,
 		Status:      entity.PaymentStatusSuccess,
 	}, nil)
-	mockOrderRepo.EXPECT().UpdateStatus(gomock.Any(), paymentEntity.OrderID.String(), string(entity.OrderStatusConfirmed)).Return(nil).AnyTimes()
+	mockOrderRepo.EXPECT().UpdateStatus(gomock.Any(), paymentEntity.OrderID, string(entity.OrderStatusConfirmed)).Return(nil).AnyTimes()
 	mockEscrowRepo.EXPECT().FindByOrderID(gomock.Any(), paymentEntity.OrderID.String()).Return(nil, errors.New("not found"))
 	mockEscrowRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(errors.New("db insert failed"))
 	mockPaymentRepo.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, p *entity.Payment) error {
