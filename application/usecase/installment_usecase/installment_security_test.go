@@ -271,7 +271,7 @@ func TestProcessInstallmentPayment_PropagatesTxAndHoldsFunds(t *testing.T) {
 
 	wallet := &entity.MerchantWallet{
 		ShopID:       shopUUID,
-		BalanceCents: 0,
+		BalanceCents: 10000,
 		HeldCents:    0,
 	}
 
