@@ -21,6 +21,7 @@ type SyncTontinePaymentUsecase struct {
 	paymentRegistry  paymentusecase.PaymentRegistry
 	tontineWebhookUC *paymentusecase.ProcessTontineWebhookUsecase
 	txManager        repository.TxManager // 🛡 v4.11.0 : Pour FOR UPDATE
+	uow              repository.UnitOfWork
 }
 
 // NewSyncTontinePaymentUsecase crée une nouvelle instance
@@ -40,6 +41,12 @@ func NewSyncTontinePaymentUsecase(
 	}
 }
 
+// WithUnitOfWork configure l'UnitOfWork pour l'exécution transactionnelle via contexte.
+func (uc *SyncTontinePaymentUsecase) WithUnitOfWork(uow repository.UnitOfWork) *SyncTontinePaymentUsecase {
+	uc.uow = uow
+	return uc
+}
+
 type SyncPaymentRequest struct {
 	PaymentID      string `json:"payment_id"`
 	CustomerID     string `json:"customer_id"`
@@ -57,48 +64,74 @@ type SyncPaymentResponse struct {
 func (uc *SyncTontinePaymentUsecase) Execute(ctx context.Context, req *SyncPaymentRequest) (*SyncPaymentResponse, error) {
 	logger := zerolog.Ctx(ctx)
 
+	var payment *entity.TontinePayment
+	var earlyResp *SyncPaymentResponse
+
+	lockAndCheck := func(txCtx context.Context, paymentRepoTx repository.TontinePaymentRepository) error {
+		// Verrou pessimiste : FOR UPDATE bloque les autres syncs simultanés
+		p, err := paymentRepoTx.FindByIDUnscopedForUpdate(txCtx, req.PaymentID)
+		if err != nil {
+			return fmt.Errorf("payment not found: %w", err)
+		}
+
+		if p.CustomerID != req.CustomerID {
+			return fmt.Errorf("payment does not belong to this customer")
+		}
+
+		payment = p
+
+		// Double-check après acquisition du verrou (idempotence)
+		if p.IsDone() {
+			earlyResp = &SyncPaymentResponse{
+				PaymentID:     p.ID,
+				CurrentStatus: p.Status,
+				Synced:        false,
+				Message:       "Payment already completed",
+			}
+		}
+		return nil
+	}
+
 	// ============================================================
 	// 🛡 v4.11.0 : ANTI-RACE CONDITION
 	// Démarrer une transaction et verrouiller le paiement avec FOR UPDATE
 	// pour éviter les doubles syncs simultanés (cron + manuel)
 	// ============================================================
-	tx, err := uc.txManager.BeginTx(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to start transaction: %w", err)
-	}
-
-	// 🛡 ROLLBACK ROBUSTE : Ignore l'erreur normale sql.ErrTxDone si le Commit a déjà réussi
-	defer func() {
-		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-			logger.Error().Err(err).Msg("unexpected error during transaction rollback")
+	if uc.uow != nil {
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			return lockAndCheck(txCtx, uc.paymentRepo)
+		}); err != nil {
+			return nil, err
 		}
-	}()
+	} else {
+		tx, err := uc.txManager.BeginTx(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to start transaction: %w", err)
+		}
 
-	paymentRepoTx := uc.paymentRepo.WithTX(tx)
+		// 🛡 ROLLBACK ROBUSTE : Ignore l'erreur normale sql.ErrTxDone si le Commit a déjà réussi
+		defer func() {
+			if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+				logger.Error().Err(err).Msg("unexpected error during transaction rollback")
+			}
+		}()
 
-	// Verrou pessimiste : FOR UPDATE bloque les autres syncs simultanés
-	payment, err := paymentRepoTx.FindByIDUnscopedForUpdate(ctx, req.PaymentID)
-	if err != nil {
-		return nil, fmt.Errorf("payment not found: %w", err)
+		paymentRepoTx := uc.paymentRepo.WithTX(tx)
+		if err := lockAndCheck(ctx, paymentRepoTx); err != nil {
+			return nil, err
+		}
+		if earlyResp != nil {
+			return earlyResp, nil
+		}
+
+		// Commit le verrou AVANT d'appeler le provider externe (évite deadlock)
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("failed to commit transaction: %w", err)
+		}
 	}
 
-	if payment.CustomerID != req.CustomerID {
-		return nil, fmt.Errorf("payment does not belong to this customer")
-	}
-
-	// Double-check après acquisition du verrou (idempotence)
-	if payment.IsDone() {
-		return &SyncPaymentResponse{
-			PaymentID:     payment.ID,
-			CurrentStatus: payment.Status,
-			Synced:        false,
-			Message:       "Payment already completed",
-		}, nil
-	}
-
-	// Commit le verrou AVANT d'appeler le provider externe (évite deadlock)
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("failed to commit transaction: %w", err)
+	if earlyResp != nil {
+		return earlyResp, nil
 	}
 
 	intentID := strings.TrimSpace(payment.ProviderIntentID)
@@ -167,6 +200,45 @@ func (uc *SyncTontinePaymentUsecase) Execute(ctx context.Context, req *SyncPayme
 
 	if statusResp.Status == entity.PaymentStatusFailed && payment.Status != string(entity.TontinePaymentFailed) {
 		logger.Info().Str("payment_id", payment.ID).Msg("Payment is FAILED on provider, updating status")
+		var failResp *SyncPaymentResponse
+
+		markFailed := func(txCtx context.Context, paymentRepoTx repository.TontinePaymentRepository) error {
+			fresh, lockErr := paymentRepoTx.FindByIDUnscopedForUpdate(txCtx, payment.ID)
+			if lockErr != nil {
+				return fmt.Errorf("failed to lock payment for failure update: %w", lockErr)
+			}
+			if fresh.IsDone() {
+				failResp = &SyncPaymentResponse{
+					PaymentID:     fresh.ID,
+					CurrentStatus: fresh.Status,
+					Synced:        false,
+					Message:       "Payment already completed",
+				}
+				return nil
+			}
+
+			if err := paymentRepoTx.UpdateStatus(txCtx, fresh.ID, string(entity.TontinePaymentFailed)); err != nil {
+				return fmt.Errorf("failed to update payment status to failed: %w", err)
+			}
+
+			failResp = &SyncPaymentResponse{
+				PaymentID:     fresh.ID,
+				CurrentStatus: string(entity.TontinePaymentFailed),
+				Synced:        true,
+				Message:       "Payment marked as failed based on provider status",
+			}
+			return nil
+		}
+
+		if uc.uow != nil {
+			if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+				return markFailed(txCtx, uc.paymentRepo)
+			}); err != nil {
+				return nil, err
+			}
+			return failResp, nil
+		}
+
 		txFail, txErr := uc.txManager.BeginTx(ctx)
 		if txErr != nil {
 			return nil, fmt.Errorf("failed to start transaction: %w", txErr)
@@ -177,32 +249,16 @@ func (uc *SyncTontinePaymentUsecase) Execute(ctx context.Context, req *SyncPayme
 			}
 		}()
 
-		fresh, lockErr := uc.paymentRepo.WithTX(txFail).FindByIDUnscopedForUpdate(ctx, payment.ID)
-		if lockErr != nil {
-			return nil, fmt.Errorf("failed to lock payment for failure update: %w", lockErr)
+		if err := markFailed(ctx, uc.paymentRepo.WithTX(txFail)); err != nil {
+			return nil, err
 		}
-		if fresh.IsDone() {
-			return &SyncPaymentResponse{
-				PaymentID:     fresh.ID,
-				CurrentStatus: fresh.Status,
-				Synced:        false,
-				Message:       "Payment already completed",
-			}, nil
-		}
-
-		if err := uc.paymentRepo.WithTX(txFail).UpdateStatus(ctx, fresh.ID, string(entity.TontinePaymentFailed)); err != nil {
-			return nil, fmt.Errorf("failed to update payment status to failed: %w", err)
+		if !failResp.Synced {
+			return failResp, nil
 		}
 		if err := txFail.Commit(); err != nil {
 			return nil, fmt.Errorf("failed to commit failed status update: %w", err)
 		}
-
-		return &SyncPaymentResponse{
-			PaymentID:     fresh.ID,
-			CurrentStatus: string(entity.TontinePaymentFailed),
-			Synced:        true,
-			Message:       "Payment marked as failed based on provider status",
-		}, nil
+		return failResp, nil
 	}
 
 	return &SyncPaymentResponse{
