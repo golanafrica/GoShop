@@ -149,8 +149,11 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 			return fmt.Errorf("%w: tontine webhook handler not configured", ErrWebhookProcessing)
 		}
 
-		if tontineErr := uc.tontineWebhookUC.Execute(ctx, reference, event.ExternalID, event.Status); tontineErr != nil {
+		if tontineErr := uc.tontineWebhookUC.ExecuteWithAmount(ctx, reference, event.ExternalID, event.Status, event.AmountCents, metaString(event.Metadata, "currency")); tontineErr != nil {
 			logger.Error().Err(tontineErr).Msg("Tontine webhook processing failed")
+			if errors.Is(tontineErr, ErrWebhookValidation) {
+				return tontineErr
+			}
 			return fmt.Errorf("%w: tontine webhook: %v", ErrWebhookProcessing, tontineErr)
 		}
 
