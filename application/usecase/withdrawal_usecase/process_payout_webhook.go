@@ -200,7 +200,11 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 
 	if existing != nil && existing.Status == entity.WalletTxCompleted {
 		// Reverse déjà enregistré — vérifier qu'il correspond
-		if existing.AmountCents != refundAmount || existing.ShopID != withdrawal.ShopID {
+		expectedMatch := existing.AmountCents == refundAmount
+		if existing.GrossAmountCents != nil {
+			expectedMatch = *existing.GrossAmountCents == refundAmount
+		}
+		if !expectedMatch || existing.ShopID != withdrawal.ShopID {
 			return fmt.Errorf("existing reverse does not match expected amount/shop")
 		}
 		logger.Info().Msg("Payout reverse already recorded, skipping")
@@ -228,7 +232,11 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 		return fmt.Errorf("failed to find wallet for refund: %w", err)
 	}
 
-	wallet.BalanceCents += refundAmount
+	grossAmount := refundAmount
+	netToBalance, _, sweepErr := wallet.CreditWithDebtSweep(refundAmount)
+	if sweepErr != nil {
+		return fmt.Errorf("failed to refund wallet: %w", sweepErr)
+	}
 	wallet.UpdatedAt = time.Now().UTC()
 
 	if err := walletRepoTx.Update(ctx, wallet); err != nil {
@@ -240,7 +248,8 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 		ID:                uuid.New().String(),
 		ShopID:            withdrawal.ShopID,
 		TransactionType:   entity.WalletTxDeposit,
-		AmountCents:       refundAmount,
+		AmountCents:       netToBalance,
+		GrossAmountCents:  &grossAmount,
 		BalanceAfterCents: wallet.BalanceCents,
 		ReferenceType:     &refType,
 		ReferenceID:       &withdrawalID,
@@ -254,16 +263,7 @@ func (uc *ProcessPayoutWebhookUsecase) handlePayoutFailed(
 			strings.Contains(msg, "unique constraint") ||
 			strings.Contains(msg, "23505") {
 
-			// 🆕 PR-126 FIX : Conflit unique : relire et valider la transaction gagnante
-			winner, winnerErr := uc.txnRepo.WithTX(tx).FindByReferenceID(ctx, refType, withdrawalID)
-			if winnerErr != nil || winner == nil {
-				return fmt.Errorf("unique violation but could not re-read winner: %w", winnerErr)
-			}
-			if winner.AmountCents != refundAmount || winner.ShopID != withdrawal.ShopID {
-				return fmt.Errorf("conflicting reverse does not match expected values")
-			}
-			logger.Info().Msg("Reverse already created by concurrent worker")
-			return nil
+			return fmt.Errorf("concurrent payout reverse unique violation, caller should rollback and retry: %w", createErr)
 		}
 		return fmt.Errorf("failed to create reverse: %w", createErr)
 	}
