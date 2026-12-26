@@ -106,6 +106,13 @@ func (uc *CreateAPIKeyUsecase) Execute(
 		if !entity.IsValidScope(string(scope)) {
 			return nil, fmt.Errorf("invalid scope: %s", scope)
 		}
+if scope == entity.ScopeAdmin && admin.AdminRole != "super_admin" && admin.AdminRole != "admin" {
+logger.Warn().
+Str("admin_id", admin.AdminID).
+Str("admin_role", admin.AdminRole).
+Msg("❌ Permission refusée : ScopeAdmin réservé aux admins")
+return nil, errors.New("insufficient permissions: admin scope requires admin role")
+}
 	}
 
 	// 3. Déterminer le user cible
