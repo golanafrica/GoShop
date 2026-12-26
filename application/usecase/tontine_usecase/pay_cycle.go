@@ -24,6 +24,7 @@ type PayCycleUsecase struct {
 	paymentRepo     repository.TontinePaymentRepository
 	rateRepo        repository.CommissionRateRepository
 	txManager       repository.TxManager
+	uow             repository.UnitOfWork
 	paymentRegistry paymentusecase.PaymentRegistry
 }
 
@@ -43,6 +44,12 @@ func NewPayCycleUsecase(
 		txManager:       txManager,
 		paymentRegistry: paymentRegistry,
 	}
+}
+
+// WithUnitOfWork configure l'UnitOfWork pour l'exécution transactionnelle via contexte.
+func (uc *PayCycleUsecase) WithUnitOfWork(uow repository.UnitOfWork) *PayCycleUsecase {
+	uc.uow = uow
+	return uc
 }
 
 type PayCycleRequest struct {
@@ -137,55 +144,39 @@ func (uc *PayCycleUsecase) Execute(ctx context.Context, req *PayCycleRequest) (*
 
 	yengapayReference := GenerateTontineReference(group.ID, group.CurrentCycle, participant.ID)
 
-	// ============================================================
-	// 🛡 v4.11.0 : ANTI-RACE CONDITION
-	// Démarrer la transaction AVANT de vérifier l'existence du paiement
-	// et utiliser FOR UPDATE pour verrouiller la ligne
-	// ============================================================
-	tx, err := uc.txManager.BeginTx(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to start transaction: %w", err)
-	}
-
-	// 🛡 ROLLBACK ROBUSTE : Ignore l'erreur normale sql.ErrTxDone si le Commit a déjà réussi
-	defer func() {
-		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-			logger.Error().Err(err).Msg("unexpected error during transaction rollback")
-		}
-	}()
-
-	paymentRepoTx := uc.paymentRepo.WithTX(tx)
-
-	// Verrou pessimiste : FOR UPDATE bloque les autres threads jusqu'au commit
-	existingPayment, findErr := paymentRepoTx.FindByParticipantAndCycleForUpdate(ctx, participant.ID, group.CurrentCycle)
-	if findErr != nil && !errors.Is(findErr, sql.ErrNoRows) && !strings.Contains(strings.ToLower(findErr.Error()), "not found") && !strings.Contains(strings.ToLower(findErr.Error()), "no rows") {
-		return nil, fmt.Errorf("failed to check existing payment: %w", findErr)
-	}
-	if existingPayment != nil && existingPayment.IsDone() {
-		return nil, fmt.Errorf("you have already paid for cycle %d", group.CurrentCycle)
-	}
-
 	var paymentEntity *entity.TontinePayment
 
-	if existingPayment != nil && existingPayment.Status == entity.TontinePaymentProcessing {
-		return nil, fmt.Errorf("payment already in progress for cycle %d", group.CurrentCycle)
-	}
-
-	if existingPayment != nil && existingPayment.Status == entity.TontinePaymentFailed {
-		paymentEntity = existingPayment
-		paymentEntity.Status = entity.TontinePaymentProcessing
-		paymentEntity.YengaPayReference = &yengapayReference
-		paymentEntity.UpdatedAt = time.Now().UTC()
-		if err := paymentRepoTx.UpdateStatus(ctx, paymentEntity.ID, entity.TontinePaymentProcessing); err != nil {
-			return nil, fmt.Errorf("failed to reset failed payment: %w", err)
+	preparePayment := func(txCtx context.Context, paymentRepoTx repository.TontinePaymentRepository) error {
+		// Verrou pessimiste : FOR UPDATE bloque les autres threads jusqu'au commit
+		existingPayment, findErr := paymentRepoTx.FindByParticipantAndCycleForUpdate(txCtx, participant.ID, group.CurrentCycle)
+		if findErr != nil && !errors.Is(findErr, sql.ErrNoRows) && !strings.Contains(strings.ToLower(findErr.Error()), "not found") && !strings.Contains(strings.ToLower(findErr.Error()), "no rows") {
+			return fmt.Errorf("failed to check existing payment: %w", findErr)
 		}
-		logger.Info().Str("payment_id", paymentEntity.ID).Msg("Reusing existing failed payment (Idempotence)")
-	} else {
+		if existingPayment != nil && existingPayment.IsDone() {
+			return fmt.Errorf("you have already paid for cycle %d", group.CurrentCycle)
+		}
+
+		if existingPayment != nil && existingPayment.Status == entity.TontinePaymentProcessing {
+			return fmt.Errorf("payment already in progress for cycle %d", group.CurrentCycle)
+		}
+
+		if existingPayment != nil && existingPayment.Status == entity.TontinePaymentFailed {
+			paymentEntity = existingPayment
+			paymentEntity.Status = entity.TontinePaymentProcessing
+			paymentEntity.YengaPayReference = &yengapayReference
+			paymentEntity.UpdatedAt = time.Now().UTC()
+			if err := paymentRepoTx.UpdateStatus(txCtx, paymentEntity.ID, entity.TontinePaymentProcessing); err != nil {
+				return fmt.Errorf("failed to reset failed payment: %w", err)
+			}
+			logger.Info().Str("payment_id", paymentEntity.ID).Msg("Reusing existing failed payment (Idempotence)")
+			return nil
+		}
+
 		// Récupérer le taux exact basé sur le type de cercle
 		transactionType := getTontineTransactionType(group.CircleType)
-		rate, err := uc.rateRepo.GetDefaultRate(ctx, shop.ID.String(), transactionType)
+		rate, err := uc.rateRepo.GetDefaultRate(txCtx, shop.ID.String(), transactionType)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get commission rate: %w", err)
+			return fmt.Errorf("failed to get commission rate: %w", err)
 		}
 
 		commissionCents := entity.CalculateCommission(group.AmountPerCycleCents, rate.RateBps)
@@ -193,20 +184,52 @@ func (uc *PayCycleUsecase) Execute(ctx context.Context, req *PayCycleRequest) (*
 		dueDate := time.Now().UTC().Add(24 * time.Hour)
 		paymentEntity, err = entity.NewTontinePayment(group.ID, participant.ID, req.CustomerID, group.CurrentCycle, group.AmountPerCycleCents, commissionCents, dueDate)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create payment entity: %w", err)
+			return fmt.Errorf("failed to create payment entity: %w", err)
 		}
 		if err := paymentEntity.MarkProcessing(yengapayReference); err != nil {
-			return nil, fmt.Errorf("failed to mark payment processing: %w", err)
+			return fmt.Errorf("failed to mark payment processing: %w", err)
 		}
 
-		if err = paymentRepoTx.Create(ctx, paymentEntity); err != nil {
-			return nil, fmt.Errorf("failed to save payment: %w", err)
+		if err = paymentRepoTx.Create(txCtx, paymentEntity); err != nil {
+			return fmt.Errorf("failed to save payment: %w", err)
 		}
+		return nil
 	}
 
-	// Commit la transaction de création/vérification AVANT d'appeler le provider externe
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("failed to commit transaction: %w", err)
+	// ============================================================
+	// 🛡 v4.11.0 : ANTI-RACE CONDITION
+	// Démarrer la transaction AVANT de vérifier l'existence du paiement
+	// et utiliser FOR UPDATE pour verrouiller la ligne.
+	// L'appel externe au prestataire reste strictement en dehors de la transaction.
+	// ============================================================
+	if uc.uow != nil {
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			return preparePayment(txCtx, uc.paymentRepo)
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		tx, err := uc.txManager.BeginTx(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to start transaction: %w", err)
+		}
+
+		// 🛡 ROLLBACK ROBUSTE : Ignore l'erreur normale sql.ErrTxDone si le Commit a déjà réussi
+		defer func() {
+			if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+				logger.Error().Err(err).Msg("unexpected error during transaction rollback")
+			}
+		}()
+
+		paymentRepoTx := uc.paymentRepo.WithTX(tx)
+		if err := preparePayment(ctx, paymentRepoTx); err != nil {
+			return nil, err
+		}
+
+		// Commit la transaction de création/vérification AVANT d'appeler le provider externe
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("failed to commit transaction: %w", err)
+		}
 	}
 
 	provider, err := uc.paymentRegistry.GetAvailable(ctx, entity.ProviderYengaPay)
