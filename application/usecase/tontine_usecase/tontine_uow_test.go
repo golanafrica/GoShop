@@ -81,14 +81,14 @@ func TestCreateTontineGroupUsecase_WithUnitOfWork_Success(t *testing.T) {
 		TotalCycles:       3,
 	}
 
-	product := &entity.Product{ID: uuid.MustParse(productID), PriceCents: 30000}
+	product := &entity.Product{ID: productID, PriceCents: 30000}
 	settings := &entity.ProductTontineSettings{
 		ProductID:        productID,
 		ShopID:           shopID.String(),
 		IsTontineEnabled: true,
 		MinParticipants:  2,
 		MaxParticipants:  10,
-		AllowedCircles:   []string{entity.TontineCircleFamily},
+		AllowFamilyCircle: true,
 	}
 	customer := &entity.Customer{ID: customerID, KYCLevel: entity.KYCLevelVerified}
 	score := entity.NewCustomerReliabilityScore(customerID)
@@ -148,14 +148,14 @@ func TestCreateTontineGroupUsecase_WithUnitOfWork_RollsBackOnAddError(t *testing
 		TotalCycles:       3,
 	}
 
-	product := &entity.Product{ID: uuid.MustParse(productID), PriceCents: 30000}
+	product := &entity.Product{ID: productID, PriceCents: 30000}
 	settings := &entity.ProductTontineSettings{
 		ProductID:        productID,
 		ShopID:           shopID.String(),
 		IsTontineEnabled: true,
 		MinParticipants:  2,
 		MaxParticipants:  10,
-		AllowedCircles:   []string{entity.TontineCircleFamily},
+		AllowFamilyCircle: true,
 	}
 	customer := &entity.Customer{ID: customerID, KYCLevel: entity.KYCLevelVerified}
 	score := entity.NewCustomerReliabilityScore(customerID)
@@ -317,7 +317,7 @@ func TestPayCycleUsecase_WithUnitOfWork_ProviderOutsideTx(t *testing.T) {
 		ID:         participantID,
 		GroupID:    groupID,
 		CustomerID: customerID,
-		Status:     entity.TontineParticipantActive,
+		Status:     entity.ParticipantStatusActive,
 	}
 	rate := &entity.CommissionRate{RateBps: 250}
 
@@ -414,7 +414,7 @@ func TestSyncTontinePaymentUsecase_WithUnitOfWork_MarksFailedOutsideProviderTx(t
 		}),
 	)
 
-	ctx := tenant.WithShop(context.Background(), &entity.Shop{ID: uuid.New()})
+	ctx := tenant.WithTenant(context.Background(), &entity.Shop{ID: uuid.New()})
 	resp, err := uc.Execute(ctx, &tontineusecase.SyncPaymentRequest{
 		PaymentID:  "tp-uow-1",
 		CustomerID: "cust-1",
