@@ -87,6 +87,15 @@ func (uc *RedeemTontineVoucherUsecase) Execute(ctx context.Context, req *RedeemT
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Verrouiller et marquer le voucher redeemed AVANT toute libération de fonds wallet.
+	// Si releaseHeldUC.ExecuteWithTx échoue, le defer tx.Rollback() annule le redeem.
+	if err := uc.voucherRepo.WithTX(tx).Redeem(ctx, req.VoucherCode, req.RedeemedBy); err != nil {
+		logger.Error().Err(err).
+			Str("voucher", voucher.VoucherCode).
+			Msg("Failed to redeem voucher — rolling back")
+		return nil, fmt.Errorf("redeem voucher: %w", err)
+	}
+
 	released := int64(0)
 	available := int64(0)
 	held := int64(0)
@@ -114,14 +123,6 @@ func (uc *RedeemTontineVoucherUsecase) Execute(ctx context.Context, req *RedeemT
 		released = resp.ReleasedCents
 		available = resp.AvailableCents
 		held = resp.HeldCents
-	}
-
-	// 🆕 PR-130 : Redeem dans la même TX. Si ça échoue, le rollback annulera aussi le release held.
-	if err := uc.voucherRepo.WithTX(tx).Redeem(ctx, req.VoucherCode, req.RedeemedBy); err != nil {
-		logger.Error().Err(err).
-			Str("voucher", voucher.VoucherCode).
-			Msg("CRITICAL: redeem failed after release — rolling back")
-		return nil, fmt.Errorf("redeem voucher: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {

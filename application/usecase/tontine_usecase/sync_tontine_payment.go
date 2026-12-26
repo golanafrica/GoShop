@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	paymentusecase "Goshop/application/usecase/payment_usecase"
 	"Goshop/domain/entity"
@@ -19,7 +20,7 @@ type SyncTontinePaymentUsecase struct {
 	groupRepo        repository.TontineGroupRepository
 	paymentRegistry  paymentusecase.PaymentRegistry
 	tontineWebhookUC *paymentusecase.ProcessTontineWebhookUsecase
-	txManager        repository.TxManager // 🛡️ v4.11.0 : Pour FOR UPDATE
+	txManager        repository.TxManager // 🛡 v4.11.0 : Pour FOR UPDATE
 }
 
 // NewSyncTontinePaymentUsecase crée une nouvelle instance
@@ -28,7 +29,7 @@ func NewSyncTontinePaymentUsecase(
 	groupRepo repository.TontineGroupRepository,
 	paymentRegistry paymentusecase.PaymentRegistry,
 	tontineWebhookUC *paymentusecase.ProcessTontineWebhookUsecase,
-	txManager repository.TxManager, // 🛡️ v4.11.0 : Ajouté
+	txManager repository.TxManager, // 🛡 v4.11.0 : Ajouté
 ) *SyncTontinePaymentUsecase {
 	return &SyncTontinePaymentUsecase{
 		paymentRepo:      paymentRepo,
@@ -57,7 +58,7 @@ func (uc *SyncTontinePaymentUsecase) Execute(ctx context.Context, req *SyncPayme
 	logger := zerolog.Ctx(ctx)
 
 	// ============================================================
-	// 🛡️ v4.11.0 : ANTI-RACE CONDITION
+	// 🛡 v4.11.0 : ANTI-RACE CONDITION
 	// Démarrer une transaction et verrouiller le paiement avec FOR UPDATE
 	// pour éviter les doubles syncs simultanés (cron + manuel)
 	// ============================================================
@@ -66,7 +67,7 @@ func (uc *SyncTontinePaymentUsecase) Execute(ctx context.Context, req *SyncPayme
 		return nil, fmt.Errorf("failed to start transaction: %w", err)
 	}
 
-	// 🛡️ ROLLBACK ROBUSTE : Ignore l'erreur normale sql.ErrTxDone si le Commit a déjà réussi
+	// 🛡 ROLLBACK ROBUSTE : Ignore l'erreur normale sql.ErrTxDone si le Commit a déjà réussi
 	defer func() {
 		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
 			logger.Error().Err(err).Msg("unexpected error during transaction rollback")
@@ -100,9 +101,9 @@ func (uc *SyncTontinePaymentUsecase) Execute(ctx context.Context, req *SyncPayme
 		return nil, fmt.Errorf("failed to commit transaction: %w", err)
 	}
 
-	intentID := req.ProviderIntent
-	if intentID == "" {
-		intentID = payment.ProviderIntentID
+	intentID := strings.TrimSpace(payment.ProviderIntentID)
+	if reqIntent := strings.TrimSpace(req.ProviderIntent); reqIntent != "" && reqIntent != intentID {
+		return nil, fmt.Errorf("provider_intent does not match payment")
 	}
 
 	if intentID == "" {
@@ -130,6 +131,9 @@ func (uc *SyncTontinePaymentUsecase) Execute(ctx context.Context, req *SyncPayme
 	if statusResp.Status == entity.PaymentStatusSuccess && !payment.IsDone() {
 		logger.Info().Str("payment_id", payment.ID).Msg("Payment is SUCCESS on provider, triggering webhook logic")
 
+		if payment.YengaPayReference == nil || strings.TrimSpace(*payment.YengaPayReference) == "" {
+			return nil, fmt.Errorf("payment has no provider reference")
+		}
 		ref := *payment.YengaPayReference
 		externalID := statusResp.ProviderRef
 		if externalID == "" {
@@ -163,10 +167,38 @@ func (uc *SyncTontinePaymentUsecase) Execute(ctx context.Context, req *SyncPayme
 
 	if statusResp.Status == entity.PaymentStatusFailed && payment.Status != string(entity.TontinePaymentFailed) {
 		logger.Info().Str("payment_id", payment.ID).Msg("Payment is FAILED on provider, updating status")
-		_ = uc.paymentRepo.UpdateStatus(ctx, payment.ID, string(entity.TontinePaymentFailed))
+		txFail, txErr := uc.txManager.BeginTx(ctx)
+		if txErr != nil {
+			return nil, fmt.Errorf("failed to start transaction: %w", txErr)
+		}
+		defer func() {
+			if rbErr := txFail.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+				logger.Error().Err(rbErr).Msg("unexpected error during txFail rollback")
+			}
+		}()
+
+		fresh, lockErr := uc.paymentRepo.WithTX(txFail).FindByIDUnscopedForUpdate(ctx, payment.ID)
+		if lockErr != nil {
+			return nil, fmt.Errorf("failed to lock payment for failure update: %w", lockErr)
+		}
+		if fresh.IsDone() {
+			return &SyncPaymentResponse{
+				PaymentID:     fresh.ID,
+				CurrentStatus: fresh.Status,
+				Synced:        false,
+				Message:       "Payment already completed",
+			}, nil
+		}
+
+		if err := uc.paymentRepo.WithTX(txFail).UpdateStatus(ctx, fresh.ID, string(entity.TontinePaymentFailed)); err != nil {
+			return nil, fmt.Errorf("failed to update payment status to failed: %w", err)
+		}
+		if err := txFail.Commit(); err != nil {
+			return nil, fmt.Errorf("failed to commit failed status update: %w", err)
+		}
 
 		return &SyncPaymentResponse{
-			PaymentID:     payment.ID,
+			PaymentID:     fresh.ID,
 			CurrentStatus: string(entity.TontinePaymentFailed),
 			Synced:        true,
 			Message:       "Payment marked as failed based on provider status",
