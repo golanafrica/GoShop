@@ -460,10 +460,10 @@ func (a *App) setupRouter() {
 		txmanagerRepo,
 	)
 
-	creditWalletUC := walletusecase.NewCreditWalletUsecase(walletRepo, walletTxnRepo, escrowRepo, txmanagerRepo)
-	debitWalletUC := walletusecase.NewDebitWalletUsecase(walletRepo, walletTxnRepo, txmanagerRepo)
-	freezeAccountUC := walletusecase.NewFreezeAccountUsecase(walletRepo, freezeRepo, txmanagerRepo)
-	releaseHeldWalletUC := walletusecase.NewReleaseHeldWalletUsecase(walletRepo, walletTxnRepo, txmanagerRepo)
+	creditWalletUC := walletusecase.NewCreditWalletUsecase(walletRepo, walletTxnRepo, escrowRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
+	debitWalletUC := walletusecase.NewDebitWalletUsecase(walletRepo, walletTxnRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
+	freezeAccountUC := walletusecase.NewFreezeAccountUsecase(walletRepo, freezeRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
+	releaseHeldWalletUC := walletusecase.NewReleaseHeldWalletUsecase(walletRepo, walletTxnRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
 
 	completePaymentUC := paymentusecase.NewCompletePaymentUsecase(
 		paymentRepo,
@@ -654,7 +654,7 @@ func (a *App) setupRouter() {
 		tontineVoucherRepo,
 		releaseHeldWalletUC,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	uploadKYCUC := customerusecase.NewUploadKYCDocumentUsecase(
 		kycDocRepo,
