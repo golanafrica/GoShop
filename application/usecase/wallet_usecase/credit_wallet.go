@@ -72,6 +72,7 @@ type CreditWalletUsecase struct {
 	txnRepo    repository.WalletTransactionRepository
 	escrowRepo repository.EscrowAccountRepository
 	txManager  repository.TxManager
+	uow        repository.UnitOfWork
 }
 
 // NewCreditWalletUsecase crée une nouvelle instance
@@ -87,6 +88,11 @@ func NewCreditWalletUsecase(
 		escrowRepo: escrowRepo,
 		txManager:  txManager,
 	}
+}
+
+func (uc *CreditWalletUsecase) WithUnitOfWork(uow repository.UnitOfWork) *CreditWalletUsecase {
+	uc.uow = uow
+	return uc
 }
 
 // Execute crédite le wallet d'un marchand (gère sa propre transaction)
@@ -107,6 +113,188 @@ func (uc *CreditWalletUsecase) Execute(ctx context.Context, req *CreditWalletReq
 
 	if shop.ID.String() != req.ShopID {
 		return nil, fmt.Errorf("access denied: shop_id does not match tenant")
+	}
+
+	if uc.uow != nil {
+		var resp *CreditWalletResponse
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			// Sécurité gate escrow (via la TX portée par txCtx)
+			if req.ReferenceType != nil && req.ReferenceID != nil && uc.escrowRepo != nil {
+				switch *req.ReferenceType {
+				case "order", "credit_contract", "escrow_release":
+					var escrow *entity.EscrowAccount
+					var findErr error
+
+					switch *req.ReferenceType {
+					case "order":
+						escrow, findErr = uc.escrowRepo.FindByOrderID(txCtx, *req.ReferenceID)
+					case "credit_contract":
+						escrow, findErr = uc.escrowRepo.FindByCreditContractID(txCtx, *req.ReferenceID)
+					case "escrow_release":
+						escrow, findErr = uc.escrowRepo.FindByID(txCtx, *req.ReferenceID)
+					}
+
+					if findErr != nil {
+						if !isNotFound(findErr) {
+							return fmt.Errorf("failed to verify escrow before credit: %w", findErr)
+						}
+					} else if escrow != nil {
+						if escrow.IsBlockedFromRelease() {
+							return fmt.Errorf(
+								"cannot credit wallet: escrow %s is locked (status: %s). Funds must be released first",
+								escrow.ID, escrow.Status,
+							)
+						}
+						if !escrow.CanReleaseToMerchant() {
+							return fmt.Errorf("escrow %s cannot release funds (status: %s)", escrow.ID, escrow.Status)
+						}
+					}
+				}
+			}
+
+			// 1. Trouver ou créer le wallet (avec verrou FOR UPDATE via txCtx)
+			wallet, err := uc.walletRepo.FindByShopIDForUpdate(txCtx, shop.ID)
+			if err != nil {
+				if isNotFound(err) {
+					wallet = entity.NewMerchantWallet(shop.ID)
+					if err := uc.walletRepo.Create(txCtx, wallet); err != nil {
+						return fmt.Errorf("failed to create wallet: %w", err)
+					}
+				} else {
+					return fmt.Errorf("failed to find wallet: %w", err)
+				}
+			}
+
+			// Frozen check
+			if wallet.IsFrozen && wallet.DebtCents == 0 && req.TransactionType != entity.WalletTxUnfreezeDeposit {
+				return fmt.Errorf("wallet is frozen, cannot credit")
+			}
+
+			// 2. Vérification d'idempotence (via txCtx)
+			if req.ReferenceType != nil && req.ReferenceID != nil {
+				existing, findErr := uc.txnRepo.FindByReferenceID(txCtx, *req.ReferenceType, *req.ReferenceID)
+				if findErr != nil {
+					if !isNotFound(findErr) {
+						return fmt.Errorf("failed to check existing wallet transaction: %w", findErr)
+					}
+				} else if existing != nil && existing.Status == entity.WalletTxCompleted {
+					if err := assertIdempotentCreditMatch(existing, req); err != nil {
+						return err
+					}
+					previousBalance := existing.BalanceAfterCents - existing.AmountCents
+					var sweptCents int64
+					if existing.GrossAmountCents != nil && *existing.GrossAmountCents > existing.AmountCents {
+						sweptCents = *existing.GrossAmountCents - existing.AmountCents
+					}
+					resp = &CreditWalletResponse{
+						ShopID:              existing.ShopID.String(),
+						BalanceCents:        wallet.BalanceCents,
+						HeldCents:           wallet.HeldCents,
+						RefundReservedCents: wallet.RefundReservedCents,
+						AvailableCents:      wallet.AvailableCents(),
+						PreviousBalance:     previousBalance,
+						IsFrozen:            wallet.IsFrozen,
+						TransactionID:       existing.ID,
+						TransactionType:     existing.TransactionType,
+						AmountCents:         existing.AmountCents,
+						BalanceAfterCents:   existing.BalanceAfterCents,
+						Held:                existing.Description != nil && strings.Contains(*existing.Description, "(held until proof/redeem)"),
+						SweptCents:          sweptCents,
+					}
+					return nil
+				}
+			}
+
+			// 3. Crédit en mémoire
+			previousBalance := wallet.BalanceCents
+			grossCents := req.AmountCents
+			var netToBalance int64
+			var swept int64
+
+			if req.HoldAfterCredit {
+				if err := wallet.CreditAndHold(grossCents); err != nil {
+					return fmt.Errorf("failed to credit-and-hold wallet: %w", err)
+				}
+				netToBalance = grossCents
+				swept = 0
+			} else {
+				netToBalance, swept, err = wallet.CreditWithDebtSweep(grossCents)
+				if err != nil {
+					return fmt.Errorf("failed to credit wallet: %w", err)
+				}
+			}
+
+			// 4. Mise à jour du wallet (via txCtx)
+			if err := uc.walletRepo.Update(txCtx, wallet); err != nil {
+				return fmt.Errorf("failed to update wallet: %w", err)
+			}
+
+			// 5. Ledger : uniquement l'effet net sur balance_cents
+			txnID := uuid.New().String()
+			desc := req.Description
+			if req.HoldAfterCredit && desc != nil {
+				heldNote := *desc + " (held until proof/redeem)"
+				desc = &heldNote
+			} else if swept > 0 && netToBalance == 0 {
+				markerDesc := fmt.Sprintf("Crédit de %d centimes intégralement absorbé par la dette (full debt sweep)", grossCents)
+				desc = &markerDesc
+			} else if swept > 0 {
+				base := ""
+				if desc != nil {
+					base = *desc + " | "
+				}
+				adj := fmt.Sprintf("%sdebt_sweep %d cents (gross=%d net=%d)", base, swept, grossCents, netToBalance)
+				desc = &adj
+			}
+
+			txn := &entity.WalletTransaction{
+				ID:                txnID,
+				ShopID:            shop.ID,
+				TransactionType:   req.TransactionType,
+				AmountCents:       netToBalance,
+				GrossAmountCents:  &grossCents,
+				BalanceAfterCents: wallet.BalanceCents,
+				ReferenceType:     req.ReferenceType,
+				ReferenceID:       req.ReferenceID,
+				Description:       desc,
+				Status:            entity.WalletTxCompleted,
+			}
+
+			if err := uc.txnRepo.Create(txCtx, txn); err != nil {
+				if isUniqueViolation(err) {
+					return fmt.Errorf("concurrent credit unique violation, caller should rollback and retry: %w", err)
+				}
+				return fmt.Errorf("failed to create transaction: %w", err)
+			}
+
+			logger.Info().
+				Str("shop_id", req.ShopID).
+				Int64("gross_cents", grossCents).
+				Int64("net_to_balance", netToBalance).
+				Int64("swept_cents", swept).
+				Str("transaction_id", txnID).
+				Msg("Wallet credit logic processed successfully within transaction")
+
+			resp = &CreditWalletResponse{
+				ShopID:              wallet.ShopID.String(),
+				BalanceCents:        wallet.BalanceCents,
+				HeldCents:           wallet.HeldCents,
+				RefundReservedCents: wallet.RefundReservedCents,
+				AvailableCents:      wallet.AvailableCents(),
+				PreviousBalance:     previousBalance,
+				IsFrozen:            wallet.IsFrozen,
+				TransactionID:       txnID,
+				TransactionType:     req.TransactionType,
+				AmountCents:         netToBalance,
+				BalanceAfterCents:   wallet.BalanceCents,
+				Held:                req.HoldAfterCredit,
+				SweptCents:          swept,
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return resp, nil
 	}
 
 	tx, err := uc.txManager.BeginTx(ctx)

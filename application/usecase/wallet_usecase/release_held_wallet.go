@@ -46,6 +46,7 @@ type ReleaseHeldWalletUsecase struct {
 	walletRepo repository.MerchantWalletRepository
 	txnRepo    repository.WalletTransactionRepository
 	txManager  repository.TxManager
+	uow        repository.UnitOfWork
 }
 
 func NewReleaseHeldWalletUsecase(
@@ -58,6 +59,11 @@ func NewReleaseHeldWalletUsecase(
 		txnRepo:    txnRepo,
 		txManager:  txManager,
 	}
+}
+
+func (uc *ReleaseHeldWalletUsecase) WithUnitOfWork(uow repository.UnitOfWork) *ReleaseHeldWalletUsecase {
+	uc.uow = uow
+	return uc
 }
 
 // Execute libère du held (disponible ↑), puis sweepe la dette résiduelle
@@ -74,6 +80,18 @@ func (uc *ReleaseHeldWalletUsecase) Execute(ctx context.Context, req *ReleaseHel
 	}
 	if shop.ID.String() != req.ShopID {
 		return nil, fmt.Errorf("access denied: shop_id does not match tenant")
+	}
+
+	if uc.uow != nil {
+		var resp *ReleaseHeldWalletResponse
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			var txErr error
+			resp, txErr = uc.ExecuteInCurrentTx(txCtx, req)
+			return txErr
+		}); err != nil {
+			return nil, err
+		}
+		return resp, nil
 	}
 
 	tx, err := uc.txManager.BeginTx(ctx)
@@ -187,6 +205,106 @@ func (uc *ReleaseHeldWalletUsecase) ExecuteWithTx(
 			Status:            entity.WalletTxCompleted,
 		}
 		if err := uc.txnRepo.WithTX(tx).Create(ctx, sweepTxn); err != nil {
+			return nil, fmt.Errorf("failed to create debt_sweep transaction: %w", err)
+		}
+	}
+
+	return &ReleaseHeldWalletResponse{
+		ShopID:              wallet.ShopID.String(),
+		BalanceCents:        wallet.BalanceCents,
+		HeldCents:           wallet.HeldCents,
+		RefundReservedCents: wallet.RefundReservedCents,
+		AvailableCents:      wallet.AvailableCents(),
+		ReleasedCents:       req.AmountCents,
+		SweptCents:          swept,
+		DebtCents:           wallet.DebtCents,
+	}, nil
+}
+// ExecuteInCurrentTx libère le held + debt sweep dans la transaction portée par ctx (sans BeginTx ni WithTX).
+func (uc *ReleaseHeldWalletUsecase) ExecuteInCurrentTx(
+	ctx context.Context,
+	req *ReleaseHeldWalletRequest,
+) (*ReleaseHeldWalletResponse, error) {
+	logger := zerolog.Ctx(ctx)
+
+	if err := req.Validate(); err != nil {
+		return nil, fmt.Errorf("validation error: %w", err)
+	}
+
+	shop, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("multi-tenant: %w", err)
+	}
+	if shop.ID.String() != req.ShopID {
+		return nil, fmt.Errorf("access denied: shop_id does not match tenant")
+	}
+
+	wallet, err := uc.walletRepo.FindByShopIDForUpdate(ctx, shop.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find wallet: %w", err)
+	}
+
+	if err := uc.walletRepo.ReleaseHeld(ctx, shop.ID, req.AmountCents); err != nil {
+		logger.Warn().Err(err).
+			Int64("requested", req.AmountCents).
+			Msg("ReleaseHeld refused")
+		return nil, fmt.Errorf("release held: %w", err)
+	}
+
+	wallet.HeldCents -= req.AmountCents
+
+	var swept int64
+	if wallet.DebtCents > 0 {
+		available := wallet.AvailableCents()
+		if available < 0 {
+			available = 0
+		}
+		swept = wallet.DebtCents
+		if available < swept {
+			swept = available
+		}
+		if swept > 0 {
+			wallet.DebtCents -= swept
+			wallet.BalanceCents -= swept
+			if wallet.DebtCents < 0 {
+				wallet.DebtCents = 0
+			}
+		}
+	}
+
+	if err := uc.walletRepo.Update(ctx, wallet); err != nil {
+		return nil, fmt.Errorf("failed to update wallet: %w", err)
+	}
+
+	if swept > 0 && uc.txnRepo != nil {
+		sweepRefType := "debt_sweep"
+		var sweepRefID *string
+		if req.ReferenceID != nil {
+			sweepRefID = req.ReferenceID
+		} else {
+			id := uuid.New().String()
+			sweepRefID = &id
+		}
+		sweepDesc := fmt.Sprintf(
+			"Debt sweep on release_held shop=%s released=%d swept=%d",
+			req.ShopID, req.AmountCents, swept,
+		)
+		if req.Description != nil && *req.Description != "" {
+			sweepDesc = *req.Description + " | " + sweepDesc
+		}
+		sweepAmt := -swept
+		sweepTxn := &entity.WalletTransaction{
+			ID:                uuid.New().String(),
+			ShopID:            shop.ID,
+			TransactionType:   entity.WalletTxDebtSweep,
+			AmountCents:       sweepAmt,
+			BalanceAfterCents: wallet.BalanceCents,
+			ReferenceType:     &sweepRefType,
+			ReferenceID:       sweepRefID,
+			Description:       &sweepDesc,
+			Status:            entity.WalletTxCompleted,
+		}
+		if err := uc.txnRepo.Create(ctx, sweepTxn); err != nil {
 			return nil, fmt.Errorf("failed to create debt_sweep transaction: %w", err)
 		}
 	}
