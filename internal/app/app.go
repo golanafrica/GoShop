@@ -443,7 +443,7 @@ func (a *App) setupRouter() {
 		paymentRegistry,
 		shopRepo,
 		escrowRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	checkPaymentStatusUC := paymentusecase.NewCheckPaymentStatusUsecase(
 		paymentRepo,

@@ -28,6 +28,7 @@ type InitiatePaymentUsecase struct {
 	registry        PaymentRegistry
 	shopPaymentRepo ShopPaymentSettingsRepository
 	escrowRepo      repository.EscrowAccountRepository
+	uow             repository.UnitOfWork
 }
 
 // NewInitiatePaymentUsecase crée une nouvelle instance
@@ -45,6 +46,18 @@ func NewInitiatePaymentUsecase(
 		shopPaymentRepo: shopPaymentRepo,
 		escrowRepo:      escrowRepo,
 	}
+}
+
+func (uc *InitiatePaymentUsecase) WithUnitOfWork(uow repository.UnitOfWork) *InitiatePaymentUsecase {
+	uc.uow = uow
+	return uc
+}
+
+func (uc *InitiatePaymentUsecase) runInTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if uc.uow == nil {
+		return fn(ctx)
+	}
+	return uc.uow.WithinTx(ctx, fn)
 }
 
 // Execute initie le paiement
@@ -169,7 +182,7 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 
 	providerResp, err := provider.InitiatePayment(ctx, providerReq)
 	if err != nil {
-		// 🛡️ PR 4 AUDIT : Gestion intelligente des erreurs prestataire
+		// 🛡 PR 4 AUDIT : Gestion intelligente des erreurs prestataire
 		var initUnknown *payment.ErrPaymentInitUnknown
 		var initDefinitive *payment.ErrPaymentInitDefinitive
 
@@ -228,6 +241,7 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 	}
 
 	// 12. Traitement du succès immédiat (ONE_STEP)
+	finalizedInTx := false
 	if providerResp.Status == entity.PaymentStatusSuccess {
 		if err := newPayment.MarkSuccess(providerResp.ProviderRef); err != nil {
 			return nil, fmt.Errorf("mark payment as success: %w", err)
@@ -249,31 +263,29 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 		grossAmountCents := totalCents - providerFeesCents
 		netAmountCents := grossAmountCents - commissionCents
 
-		// Créer l'escrow si le montant net est > 0
-		if netAmountCents > 0 && uc.escrowRepo != nil {
-			orderID := orderUUID
-			now := time.Now().UTC()
+		txErr := uc.runInTx(ctx, func(txCtx context.Context) error {
+			// Créer l'escrow si le montant net est > 0
+			if netAmountCents > 0 && uc.escrowRepo != nil {
+				orderID := orderUUID
+				now := time.Now().UTC()
 
-			escrow := &entity.EscrowAccount{
-				ShopID:              shop.ID,
-				OrderID:             &orderID,
-				SourceType:          entity.EscrowSourceOrder,
-				TotalAmountCents:    grossAmountCents,
-				ReleasedAmountCents: 0,
-				CommissionCents:     commissionCents,
-				Status:              entity.EscrowAccountFundsHeld,
-				FundsHeldAt:         now,
-				CreatedAt:           now,
-				UpdatedAt:           now,
-			}
-
-			if err := uc.escrowRepo.Create(ctx, escrow); err != nil {
-				logger.Error().Err(err).Msg("Critical: Failed to create escrow on immediate success")
-				if newPayment.Metadata == nil {
-					newPayment.Metadata = make(map[string]interface{})
+				escrow := &entity.EscrowAccount{
+					ShopID:              shop.ID,
+					OrderID:             &orderID,
+					SourceType:          entity.EscrowSourceOrder,
+					TotalAmountCents:    grossAmountCents,
+					ReleasedAmountCents: 0,
+					CommissionCents:     commissionCents,
+					Status:              entity.EscrowAccountFundsHeld,
+					FundsHeldAt:         now,
+					CreatedAt:           now,
+					UpdatedAt:           now,
 				}
-				newPayment.Metadata["escrow_pending"] = true
-			} else {
+
+				if err := uc.escrowRepo.Create(txCtx, escrow); err != nil {
+					return fmt.Errorf("create escrow: %w", err)
+				}
+
 				if newPayment.Metadata == nil {
 					newPayment.Metadata = make(map[string]interface{})
 				}
@@ -288,25 +300,42 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 					Int64("net_amount", netAmountCents).
 					Msg("✅ Escrow created for ONE_STEP success (Dynamic fees)")
 			}
-		}
 
-		// 13. Confirmer la commande (Best effort)
-		if uc.orderRepo != nil {
-			orderToUpdate, err := uc.orderRepo.FindByID(ctx, req.OrderID)
-			if err == nil && orderToUpdate != nil && orderToUpdate.Status == string(entity.OrderStatusPending) {
-				orderToUpdate.Status = string(entity.OrderStatusConfirmed)
-				acceptedAt := time.Now().UTC()
-				orderToUpdate.AcceptedAt = &acceptedAt
-				orderToUpdate.UpdatedAt = acceptedAt
+			// 13. Confirmer la commande
+			if uc.orderRepo != nil {
+				orderToUpdate, err := uc.orderRepo.FindByID(txCtx, req.OrderID)
+				if err == nil && orderToUpdate != nil && orderToUpdate.Status == string(entity.OrderStatusPending) {
+					orderToUpdate.Status = string(entity.OrderStatusConfirmed)
+					acceptedAt := time.Now().UTC()
+					orderToUpdate.AcceptedAt = &acceptedAt
+					orderToUpdate.UpdatedAt = acceptedAt
 
-				if err := uc.orderRepo.UpdateOrder(ctx, orderToUpdate); err != nil {
-					logger.Error().Err(err).Msg("Failed to update order status to confirmed")
-				} else {
+					if err := uc.orderRepo.UpdateOrder(txCtx, orderToUpdate); err != nil {
+						return fmt.Errorf("update order status to confirmed: %w", err)
+					}
 					logger.Info().
 						Str("order_id", req.OrderID).
 						Msg("✅ Order status automatically updated to 'confirmed' (ONE_STEP)")
 				}
 			}
+
+			if err := uc.paymentRepo.Update(txCtx, newPayment); err != nil {
+				return fmt.Errorf("update payment: %w", err)
+			}
+
+			return nil
+		})
+
+		if txErr != nil {
+			logger.Error().Err(txErr).Msg("Critical: Failed to finalize ONE_STEP payment atomically")
+			if newPayment.Metadata == nil {
+				newPayment.Metadata = make(map[string]interface{})
+			}
+			delete(newPayment.Metadata, "escrow_created")
+			delete(newPayment.Metadata, "escrow_id")
+			newPayment.Metadata["escrow_pending"] = true
+		} else {
+			finalizedInTx = true
 		}
 	} else {
 		// TWO_STEP ou ONE_STEP sans OTP : en attente
@@ -316,8 +345,10 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 	}
 
 	// 14. Persister (Toujours exécuté, même si escrow a échoué, pour sauvegarder le statut 'success')
-	if err := uc.paymentRepo.Update(ctx, newPayment); err != nil {
-		return nil, fmt.Errorf("update payment: %w", err)
+	if !finalizedInTx {
+		if err := uc.paymentRepo.Update(ctx, newPayment); err != nil {
+			return nil, fmt.Errorf("update payment: %w", err)
+		}
 	}
 
 	logger.Info().
