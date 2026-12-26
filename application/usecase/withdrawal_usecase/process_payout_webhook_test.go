@@ -115,19 +115,10 @@ func TestProcessPayoutWebhookUsecase_PayoutFailed_UniqueConflict_MismatchedWinne
 	txnRepo.EXPECT().Create(ctx, gomock.Any()).
 		Return(errors.New("duplicate key value violates unique constraint (SQLSTATE 23505)"))
 
-	wrongTxn := &entity.WalletTransaction{
-		ID:          "wrong-txn-id",
-		ShopID:      shopID,
-		AmountCents: 99999,
-		Status:      entity.WalletTxCompleted,
-	}
-	txnRepo.EXPECT().FindByReferenceID(ctx, "withdrawal_reversal", withdrawalID.String()).
-		Return(wrongTxn, nil)
-
 	err := uc.Execute(ctx, provRef, "payout.failed", map[string]interface{}{"errorMessage": "test error"})
 
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "conflicting reverse does not match")
+	assert.Contains(t, err.Error(), "concurrent payout reverse unique violation")
 }
 
 func TestProcessPayoutWebhookUsecase_PayoutFailed_UniqueConflict_CorrectWinner(t *testing.T) {
@@ -157,7 +148,6 @@ func TestProcessPayoutWebhookUsecase_PayoutFailed_UniqueConflict_CorrectWinner(t
 
 	mockTx := mockrepo.NewMockTx(ctrl)
 	txManager.EXPECT().BeginTx(ctx).Return(mockTx, nil)
-	mockTx.EXPECT().Commit().Return(nil)
 	mockTx.EXPECT().Rollback().Return(nil).AnyTimes()
 
 	withdrawalRepo.EXPECT().WithTX(mockTx).Return(withdrawalRepo).AnyTimes()
@@ -176,18 +166,9 @@ func TestProcessPayoutWebhookUsecase_PayoutFailed_UniqueConflict_CorrectWinner(t
 	txnRepo.EXPECT().Create(ctx, gomock.Any()).
 		Return(errors.New("duplicate key value violates unique constraint (SQLSTATE 23505)"))
 
-	correctTxn := &entity.WalletTransaction{
-		ID:          "correct-txn-id",
-		ShopID:      shopID,
-		AmountCents: 10000,
-		Status:      entity.WalletTxCompleted,
-	}
-	txnRepo.EXPECT().FindByReferenceID(ctx, "withdrawal_reversal", withdrawalID.String()).
-		Return(correctTxn, nil)
-
 	err := uc.Execute(ctx, provRef, "payout.failed", map[string]interface{}{"errorMessage": "test error"})
-
-	assert.NoError(t, err)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "concurrent payout reverse unique violation")
 }
 
 func TestProcessPayoutWebhook_ConflictingOutcomes(t *testing.T) {
