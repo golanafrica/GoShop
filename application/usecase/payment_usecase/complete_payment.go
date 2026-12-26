@@ -146,7 +146,7 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 		}
 		return nil, fmt.Errorf("complete payment with provider: %w", err)
 	}
-
+	finalizedInTx := false
 	if completeResp.Status == "DONE" {
 		// 🛡️ PR 4 AUDIT : Marquer le succès D'ABORD.
 		if err := paymentEntity.MarkSuccess(completeResp.TransactionID); err != nil {
@@ -163,8 +163,7 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 				escrowAlreadyCreated = true
 			}
 		}
-		finalizedInTx := false
-
+		
 		// 🛡️ PR4 : Gestion robuste de la confirmation de commande et de l'escrow
 		if paymentEntity.OrderID != uuid.Nil {
 			if escrowAlreadyCreated {
