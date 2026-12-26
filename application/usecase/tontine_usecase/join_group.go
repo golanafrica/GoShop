@@ -14,6 +14,7 @@ type JoinTontineGroupUsecase struct {
 	groupRepo       repository.TontineGroupRepository
 	participantRepo repository.TontineParticipantRepository
 	customerRepo    repository.CustomerRepositoryInterface
+	txManager       repository.TxManager
 }
 
 // NewJoinTontineGroupUsecase crée une nouvelle instance
@@ -27,6 +28,13 @@ func NewJoinTontineGroupUsecase(
 		participantRepo: participantRepo,
 		customerRepo:    customerRepo,
 	}
+}
+
+// WithTxManager configure le gestionnaire de transactions pour exécuter
+// l'ajout de participant et le démarrage éventuel du groupe de façon atomique.
+func (uc *JoinTontineGroupUsecase) WithTxManager(txManager repository.TxManager) *JoinTontineGroupUsecase {
+	uc.txManager = txManager
+	return uc
 }
 
 // JoinGroupRequest représente la requête pour rejoindre un groupe
@@ -91,14 +99,33 @@ func (uc *JoinTontineGroupUsecase) Execute(ctx context.Context, req *JoinGroupRe
 		return nil, fmt.Errorf("impossible de rejoindre: %w", err)
 	}
 
+	groupRepo := uc.groupRepo
+	participantRepo := uc.participantRepo
+	var tx repository.Tx
+	committed := false
+
+	if uc.txManager != nil {
+		tx, err = uc.txManager.BeginTx(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("erreur ouverture transaction: %w", err)
+		}
+		defer func() {
+			if !committed {
+				_ = tx.Rollback()
+			}
+		}()
+		groupRepo = uc.groupRepo.WithTX(tx)
+		participantRepo = uc.participantRepo.WithTX(tx)
+	}
+
 	// 7. Vérifier qu'il n'est pas déjà membre
-	existing, _ := uc.participantRepo.FindByGroupAndCustomer(ctx, group.ID, req.CustomerID)
+	existing, _ := participantRepo.FindByGroupAndCustomer(ctx, group.ID, req.CustomerID)
 	if existing != nil {
 		return nil, fmt.Errorf("vous êtes déjà membre de ce groupe")
 	}
 
 	// 8. Vérifier qu'il reste de la place
-	currentCount, err := uc.participantRepo.CountByGroup(ctx, group.ID)
+	currentCount, err := participantRepo.CountByGroup(ctx, group.ID)
 	if err != nil {
 		return nil, fmt.Errorf("erreur vérification membres: %w", err)
 	}
@@ -115,7 +142,7 @@ func (uc *JoinTontineGroupUsecase) Execute(ctx context.Context, req *JoinGroupRe
 		return nil, fmt.Errorf("erreur création participant: %w", err)
 	}
 
-	if err := uc.participantRepo.Add(ctx, participant); err != nil {
+	if err := participantRepo.Add(ctx, participant); err != nil {
 		return nil, fmt.Errorf("erreur ajout participant: %w", err)
 	}
 
@@ -123,11 +150,18 @@ func (uc *JoinTontineGroupUsecase) Execute(ctx context.Context, req *JoinGroupRe
 	newCount := currentCount + 1
 	groupReady := false
 	if newCount == group.TotalCycles {
-		if err := uc.groupRepo.Start(ctx, group.ID); err != nil {
+		if err := groupRepo.Start(ctx, group.ID); err != nil {
 			return nil, fmt.Errorf("erreur démarrage groupe: %w", err)
 		}
 		group.Status = entity.TontineStatusActive
 		groupReady = true
+	}
+
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("erreur validation transaction: %w", err)
+		}
+		committed = true
 	}
 
 	return &JoinGroupResponse{
