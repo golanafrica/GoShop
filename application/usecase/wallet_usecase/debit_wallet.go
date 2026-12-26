@@ -158,6 +158,9 @@ func (uc *DebitWalletUsecase) Execute(ctx context.Context, req *DebitWalletReque
 				req.AmountCents, available, wallet.BalanceCents, wallet.HeldCents, wallet.RefundReservedCents,
 			)
 		}
+		if wallet.DebtCents > 0 {
+			return nil, fmt.Errorf("cannot process payout while wallet has residual debt: debt_cents=%d", wallet.DebtCents)
+		}
 	}
 
 	// 6. Sauvegarder le solde précédent
@@ -358,6 +361,9 @@ func (uc *DebitWalletUsecase) DebitPenalty(
 
 // GetWallet retourne le wallet d'un shop (pour information)
 func (uc *DebitWalletUsecase) GetWallet(ctx context.Context, shopID string) (*entity.MerchantWallet, error) {
+	if shop, err := tenant.FromContext(ctx); err == nil && shop != nil && shop.ID.String() != shopID {
+		return nil, fmt.Errorf("access denied: shop_id does not match tenant")
+	}
 	shopUUID, err := uuid.Parse(shopID)
 	if err != nil {
 		return nil, fmt.Errorf("invalid shop ID: %w", err)
