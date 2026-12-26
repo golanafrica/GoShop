@@ -174,6 +174,27 @@ func APIKeyAuth(config APIKeyAuthConfig) func(http.Handler) http.Handler {
 				return
 			}
 
+if apiKeyEntity == nil || !apiKeyEntity.IsValid() {
+statusCode := http.StatusUnauthorized
+errorCode := "API_KEY_INVALID"
+if apiKeyEntity != nil && apiKeyEntity.IsRevoked() {
+statusCode = http.StatusGone
+errorCode = "API_KEY_REVOKED"
+} else if apiKeyEntity != nil {
+statusCode = http.StatusGone
+errorCode = "API_KEY_EXPIRED"
+}
+logger.Warn().
+Str("error_code", errorCode).
+Msg("❌ Clé API invalide, révoquée ou expirée après FindByHash")
+utils.WriteAppError(w, utils.NewAppError(
+errorCode,
+getErrorMessageForCode(errorCode),
+statusCode,
+))
+return
+}
+
 			// 6. Injecter les infos dans le contexte
 			ctx := r.Context()
 			ctx = context.WithValue(ctx, APIKeyContextKey, apiKeyEntity)
