@@ -3,7 +3,6 @@ package walletusecase
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
@@ -188,12 +187,7 @@ func (uc *ReleaseHeldWalletUsecase) ExecuteWithTx(
 			Status:            entity.WalletTxCompleted,
 		}
 		if err := uc.txnRepo.WithTX(tx).Create(ctx, sweepTxn); err != nil {
-			msg := strings.ToLower(err.Error())
-			if !(strings.Contains(msg, "duplicate key") ||
-				strings.Contains(msg, "unique constraint") ||
-				strings.Contains(msg, "23505")) {
-				return nil, fmt.Errorf("failed to create debt_sweep transaction: %w", err)
-			}
+			return nil, fmt.Errorf("failed to create debt_sweep transaction: %w", err)
 		}
 	}
 
