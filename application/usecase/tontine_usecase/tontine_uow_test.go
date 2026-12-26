@@ -399,7 +399,7 @@ func TestSyncTontinePaymentUsecase_WithUnitOfWork_MarksFailedOutsideProviderTx(t
 			assertHasTontineTxCtx(t, txCtx)
 			return existing, nil
 		}),
-		registry.EXPECT().GetAvailable(gomock.Any(), entity.ProviderYengaPay).DoAndReturn(func(extCtx context.Context, _ string) (payment.Provider, error) {
+		registry.EXPECT().GetAvailable(gomock.Any(), entity.ProviderYengaPay).DoAndReturn(func(extCtx context.Context, _ entity.PaymentProvider) (payment.Provider, error) {
 			assertNoTontineTxCtx(t, extCtx)
 			return provider, nil
 		}),
