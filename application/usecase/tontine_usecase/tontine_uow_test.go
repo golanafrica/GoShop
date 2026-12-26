@@ -97,8 +97,11 @@ func TestCreateTontineGroupUsecase_WithUnitOfWork_Success(t *testing.T) {
 	settingsRepo.EXPECT().FindByProductID(gomock.Any(), productID).Return(settings, nil)
 	customerRepo.EXPECT().FindByCustomerID(gomock.Any(), customerID).Return(customer, nil)
 	scoreRepo.EXPECT().FindByCustomerID(gomock.Any(), customerID).Return(score, nil)
-	groupRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(txCtx context.Context, _ *entity.TontineGroup) error {
+	groupRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(txCtx context.Context, g *entity.TontineGroup) error {
 		assertHasTontineTxCtx(t, txCtx)
+		if g.ID == "" {
+			g.ID = uuid.New().String()
+		}
 		return nil
 	})
 	participantRepo.EXPECT().Add(gomock.Any(), gomock.Any()).DoAndReturn(func(txCtx context.Context, _ *entity.TontineParticipant) error {
@@ -164,8 +167,11 @@ func TestCreateTontineGroupUsecase_WithUnitOfWork_RollsBackOnAddError(t *testing
 	settingsRepo.EXPECT().FindByProductID(gomock.Any(), productID).Return(settings, nil)
 	customerRepo.EXPECT().FindByCustomerID(gomock.Any(), customerID).Return(customer, nil)
 	scoreRepo.EXPECT().FindByCustomerID(gomock.Any(), customerID).Return(score, nil)
-	groupRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(txCtx context.Context, _ *entity.TontineGroup) error {
+	groupRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(txCtx context.Context, g *entity.TontineGroup) error {
 		assertHasTontineTxCtx(t, txCtx)
+		if g.ID == "" {
+			g.ID = uuid.New().String()
+		}
 		return nil
 	})
 	participantRepo.EXPECT().Add(gomock.Any(), gomock.Any()).DoAndReturn(func(txCtx context.Context, _ *entity.TontineParticipant) error {
@@ -343,7 +349,7 @@ func TestPayCycleUsecase_WithUnitOfWork_ProviderOutsideTx(t *testing.T) {
 		assertHasTontineTxCtx(t, txCtx)
 		return nil
 	})
-	registry.EXPECT().GetAvailable(gomock.Any(), entity.ProviderYengaPay).DoAndReturn(func(extCtx context.Context, _ string) (payment.Provider, error) {
+	registry.EXPECT().GetAvailable(gomock.Any(), entity.ProviderYengaPay).DoAndReturn(func(extCtx context.Context, _ entity.PaymentProvider) (payment.Provider, error) {
 		assertNoTontineTxCtx(t, extCtx)
 		return provider, nil
 	})
