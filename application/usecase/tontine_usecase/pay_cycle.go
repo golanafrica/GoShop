@@ -135,10 +135,10 @@ func (uc *PayCycleUsecase) Execute(ctx context.Context, req *PayCycleRequest) (*
 		return nil, fmt.Errorf("your participant status is not active")
 	}
 
-	yengapayReference := fmt.Sprintf("TONTINE:%s:%d:%s", group.ID[:8], group.CurrentCycle, participant.ID[:8])
+	yengapayReference := GenerateTontineReference(group.ID, group.CurrentCycle, participant.ID)
 
 	// ============================================================
-	// 🛡️ v4.11.0 : ANTI-RACE CONDITION
+	// 🛡 v4.11.0 : ANTI-RACE CONDITION
 	// Démarrer la transaction AVANT de vérifier l'existence du paiement
 	// et utiliser FOR UPDATE pour verrouiller la ligne
 	// ============================================================
@@ -147,7 +147,7 @@ func (uc *PayCycleUsecase) Execute(ctx context.Context, req *PayCycleRequest) (*
 		return nil, fmt.Errorf("failed to start transaction: %w", err)
 	}
 
-	// 🛡️ ROLLBACK ROBUSTE : Ignore l'erreur normale sql.ErrTxDone si le Commit a déjà réussi
+	// 🛡 ROLLBACK ROBUSTE : Ignore l'erreur normale sql.ErrTxDone si le Commit a déjà réussi
 	defer func() {
 		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
 			logger.Error().Err(err).Msg("unexpected error during transaction rollback")
@@ -157,25 +157,29 @@ func (uc *PayCycleUsecase) Execute(ctx context.Context, req *PayCycleRequest) (*
 	paymentRepoTx := uc.paymentRepo.WithTX(tx)
 
 	// Verrou pessimiste : FOR UPDATE bloque les autres threads jusqu'au commit
-	existingPayment, _ := paymentRepoTx.FindByParticipantAndCycleForUpdate(ctx, participant.ID, group.CurrentCycle)
+	existingPayment, findErr := paymentRepoTx.FindByParticipantAndCycleForUpdate(ctx, participant.ID, group.CurrentCycle)
+	if findErr != nil && !errors.Is(findErr, sql.ErrNoRows) && !strings.Contains(strings.ToLower(findErr.Error()), "not found") && !strings.Contains(strings.ToLower(findErr.Error()), "no rows") {
+		return nil, fmt.Errorf("failed to check existing payment: %w", findErr)
+	}
 	if existingPayment != nil && existingPayment.IsDone() {
 		return nil, fmt.Errorf("you have already paid for cycle %d", group.CurrentCycle)
 	}
 
 	var paymentEntity *entity.TontinePayment
 
-	if existingPayment != nil && (existingPayment.Status == entity.TontinePaymentProcessing || existingPayment.Status == entity.TontinePaymentFailed) {
-		paymentEntity = existingPayment
+	if existingPayment != nil && existingPayment.Status == entity.TontinePaymentProcessing {
+		return nil, fmt.Errorf("payment already in progress for cycle %d", group.CurrentCycle)
+	}
 
-		if paymentEntity.Status == entity.TontinePaymentFailed {
-			paymentEntity.Status = entity.TontinePaymentProcessing
-			paymentEntity.YengaPayReference = &yengapayReference
-			paymentEntity.UpdatedAt = time.Now().UTC()
-			if err := paymentRepoTx.UpdateStatus(ctx, paymentEntity.ID, entity.TontinePaymentProcessing); err != nil {
-				return nil, fmt.Errorf("failed to reset failed payment: %w", err)
-			}
+	if existingPayment != nil && existingPayment.Status == entity.TontinePaymentFailed {
+		paymentEntity = existingPayment
+		paymentEntity.Status = entity.TontinePaymentProcessing
+		paymentEntity.YengaPayReference = &yengapayReference
+		paymentEntity.UpdatedAt = time.Now().UTC()
+		if err := paymentRepoTx.UpdateStatus(ctx, paymentEntity.ID, entity.TontinePaymentProcessing); err != nil {
+			return nil, fmt.Errorf("failed to reset failed payment: %w", err)
 		}
-		logger.Info().Str("payment_id", paymentEntity.ID).Msg("Reusing existing processing/failed payment (Idempotence)")
+		logger.Info().Str("payment_id", paymentEntity.ID).Msg("Reusing existing failed payment (Idempotence)")
 	} else {
 		// Récupérer le taux exact basé sur le type de cercle
 		transactionType := getTontineTransactionType(group.CircleType)
@@ -234,6 +238,10 @@ func (uc *PayCycleUsecase) Execute(ctx context.Context, req *PayCycleRequest) (*
 
 	providerResp, err := provider.InitiatePayment(ctx, providerReq)
 	if err != nil {
+		var initUnknown *payment.ErrPaymentInitUnknown
+		if errors.As(err, &initUnknown) {
+			return nil, fmt.Errorf("payment initiation outcome uncertain (reconciliation required): %w", err)
+		}
 		_ = uc.paymentRepo.UpdateStatus(ctx, paymentEntity.ID, entity.TontinePaymentFailed)
 		return nil, fmt.Errorf("payment initiation failed: %w", err)
 	}
