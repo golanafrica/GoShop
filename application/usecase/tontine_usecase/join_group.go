@@ -15,6 +15,7 @@ type JoinTontineGroupUsecase struct {
 	participantRepo repository.TontineParticipantRepository
 	customerRepo    repository.CustomerRepositoryInterface
 	txManager       repository.TxManager
+	uow             repository.UnitOfWork
 }
 
 // NewJoinTontineGroupUsecase crée une nouvelle instance
@@ -34,6 +35,12 @@ func NewJoinTontineGroupUsecase(
 // l'ajout de participant et le démarrage éventuel du groupe de façon atomique.
 func (uc *JoinTontineGroupUsecase) WithTxManager(txManager repository.TxManager) *JoinTontineGroupUsecase {
 	uc.txManager = txManager
+	return uc
+}
+
+// WithUnitOfWork configure l'UnitOfWork pour l'exécution transactionnelle via contexte.
+func (uc *JoinTontineGroupUsecase) WithUnitOfWork(uow repository.UnitOfWork) *JoinTontineGroupUsecase {
+	uc.uow = uow
 	return uc
 }
 
@@ -99,6 +106,65 @@ func (uc *JoinTontineGroupUsecase) Execute(ctx context.Context, req *JoinGroupRe
 		return nil, fmt.Errorf("impossible de rejoindre: %w", err)
 	}
 
+	var participant *entity.TontineParticipant
+	groupReady := false
+
+	runJoin := func(txCtx context.Context, groupRepo repository.TontineGroupRepository, participantRepo repository.TontineParticipantRepository) error {
+		// 7. Vérifier qu'il n'est pas déjà membre
+		existing, _ := participantRepo.FindByGroupAndCustomer(txCtx, group.ID, req.CustomerID)
+		if existing != nil {
+			return fmt.Errorf("vous êtes déjà membre de ce groupe")
+		}
+
+		// 8. Vérifier qu'il reste de la place
+		currentCount, err := participantRepo.CountByGroup(txCtx, group.ID)
+		if err != nil {
+			return fmt.Errorf("erreur vérification membres: %w", err)
+		}
+		if currentCount >= group.TotalCycles {
+			return fmt.Errorf("ce groupe est complet (%d/%d membres)", currentCount, group.TotalCycles)
+		}
+
+		// 9. Calculer la position du nouveau participant (ordre d'arrivée)
+		newPosition := currentCount + 1
+
+		// 10. Créer le participant
+		p, err := entity.NewTontineParticipant(group.ID, req.CustomerID, newPosition)
+		if err != nil {
+			return fmt.Errorf("erreur création participant: %w", err)
+		}
+
+		if err := participantRepo.Add(txCtx, p); err != nil {
+			return fmt.Errorf("erreur ajout participant: %w", err)
+		}
+		participant = p
+
+		// 11. Si le groupe est maintenant complet, le démarrer
+		newCount := currentCount + 1
+		if newCount == group.TotalCycles {
+			if err := groupRepo.Start(txCtx, group.ID); err != nil {
+				return fmt.Errorf("erreur démarrage groupe: %w", err)
+			}
+			group.Status = entity.TontineStatusActive
+			groupReady = true
+		}
+
+		return nil
+	}
+
+	if uc.uow != nil {
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			return runJoin(txCtx, uc.groupRepo, uc.participantRepo)
+		}); err != nil {
+			return nil, err
+		}
+		return &JoinGroupResponse{
+			Group:       group,
+			Participant: participant,
+			GroupReady:  groupReady,
+		}, nil
+	}
+
 	groupRepo := uc.groupRepo
 	participantRepo := uc.participantRepo
 	var tx repository.Tx
@@ -118,43 +184,8 @@ func (uc *JoinTontineGroupUsecase) Execute(ctx context.Context, req *JoinGroupRe
 		participantRepo = uc.participantRepo.WithTX(tx)
 	}
 
-	// 7. Vérifier qu'il n'est pas déjà membre
-	existing, _ := participantRepo.FindByGroupAndCustomer(ctx, group.ID, req.CustomerID)
-	if existing != nil {
-		return nil, fmt.Errorf("vous êtes déjà membre de ce groupe")
-	}
-
-	// 8. Vérifier qu'il reste de la place
-	currentCount, err := participantRepo.CountByGroup(ctx, group.ID)
-	if err != nil {
-		return nil, fmt.Errorf("erreur vérification membres: %w", err)
-	}
-	if currentCount >= group.TotalCycles {
-		return nil, fmt.Errorf("ce groupe est complet (%d/%d membres)", currentCount, group.TotalCycles)
-	}
-
-	// 9. Calculer la position du nouveau participant (ordre d'arrivée)
-	newPosition := currentCount + 1
-
-	// 10. Créer le participant
-	participant, err := entity.NewTontineParticipant(group.ID, req.CustomerID, newPosition)
-	if err != nil {
-		return nil, fmt.Errorf("erreur création participant: %w", err)
-	}
-
-	if err := participantRepo.Add(ctx, participant); err != nil {
-		return nil, fmt.Errorf("erreur ajout participant: %w", err)
-	}
-
-	// 11. Si le groupe est maintenant complet, le démarrer
-	newCount := currentCount + 1
-	groupReady := false
-	if newCount == group.TotalCycles {
-		if err := groupRepo.Start(ctx, group.ID); err != nil {
-			return nil, fmt.Errorf("erreur démarrage groupe: %w", err)
-		}
-		group.Status = entity.TontineStatusActive
-		groupReady = true
+	if err := runJoin(ctx, groupRepo, participantRepo); err != nil {
+		return nil, err
 	}
 
 	if tx != nil {
