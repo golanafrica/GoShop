@@ -5,6 +5,7 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
+	"Goshop/infrastructure/postgres"
 	"context"
 	"database/sql"
 	"fmt"
@@ -34,6 +35,7 @@ func (or *OrderPostgresInfra) queryRowContext(ctx context.Context, query string,
 	if or.tx != nil {
 		return or.tx.QueryRowContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil { return tx.QueryRowContext(ctx, query, args...) }
 	return or.db.QueryRowContext(ctx, query, args...)
 }
 
@@ -41,6 +43,7 @@ func (or *OrderPostgresInfra) queryContext(ctx context.Context, query string, ar
 	if or.tx != nil {
 		return or.tx.QueryContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil { return tx.QueryContext(ctx, query, args...) }
 	return or.db.QueryContext(ctx, query, args...)
 }
 
@@ -48,6 +51,7 @@ func (or *OrderPostgresInfra) execContext(ctx context.Context, query string, arg
 	if or.tx != nil {
 		return or.tx.ExecContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil { return tx.ExecContext(ctx, query, args...) }
 	return or.db.ExecContext(ctx, query, args...)
 }
 
