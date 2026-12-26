@@ -126,4 +126,4 @@ func TestJoinTontineGroupUsecase_WithTxManager_RollsBackWhenGroupFull(t *testing
 	assert.Error(t, err)
 	assert.Nil(t, resp)
 	assert.Contains(t, err.Error(), "complet")
-}package tontineusecase_test
+}
