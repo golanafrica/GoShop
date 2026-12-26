@@ -16,6 +16,7 @@ import (
 
 type CreateInstallmentOrderUsecase struct {
 	txManager       repository.TxManager
+	uow             repository.UnitOfWork
 	orderRepo       repository.OrderRepository
 	planRepo        repository.InstallmentPlanRepository
 	customerRepo    repository.CustomerRepositoryInterface
@@ -41,6 +42,12 @@ func NewCreateInstallmentOrderUsecase(
 	}
 }
 
+// WithUnitOfWork configure l'exécution transactionnelle via UnitOfWork.WithinTx.
+func (uc *CreateInstallmentOrderUsecase) WithUnitOfWork(uow repository.UnitOfWork) *CreateInstallmentOrderUsecase {
+	uc.uow = uow
+	return uc
+}
+
 // Execute crée la commande ET les tranches de manière atomique.
 func (uc *CreateInstallmentOrderUsecase) Execute(ctx context.Context, shopID, customerID string, totalCents int64, items []*entity.OrderItem) (*entity.Order, error) {
 	if _, err := uuid.Parse(shopID); err != nil {
@@ -51,6 +58,82 @@ func (uc *CreateInstallmentOrderUsecase) Execute(ctx context.Context, shopID, cu
 	}
 	if len(items) == 0 {
 		return nil, errors.New("au moins un article est requis")
+	}
+
+	if uc.uow != nil {
+		var createdOrder *entity.Order
+		err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			order := &entity.Order{
+				ID:            uuid.New().String(),
+				ShopID:        shopID,
+				CustomerID:    customerID,
+				TotalCents:    totalCents,
+				Status:        string(entity.OrderStatusPending),
+				PaymentMethod: "mobile_money",
+				CreatedAt:     time.Now().UTC(),
+				UpdatedAt:     time.Now().UTC(),
+				Items:         items,
+			}
+
+			productID := items[0].ProductID
+			plan, err := uc.planRepo.GetByProductID(txCtx, productID)
+			if err != nil {
+				return fmt.Errorf("erreur lors de la vérification du plan: %w", err)
+			}
+
+			if plan == nil || !plan.IsActive {
+				res, err := uc.orderRepo.Create(txCtx, order)
+				if err != nil {
+					return fmt.Errorf("failed to create order: %w", err)
+				}
+				createdOrder = res
+				return nil
+			}
+
+			score, err := uc.scoreRepo.FindByCustomerID(txCtx, customerID)
+			if err != nil {
+				return fmt.Errorf("failed to check customer reliability score: %w", err)
+			}
+			if score == nil {
+				score = entity.NewCustomerReliabilityScore(customerID)
+			}
+
+			maxInstallments := score.GetMaxInstallments()
+			if maxInstallments > 0 && plan.NbTranches > maxInstallments {
+				return fmt.Errorf("accès refusé : votre niveau de fiabilité (%s) est limité à %d tranches maximum. Vous avez demandé %d tranches",
+					score.Tier, maxInstallments, plan.NbTranches)
+			}
+
+			order.DeliveryZoneID = plan.DeliveryZoneID
+			order.InstallmentReleaseDelayDays = plan.InstallmentReleaseDelayDays
+
+			res, err := uc.orderRepo.Create(txCtx, order)
+			if err != nil {
+				return fmt.Errorf("failed to create order: %w", err)
+			}
+			createdOrder = res
+			orderID := createdOrder.ID
+
+			amounts := entity.CalculateInstallmentAmount(totalCents, plan.NbTranches)
+			dueDates := entity.CalculateDueDates(time.Now().UTC(), plan.NbTranches, plan.DelaiJours)
+
+			var installments []*entity.OrderInstallment
+			for i := 0; i < plan.NbTranches; i++ {
+				inst := entity.NewOrderInstallment(orderID, i+1, amounts[i], dueDates[i])
+				installments = append(installments, inst)
+			}
+
+			if err := uc.installmentRepo.CreateBatch(txCtx, installments); err != nil {
+				return fmt.Errorf("échec de la création des tranches: %w", err)
+			}
+
+			log.Info().Str("order_id", orderID).Int("tranches", plan.NbTranches).Msg("Installment order created successfully")
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return createdOrder, nil
 	}
 
 	tx, err := uc.txManager.BeginTx(ctx)

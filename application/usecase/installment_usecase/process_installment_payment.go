@@ -16,6 +16,7 @@ import (
 
 type ProcessInstallmentPaymentUsecase struct {
 	txManager       repository.TxManager
+	uow             repository.UnitOfWork
 	installmentRepo repository.OrderInstallmentRepository
 	walletRepo      repository.MerchantWalletRepository
 	orderRepo       repository.OrderRepository
@@ -38,6 +39,12 @@ func NewProcessInstallmentPaymentUsecase(
 	}
 }
 
+// WithUnitOfWork configure l'exécution transactionnelle via UnitOfWork.WithinTx.
+func (uc *ProcessInstallmentPaymentUsecase) WithUnitOfWork(uow repository.UnitOfWork) *ProcessInstallmentPaymentUsecase {
+	uc.uow = uow
+	return uc
+}
+
 type ProcessPaymentRequest struct {
 	OrderID     string
 	TrancheNum  int
@@ -50,6 +57,95 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 	shopUUID, err := uuid.Parse(req.ShopID)
 	if err != nil {
 		return fmt.Errorf("identifiant boutique invalide: %w", err)
+	}
+
+	if uc.uow != nil {
+		allPaid := false
+		alreadyPaid := false
+		err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			if uc.orderRepo != nil {
+				order, err := uc.orderRepo.FindByID(txCtx, req.OrderID)
+				if err != nil {
+					return fmt.Errorf("commande introuvable: %w", err)
+				}
+				if order.ShopID != req.ShopID {
+					return fmt.Errorf("shop_id mismatch pour la commande %s", req.OrderID)
+				}
+				switch entity.OrderStatus(order.Status) {
+				case entity.OrderStatusCancelled, entity.OrderStatusRejected, entity.OrderStatusExpired:
+					return fmt.Errorf("impossible de payer une tranche pour une commande en statut %s", order.Status)
+				}
+			}
+
+			installments, err := uc.installmentRepo.GetByOrderID(txCtx, req.OrderID)
+			if err != nil {
+				return fmt.Errorf("échec de la récupération des tranches: %w", err)
+			}
+
+			var targetInst *entity.OrderInstallment
+			for _, inst := range installments {
+				if inst.TrancheNumber == req.TrancheNum {
+					targetInst = inst
+					break
+				}
+			}
+
+			if targetInst == nil {
+				return fmt.Errorf("tranche %d introuvable pour la commande %s", req.TrancheNum, req.OrderID)
+			}
+
+			if targetInst.IsPaid() {
+				log.Warn().Str("order_id", req.OrderID).Msg("Installment already paid (idempotent)")
+				alreadyPaid = true
+				return nil
+			}
+
+			if targetInst.AmountCents != req.AmountCents {
+				return fmt.Errorf("montant invalide: attendu %d, reçu %d", targetInst.AmountCents, req.AmountCents)
+			}
+
+			if err := uc.installmentRepo.MarkAsPaid(txCtx, targetInst.ID, req.PaymentRef); err != nil {
+				return fmt.Errorf("échec de la mise à jour de la tranche: %w", err)
+			}
+
+			wallet, err := uc.walletRepo.FindByShopIDForUpdate(txCtx, shopUUID)
+			if err != nil {
+				return fmt.Errorf("portefeuille marchand introuvable: %w", err)
+			}
+
+			if err := wallet.Hold(req.AmountCents); err != nil {
+				return fmt.Errorf("échec du blocage des fonds en séquestre: %w", err)
+			}
+
+			if err := uc.walletRepo.Update(txCtx, wallet); err != nil {
+				return fmt.Errorf("échec de la mise à jour du portefeuille: %w", err)
+			}
+
+			allPaid = true
+			for _, inst := range installments {
+				if inst.ID == targetInst.ID {
+					continue
+				}
+				if !inst.IsPaid() {
+					allPaid = false
+					break
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if alreadyPaid {
+			return nil
+		}
+
+		log.Info().Str("order_id", req.OrderID).Int("tranche", req.TrancheNum).Int64("amount", req.AmountCents).Msg("Installment paid and funds held in escrow")
+
+		if allPaid {
+			go uc.notifyMerchantAllPaid(context.Background(), req.OrderID, req.ShopID)
+		}
+		return nil
 	}
 
 	tx, err := uc.txManager.BeginTx(ctx)

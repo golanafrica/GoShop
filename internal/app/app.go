@@ -892,12 +892,12 @@ func (a *App) setupRouter() {
 		postgresCustomerRepo,
 		customerReliabilityScoreRepo,
 		orderInstallmentRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	getInstallmentsUC := installmentusecase.NewGetInstallmentsUsecase(orderInstallmentRepo)
 	releaseEscrowFundsUC := installmentusecase.NewReleaseEscrowFundsUsecase(
 		txmanagerRepo, postgresOrderRepo, walletRepo, rateRepo,
-	).WithTxnRepo(walletTxnRepo)
+	).WithTxnRepo(walletTxnRepo).WithUnitOfWork(txmanagerRepo)
 
 	getMerchantDashboardUC := installmentusecase.NewGetMerchantDashboardUsecase(
 		postgresOrderRepo,
