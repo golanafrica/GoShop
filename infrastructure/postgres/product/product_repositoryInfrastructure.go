@@ -9,6 +9,7 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
+	"Goshop/infrastructure/postgres"
 )
 
 type ProductRepositoryInfrastructure struct {
@@ -28,6 +29,9 @@ func (pr *ProductRepositoryInfrastructure) queryRowContext(ctx context.Context, 
 	if pr.tx != nil {
 		return pr.tx.QueryRowContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryRowContext(ctx, query, args...)
+	}
 	return pr.db.QueryRowContext(ctx, query, args...)
 }
 
@@ -35,12 +39,18 @@ func (pr *ProductRepositoryInfrastructure) queryContext(ctx context.Context, que
 	if pr.tx != nil {
 		return pr.tx.QueryContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryContext(ctx, query, args...)
+	}
 	return pr.db.QueryContext(ctx, query, args...)
 }
 
 func (pr *ProductRepositoryInfrastructure) execContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
 	if pr.tx != nil {
 		return pr.tx.ExecContext(ctx, query, args...)
+	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.ExecContext(ctx, query, args...)
 	}
 	return pr.db.ExecContext(ctx, query, args...)
 }
