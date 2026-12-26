@@ -451,7 +451,7 @@ func (a *App) setupRouter() {
 		paymentRegistry,
 		escrowRepo,
 		rateRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	listPaymentsUC := paymentusecase.NewListPaymentsUsecase(paymentRepo)
 	refundPaymentUC := paymentusecase.NewRefundPaymentUsecase(
@@ -471,7 +471,7 @@ func (a *App) setupRouter() {
 		paymentRegistry,
 		shopRepo,
 		escrowRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	processTontineWebhookUC := paymentusecase.NewProcessTontineWebhookUsecase(
 		tontinePaymentRepo,

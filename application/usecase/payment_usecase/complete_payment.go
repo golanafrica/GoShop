@@ -22,6 +22,7 @@ type CompletePaymentUsecase struct {
 	registry         PaymentRegistry
 	shopSettingsRepo ShopPaymentSettingsRepository
 	escrowRepo       repository.EscrowAccountRepository
+	uow              repository.UnitOfWork
 }
 
 func NewCompletePaymentUsecase(
@@ -38,6 +39,19 @@ func NewCompletePaymentUsecase(
 		shopSettingsRepo: shopSettingsRepo,
 		escrowRepo:       escrowRepo,
 	}
+}
+
+// WithUnitOfWork injecte le UnitOfWork pour rendre la finalisation atomique (optionnel).
+func (uc *CompletePaymentUsecase) WithUnitOfWork(uow repository.UnitOfWork) *CompletePaymentUsecase {
+	uc.uow = uow
+	return uc
+}
+
+func (uc *CompletePaymentUsecase) runInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
+	if uc.uow == nil {
+		return fn(ctx)
+	}
+	return uc.uow.WithinTx(ctx, fn)
 }
 
 func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.CompletePaymentRequest) (*paymentdto.PaymentResponse, error) {
@@ -132,7 +146,7 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 		}
 		return nil, fmt.Errorf("complete payment with provider: %w", err)
 	}
-
+	finalizedInTx := false
 	if completeResp.Status == "DONE" {
 		// 🛡️ PR 4 AUDIT : Marquer le succès D'ABORD.
 		if err := paymentEntity.MarkSuccess(completeResp.TransactionID); err != nil {
@@ -149,7 +163,7 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 				escrowAlreadyCreated = true
 			}
 		}
-
+		
 		// 🛡️ PR4 : Gestion robuste de la confirmation de commande et de l'escrow
 		if paymentEntity.OrderID != uuid.Nil {
 			if escrowAlreadyCreated {
@@ -200,29 +214,33 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 						UpdatedAt:           now,
 					}
 
-					if err := uc.escrowRepo.Create(ctx, escrow); err != nil {
-						logger.Error().Err(err).Msg("Failed to create escrow account in /complete")
-
-						// 🛡️ PR 4 AUDIT : CORRECTION CRITIQUE DU BUG DE RETURN ANTICIPÉ
-						// L'argent est pris, on DOIT sauvegarder le paiement comme succès.
+					if err := uc.runInTx(ctx, func(txCtx context.Context) error {
+						if err := uc.escrowRepo.Create(txCtx, escrow); err != nil {
+							return err
+						}
 						if paymentEntity.Metadata == nil {
 							paymentEntity.Metadata = make(map[string]interface{})
 						}
-						paymentEntity.Metadata["escrow_pending"] = true
-
-						if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
-							logger.Error().Err(updateErr).Msg("Failed to persist payment after escrow error")
+						paymentEntity.Metadata["escrow_created"] = true
+						if err := uc.ensureOrderConfirmed(txCtx, paymentEntity, logger); err != nil {
+							return err
 						}
-
-						// On retourne une erreur pour que le frontend sache qu'il y a eu un souci interne,
-						// mais le paiement est bien enregistré en base comme succès avec le flag escrow_pending.
-						return nil, fmt.Errorf("payment succeeded but escrow creation failed (flagged for reconciliation): %w", err)
+						return uc.paymentRepo.Update(txCtx, paymentEntity)
+					}); err != nil {
+						logger.Error().Err(err).Msg("Failed atomic finalization (escrow/order/payment) in /complete")
+						if paymentEntity.Metadata == nil {
+							paymentEntity.Metadata = make(map[string]interface{})
+						}
+						delete(paymentEntity.Metadata, "escrow_created")
+						paymentEntity.Metadata["escrow_pending"] = true
+						if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
+							logger.Error().Err(updateErr).Msg("Failed to persist payment after atomic finalization error")
+						}
+						return nil, fmt.Errorf("payment succeeded but finalization failed (flagged for reconciliation): %w", err)
 					}
+					finalizedInTx = true
 
-					if paymentEntity.Metadata == nil {
-						paymentEntity.Metadata = make(map[string]interface{})
-					}
-					paymentEntity.Metadata["escrow_created"] = true
+					
 
 					logger.Info().
 						Int64("gross_amount", paymentEntity.AmountCents).
@@ -232,14 +250,7 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 						Str("escrow_id", escrow.ID.String()).
 						Msg("✅ Funds successfully locked in Escrow via /complete")
 
-					// 🛡️ PR4 : confirmation order obligatoire et récupérable (erreur = retry)
-					if err := uc.ensureOrderConfirmed(ctx, paymentEntity, logger); err != nil {
-						// Persister d'abord payment SUCCESS + escrow_created pour le prochain retry
-						if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
-							logger.Error().Err(updateErr).Msg("Failed to persist payment before order-confirm error")
-						}
-						return nil, fmt.Errorf("failed to confirm order after payment success: %w", err)
-					}
+					
 				}
 			}
 		}
@@ -248,9 +259,11 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 	}
 
 	// Sauvegarde finale (si tout s'est bien passé ou si on est dans le chemin escrowAlreadyCreated)
-	if err := uc.paymentRepo.Update(ctx, paymentEntity); err != nil {
+if !finalizedInTx {
+			if err := uc.paymentRepo.Update(ctx, paymentEntity); err != nil {
 		return nil, fmt.Errorf("update payment: %w", err)
 	}
+}
 
 	description := ""
 	if paymentEntity.Description != nil {

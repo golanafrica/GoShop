@@ -23,6 +23,7 @@ type CheckPaymentStatusUsecase struct {
 	registry           PaymentRegistry
 	escrowRepo         repository.EscrowAccountRepository
 	commissionRateRepo repository.CommissionRateRepository
+	uow repository.UnitOfWork
 }
 
 // NewCheckPaymentStatusUsecase crée une nouvelle instance
@@ -40,6 +41,19 @@ func NewCheckPaymentStatusUsecase(
 		escrowRepo:         escrowRepo,
 		commissionRateRepo: commissionRateRepo,
 	}
+}
+
+// WithUnitOfWork injecte le UnitOfWork pour rendre la finalisation atomique (optionnel).
+func (uc *CheckPaymentStatusUsecase) WithUnitOfWork(uow repository.UnitOfWork) *CheckPaymentStatusUsecase {
+	uc.uow = uow
+	return uc
+}
+
+func (uc *CheckPaymentStatusUsecase) runInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
+	if uc.uow == nil {
+		return fn(ctx)
+	}
+	return uc.uow.WithinTx(ctx, fn)
 }
 
 // Execute vérifie le statut auprès du provider et enrichit le canal pay-in
@@ -112,7 +126,8 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 						if err := paymentEntity.MarkSuccess(*paymentEntity.ProviderRef); err == nil {
 							_ = ApplyPayInChannelFromStatus(paymentEntity, status, logger)
 
-							if err := uc.orderRepo.UpdateStatus(ctx, paymentEntity.OrderID, string(entity.OrderStatusConfirmed)); err != nil {
+							_ = uc.runInTx(ctx, func(txCtx context.Context) error {
+							if err := uc.orderRepo.UpdateStatus(txCtx, paymentEntity.OrderID, string(entity.OrderStatusConfirmed)); err != nil {
 								logger.Error().Err(err).
 									Str("order_id", paymentEntity.OrderID.String()).
 									Msg("Failed to update order status to confirmed")
@@ -124,7 +139,9 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 							}
 
 							// Fallback escrow si webhook manquant
-							uc.ensureEscrowOnSuccess(ctx, paymentEntity, status, logger)
+							uc.ensureEscrowOnSuccess(txCtx, paymentEntity, status, logger)
+								return nil
+							})
 						}
 					case entity.PaymentStatusFailed:
 						if err := paymentEntity.MarkFailed(status.FailureReason); err == nil {
