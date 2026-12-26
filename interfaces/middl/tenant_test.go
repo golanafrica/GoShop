@@ -22,6 +22,7 @@ import (
 // ============================================================
 
 func TestTenantResolver_OwnerAccess(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
@@ -70,6 +71,7 @@ func TestTenantResolver_OwnerAccess(t *testing.T) {
 }
 
 func TestTenantResolver_CollaboratorAccess(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
@@ -119,6 +121,7 @@ func TestTenantResolver_CollaboratorAccess(t *testing.T) {
 }
 
 func TestTenantResolver_AccessDenied(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
@@ -169,6 +172,7 @@ func TestTenantResolver_AccessDenied(t *testing.T) {
 }
 
 func TestTenantResolver_Unauthorized(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
@@ -206,6 +210,7 @@ func TestTenantResolver_Unauthorized(t *testing.T) {
 }
 
 func TestTenantResolver_InactiveShop(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
@@ -247,6 +252,7 @@ func TestTenantResolver_InactiveShop(t *testing.T) {
 }
 
 func TestTenantResolver_InvalidUserID(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
@@ -311,5 +317,21 @@ func TestAllowShopSlugHeader_Development(t *testing.T) {
 	t.Setenv("ALLOW_X_SHOP_SLUG", "")
 	if !allowShopSlugHeader() {
 		t.Fatal("expected true in development")
+	}
+}
+
+func TestAllowShopSlugHeader_EmptyEnvFailClosed(t *testing.T) {
+	t.Setenv("APP_ENV", "")
+	t.Setenv("ALLOW_X_SHOP_SLUG", "")
+	if allowShopSlugHeader() {
+		t.Fatal("expected false when APP_ENV is empty")
+	}
+}
+
+func TestAllowShopSlugHeader_UnknownEnvFailClosed(t *testing.T) {
+	t.Setenv("APP_ENV", "unknown-env")
+	t.Setenv("ALLOW_X_SHOP_SLUG", "")
+	if allowShopSlugHeader() {
+		t.Fatal("expected false when APP_ENV is unknown")
 	}
 }
