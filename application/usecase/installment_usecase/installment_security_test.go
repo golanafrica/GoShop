@@ -158,6 +158,7 @@ func TestCreateInstallmentOrder_PersistsPlanDelayAndPropagatesTx(t *testing.T) {
 	items := []*entity.OrderItem{{ProductID: "prod-1", PriceCents: 20000, Quantity: 1}}
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+	orderRepo.EXPECT().WithTX(mockTx).Return(orderRepo)
 	scoreRepo.EXPECT().FindByCustomerID(gomock.Any(), customerID).Return(nil, nil)
 	orderRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, o *entity.Order) (*entity.Order, error) {
@@ -229,6 +230,7 @@ func TestProcessInstallmentPayment_RejectsShopMismatchAndInvalidStatus(t *testin
 			)
 
 			txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+			walletRepo.EXPECT().WithTX(mockTx).Return(walletRepo)
 			orderRepo.EXPECT().FindByID(gomock.Any(), orderID).Return(tc.order, nil)
 			mockTx.EXPECT().Rollback().Return(nil)
 
@@ -274,6 +276,7 @@ func TestProcessInstallmentPayment_PropagatesTxAndHoldsFunds(t *testing.T) {
 	}
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+	walletRepo.EXPECT().WithTX(mockTx).Return(walletRepo)
 	orderRepo.EXPECT().FindByID(gomock.Any(), orderID).Return(&entity.Order{
 		ID:     orderID,
 		ShopID: shopUUID.String(),
@@ -368,6 +371,8 @@ func TestReleaseEscrowFunds_FailClosedOnDuplicateLedgerKey(t *testing.T) {
 	}
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+	walletRepo.EXPECT().WithTX(mockTx).Return(walletRepo)
+	txnRepo.EXPECT().WithTX(mockTx).Return(txnRepo)
 	orderRepo.EXPECT().FindByID(gomock.Any(), orderID).Return(&entity.Order{
 		ID:         orderID,
 		ShopID:     shopUUID.String(),
