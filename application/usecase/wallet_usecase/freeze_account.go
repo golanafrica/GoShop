@@ -73,6 +73,7 @@ type FreezeAccountUsecase struct {
 	walletRepo repository.MerchantWalletRepository
 	freezeRepo repository.AccountFreezeRepository
 	txManager  repository.TxManager
+	uow        repository.UnitOfWork
 }
 
 // NewFreezeAccountUsecase crée une nouvelle instance
@@ -86,6 +87,12 @@ func NewFreezeAccountUsecase(
 		freezeRepo: freezeRepo,
 		txManager:  txManager,
 	}
+}
+
+// WithUnitOfWork configure le UnitOfWork pour exécuter la logique dans WithinTx.
+func (uc *FreezeAccountUsecase) WithUnitOfWork(uow repository.UnitOfWork) *FreezeAccountUsecase {
+	uc.uow = uow
+	return uc
 }
 
 // Execute gèle le compte et crée un AccountFreeze
@@ -108,79 +115,99 @@ func (uc *FreezeAccountUsecase) Execute(ctx context.Context, req *FreezeAccountR
 		return nil, fmt.Errorf("access denied: shop_id does not match tenant")
 	}
 
-	// 3. Démarrer une transaction
-	tx, err := uc.txManager.BeginTx(ctx)
-	if err != nil {
-		logger.Error().Err(err).Msg("Failed to begin transaction")
-		return nil, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback() //nolint:errcheck
-
-	// 4. Vérifier qu'il n'y a pas déjà un gel actif
-	existingFreeze, err := uc.freezeRepo.WithTX(tx).FindActiveByShopID(ctx, req.ShopID)
-	if err == nil && existingFreeze != nil {
-		logger.Warn().
-			Str("shop_id", req.ShopID).
-			Str("existing_freeze_id", existingFreeze.ID).
-			Msg("Account already has an active freeze")
-		return nil, fmt.Errorf("account already has an active freeze: %s", existingFreeze.ID)
-	}
-
-	// 5. 🛡️ SÉCURITÉ : Récupérer le wallet avec verrouillage (FOR UPDATE)
-	wallet, err := uc.walletRepo.WithTX(tx).FindByShopIDForUpdate(ctx, shop.ID)
-	if err != nil {
-		logger.Error().Err(err).Msg("Failed to find wallet")
-		return nil, fmt.Errorf("failed to find wallet: %w", err)
-	}
-
-	// 6. Vérifier que le wallet n'est pas déjà gelé
-	if wallet.IsFrozen {
-		logger.Warn().
-			Str("shop_id", req.ShopID).
-			Msg("Attempted to freeze already frozen wallet")
-		return nil, fmt.Errorf("wallet is already frozen")
-	}
-
-	// 7. Geler le wallet
-	gracePeriodDays := entity.DefaultGracePeriodDays
+	var (
+		wallet          *entity.MerchantWallet
+		freeze          *entity.AccountFreeze
+		gracePeriodDays = entity.DefaultGracePeriodDays
+	)
 	if req.GracePeriodDays != nil {
 		gracePeriodDays = *req.GracePeriodDays
 	}
 
-	if err := wallet.Freeze(req.Reason, *req.Details); err != nil {
-		logger.Error().Err(err).Msg("Failed to freeze wallet")
-		return nil, fmt.Errorf("failed to freeze wallet: %w", err)
+	runFreeze := func(txCtx context.Context, wRepo repository.MerchantWalletRepository, fRepo repository.AccountFreezeRepository) error {
+		// 4. Vérifier qu'il n'y a pas déjà un gel actif
+		existingFreeze, err := fRepo.FindActiveByShopID(txCtx, req.ShopID)
+		if err == nil && existingFreeze != nil {
+			logger.Warn().
+				Str("shop_id", req.ShopID).
+				Str("existing_freeze_id", existingFreeze.ID).
+				Msg("Account already has an active freeze")
+			return fmt.Errorf("account already has an active freeze: %s", existingFreeze.ID)
+		}
+
+		// 5. 🛡 SÉCURITÉ : Récupérer le wallet avec verrouillage (FOR UPDATE)
+		wallet, err = wRepo.FindByShopIDForUpdate(txCtx, shop.ID)
+		if err != nil {
+			logger.Error().Err(err).Msg("Failed to find wallet")
+			return fmt.Errorf("failed to find wallet: %w", err)
+		}
+
+		// 6. Vérifier que le wallet n'est pas déjà gelé
+		if wallet.IsFrozen {
+			logger.Warn().
+				Str("shop_id", req.ShopID).
+				Msg("Attempted to freeze already frozen wallet")
+			return fmt.Errorf("wallet is already frozen")
+		}
+
+		// 7. Geler le wallet
+		if err := wallet.Freeze(req.Reason, *req.Details); err != nil {
+			logger.Error().Err(err).Msg("Failed to freeze wallet")
+			return fmt.Errorf("failed to freeze wallet: %w", err)
+		}
+
+		// 8. Mettre à jour le wallet dans la base
+		if err := wRepo.Update(txCtx, wallet); err != nil {
+			logger.Error().Err(err).Msg("Failed to update wallet")
+			return fmt.Errorf("failed to update wallet: %w", err)
+		}
+
+		// 9. Créer l'AccountFreeze
+		freeze, err = entity.NewAccountFreeze(req.ShopID, req.Reason, req.AmountDueCents, req.Details)
+		if err != nil {
+			logger.Error().Err(err).Msg("Failed to create account freeze entity")
+			return fmt.Errorf("failed to create account freeze: %w", err)
+		}
+
+		// Personnaliser la période de grâce si demandée
+		if req.GracePeriodDays != nil {
+			freeze.GracePeriodDays = *req.GracePeriodDays
+			freeze.GracePeriodEndsAt = freeze.FrozenAt.AddDate(0, 0, *req.GracePeriodDays)
+		}
+
+		// 10. Sauvegarder le freeze dans la base
+		if err := fRepo.Create(txCtx, freeze); err != nil {
+			logger.Error().Err(err).Msg("Failed to save account freeze")
+			return fmt.Errorf("failed to save account freeze: %w", err)
+		}
+
+		return nil
 	}
 
-	// 8. Mettre à jour le wallet dans la base
-	if err := uc.walletRepo.WithTX(tx).Update(ctx, wallet); err != nil {
-		logger.Error().Err(err).Msg("Failed to update wallet")
-		return nil, fmt.Errorf("failed to update wallet: %w", err)
-	}
+	// 3. Exécuter dans une transaction (UnitOfWork prioritaire, fallback TxManager)
+	if uc.uow != nil {
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			return runFreeze(txCtx, uc.walletRepo, uc.freezeRepo)
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		tx, err := uc.txManager.BeginTx(ctx)
+		if err != nil {
+			logger.Error().Err(err).Msg("Failed to begin transaction")
+			return nil, fmt.Errorf("failed to begin transaction: %w", err)
+		}
+		defer tx.Rollback() //nolint:errcheck
 
-	// 9. Créer l'AccountFreeze
-	freeze, err := entity.NewAccountFreeze(req.ShopID, req.Reason, req.AmountDueCents, req.Details)
-	if err != nil {
-		logger.Error().Err(err).Msg("Failed to create account freeze entity")
-		return nil, fmt.Errorf("failed to create account freeze: %w", err)
-	}
+		if err := runFreeze(ctx, uc.walletRepo.WithTX(tx), uc.freezeRepo.WithTX(tx)); err != nil {
+			return nil, err
+		}
 
-	// Personnaliser la période de grâce si demandée
-	if req.GracePeriodDays != nil {
-		freeze.GracePeriodDays = *req.GracePeriodDays
-		freeze.GracePeriodEndsAt = freeze.FrozenAt.AddDate(0, 0, *req.GracePeriodDays)
-	}
-
-	// 10. Sauvegarder le freeze dans la base
-	if err := uc.freezeRepo.WithTX(tx).Create(ctx, freeze); err != nil {
-		logger.Error().Err(err).Msg("Failed to save account freeze")
-		return nil, fmt.Errorf("failed to save account freeze: %w", err)
-	}
-
-	// 11. Commit la transaction
-	if err := tx.Commit(); err != nil {
-		logger.Error().Err(err).Msg("Failed to commit transaction")
-		return nil, fmt.Errorf("failed to commit transaction: %w", err)
+		// 11. Commit la transaction
+		if err := tx.Commit(); err != nil {
+			logger.Error().Err(err).Msg("Failed to commit transaction")
+			return nil, fmt.Errorf("failed to commit transaction: %w", err)
+		}
 	}
 
 	// 12. Logger le succès
@@ -266,6 +293,7 @@ type UnfreezeAccountUsecase struct {
 	freezeRepo repository.AccountFreezeRepository
 	txnRepo    repository.WalletTransactionRepository
 	txManager  repository.TxManager
+	uow        repository.UnitOfWork
 }
 
 // NewUnfreezeAccountUsecase crée une nouvelle instance
@@ -281,6 +309,12 @@ func NewUnfreezeAccountUsecase(
 		txnRepo:    txnRepo,
 		txManager:  txManager,
 	}
+}
+
+// WithUnitOfWork configure le UnitOfWork pour exécuter la logique dans WithinTx.
+func (uc *UnfreezeAccountUsecase) WithUnitOfWork(uow repository.UnitOfWork) *UnfreezeAccountUsecase {
+	uc.uow = uow
+	return uc
 }
 
 // Execute dégèle le compte et résout le gel
@@ -303,99 +337,120 @@ func (uc *UnfreezeAccountUsecase) Execute(ctx context.Context, req *UnfreezeAcco
 		return nil, fmt.Errorf("access denied: shop_id does not match tenant")
 	}
 
-	// 3. Démarrer une transaction
-	tx, err := uc.txManager.BeginTx(ctx)
-	if err != nil {
-		logger.Error().Err(err).Msg("Failed to begin transaction")
-		return nil, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback() //nolint:errcheck
+	var (
+		freeze        *entity.AccountFreeze
+		wallet        *entity.MerchantWallet
+		transactionID string
+	)
 
-	// 4. Récupérer le gel actif
-	freeze, err := uc.freezeRepo.WithTX(tx).FindActiveByShopID(ctx, req.ShopID)
-	if err != nil {
-		logger.Error().Err(err).Msg("Failed to find active freeze")
-		return nil, fmt.Errorf("no active freeze found for this shop")
-	}
+	runUnfreeze := func(txCtx context.Context, wRepo repository.MerchantWalletRepository, fRepo repository.AccountFreezeRepository, tRepo repository.WalletTransactionRepository) error {
+		// 4. Récupérer le gel actif
+		freeze, err = fRepo.FindActiveByShopID(txCtx, req.ShopID)
+		if err != nil {
+			logger.Error().Err(err).Msg("Failed to find active freeze")
+			return fmt.Errorf("no active freeze found for this shop")
+		}
 
-	// 5. 🛡️ SÉCURITÉ : Récupérer le wallet avec verrouillage (FOR UPDATE)
-	wallet, err := uc.walletRepo.WithTX(tx).FindByShopIDForUpdate(ctx, shop.ID)
-	if err != nil {
-		logger.Error().Err(err).Msg("Failed to find wallet")
-		return nil, fmt.Errorf("failed to find wallet: %w", err)
-	}
+		// 5. 🛡 SÉCURITÉ : Récupérer le wallet avec verrouillage (FOR UPDATE)
+		wallet, err = wRepo.FindByShopIDForUpdate(txCtx, shop.ID)
+		if err != nil {
+			logger.Error().Err(err).Msg("Failed to find wallet")
+			return fmt.Errorf("failed to find wallet: %w", err)
+		}
 
-	// 6. Vérifier que le wallet est bien gelé
-	if !wallet.IsFrozen {
-		logger.Warn().
-			Str("shop_id", req.ShopID).
-			Msg("Attempted to unfreeze non-frozen wallet")
-		return nil, fmt.Errorf("wallet is not frozen")
-	}
-
-	// 7. 🛠️ CORRECTION CRITIQUE : Dégeler le wallet EN PREMIER pour permettre les opérations suivantes (comme le crédit)
-	if err := wallet.ForceUnfreeze(); err != nil {
-		logger.Error().Err(err).Msg("Failed to unfreeze wallet")
-		return nil, fmt.Errorf("failed to unfreeze wallet: %w", err)
-	}
-
-	// 8. Si résolution par paiement, créditer le wallet
-	var transactionID string
-	if req.Resolution == entity.FreezeResolutionPaid && req.DepositAmountCents > 0 {
-		// Vérifier que le dépôt couvre la dette
-		if req.DepositAmountCents < freeze.AmountDueCents {
+		// 6. Vérifier que le wallet est bien gelé
+		if !wallet.IsFrozen {
 			logger.Warn().
-				Int64("deposit", req.DepositAmountCents).
-				Int64("amount_due", freeze.AmountDueCents).
-				Msg("Deposit does not cover full debt")
-			// On continue quand même, le marchand peut payer partiellement
+				Str("shop_id", req.ShopID).
+				Msg("Attempted to unfreeze non-frozen wallet")
+			return fmt.Errorf("wallet is not frozen")
 		}
 
-		// Créditer le wallet (maintenant que IsFrozen = false, cela fonctionnera)
-		if err := wallet.Credit(req.DepositAmountCents); err != nil {
-			logger.Error().Err(err).Msg("Failed to credit wallet")
-			return nil, fmt.Errorf("failed to credit wallet: %w", err)
+		// 7. 🛠 CORRECTION CRITIQUE : Dégeler le wallet EN PREMIER pour permettre les opérations suivantes (comme le crédit)
+		if err := wallet.ForceUnfreeze(); err != nil {
+			logger.Error().Err(err).Msg("Failed to unfreeze wallet")
+			return fmt.Errorf("failed to unfreeze wallet: %w", err)
 		}
 
-		// Créer la transaction
-		transactionID = uuid.New().String()
-		refType := "unfreeze_deposit"
-		description := fmt.Sprintf("Deposit to unfreeze account: %d FCFA", req.DepositAmountCents/100)
+		// 8. Si résolution par paiement, créditer le wallet
+		if req.Resolution == entity.FreezeResolutionPaid && req.DepositAmountCents > 0 {
+			// Vérifier que le dépôt couvre la dette
+			if req.DepositAmountCents < freeze.AmountDueCents {
+				logger.Warn().
+					Int64("deposit", req.DepositAmountCents).
+					Int64("amount_due", freeze.AmountDueCents).
+					Msg("Deposit does not cover full debt")
+				// On continue quand même, le marchand peut payer partiellement
+			}
 
-		txn := &entity.WalletTransaction{
-			ID:                transactionID,
-			ShopID:            shop.ID,
-			TransactionType:   entity.WalletTxUnfreezeDeposit,
-			AmountCents:       req.DepositAmountCents,
-			BalanceAfterCents: wallet.BalanceCents,
-			ReferenceType:     &refType,
-			ReferenceID:       &freeze.ID,
-			Description:       &description,
-			Status:            entity.WalletTxCompleted,
+			// Créditer le wallet (maintenant que IsFrozen = false, cela fonctionnera)
+			if err := wallet.Credit(req.DepositAmountCents); err != nil {
+				logger.Error().Err(err).Msg("Failed to credit wallet")
+				return fmt.Errorf("failed to credit wallet: %w", err)
+			}
+
+			// Créer la transaction
+			transactionID = uuid.New().String()
+			refType := "unfreeze_deposit"
+			description := fmt.Sprintf("Deposit to unfreeze account: %d FCFA", req.DepositAmountCents/100)
+
+			txn := &entity.WalletTransaction{
+				ID:                transactionID,
+				ShopID:            shop.ID,
+				TransactionType:   entity.WalletTxUnfreezeDeposit,
+				AmountCents:       req.DepositAmountCents,
+				BalanceAfterCents: wallet.BalanceCents,
+				ReferenceType:     &refType,
+				ReferenceID:       &freeze.ID,
+				Description:       &description,
+				Status:            entity.WalletTxCompleted,
+			}
+
+			if err := tRepo.Create(txCtx, txn); err != nil {
+				logger.Error().Err(err).Msg("Failed to create transaction")
+				return fmt.Errorf("failed to create transaction: %w", err)
+			}
 		}
 
-		if err := uc.txnRepo.WithTX(tx).Create(ctx, txn); err != nil {
-			logger.Error().Err(err).Msg("Failed to create transaction")
-			return nil, fmt.Errorf("failed to create transaction: %w", err)
+		// 9. Mettre à jour le wallet dans la base
+		if err := wRepo.Update(txCtx, wallet); err != nil {
+			logger.Error().Err(err).Msg("Failed to update wallet")
+			return fmt.Errorf("failed to update wallet: %w", err)
 		}
+
+		// 10. Résoudre le gel
+		if err := fRepo.UpdateResolution(txCtx, freeze.ID, req.Resolution, req.ResolvedBy); err != nil {
+			logger.Error().Err(err).Msg("Failed to resolve freeze")
+			return fmt.Errorf("failed to resolve freeze: %w", err)
+		}
+
+		return nil
 	}
 
-	// 9. Mettre à jour le wallet dans la base
-	if err := uc.walletRepo.WithTX(tx).Update(ctx, wallet); err != nil {
-		logger.Error().Err(err).Msg("Failed to update wallet")
-		return nil, fmt.Errorf("failed to update wallet: %w", err)
-	}
+	// 3. Exécuter dans une transaction (UnitOfWork prioritaire, fallback TxManager)
+	if uc.uow != nil {
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			return runUnfreeze(txCtx, uc.walletRepo, uc.freezeRepo, uc.txnRepo)
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		tx, err := uc.txManager.BeginTx(ctx)
+		if err != nil {
+			logger.Error().Err(err).Msg("Failed to begin transaction")
+			return nil, fmt.Errorf("failed to begin transaction: %w", err)
+		}
+		defer tx.Rollback() //nolint:errcheck
 
-	// 10. Résoudre le gel
-	if err := uc.freezeRepo.WithTX(tx).UpdateResolution(ctx, freeze.ID, req.Resolution, req.ResolvedBy); err != nil {
-		logger.Error().Err(err).Msg("Failed to resolve freeze")
-		return nil, fmt.Errorf("failed to resolve freeze: %w", err)
-	}
+		if err := runUnfreeze(ctx, uc.walletRepo.WithTX(tx), uc.freezeRepo.WithTX(tx), uc.txnRepo.WithTX(tx)); err != nil {
+			return nil, err
+		}
 
-	// 11. Commit la transaction
-	if err := tx.Commit(); err != nil {
-		logger.Error().Err(err).Msg("Failed to commit transaction")
-		return nil, fmt.Errorf("failed to commit transaction: %w", err)
+		// 11. Commit la transaction
+		if err := tx.Commit(); err != nil {
+			logger.Error().Err(err).Msg("Failed to commit transaction")
+			return nil, fmt.Errorf("failed to commit transaction: %w", err)
+		}
 	}
 
 	// 12. Logger le succès
