@@ -143,9 +143,6 @@ func (uc *DebitWalletUsecase) Execute(ctx context.Context, req *DebitWalletReque
 	// (ex: net cycle tontine en attente de redeem). Vérifié ICI, dans la transaction verrouillée,
 	// pour éviter toute race condition avec un check fait en amont hors transaction.
 	if req.TransactionType == entity.WalletTxPayout {
-		if wallet.DebtCents > 0 {
-			return nil, fmt.Errorf("cannot process payout while wallet has residual debt: debt_cents=%d", wallet.DebtCents)
-		}
 		available := wallet.AvailableCents()
 		if req.AmountCents > available {
 			logger.Warn().
@@ -160,6 +157,9 @@ func (uc *DebitWalletUsecase) Execute(ctx context.Context, req *DebitWalletReque
 				"insufficient available balance: requested=%d available=%d (balance=%d held=%d refund_reserved=%d)",
 				req.AmountCents, available, wallet.BalanceCents, wallet.HeldCents, wallet.RefundReservedCents,
 			)
+		}
+		if wallet.DebtCents > 0 {
+			return nil, fmt.Errorf("cannot process payout while wallet has residual debt: debt_cents=%d", wallet.DebtCents)
 		}
 	}
 
