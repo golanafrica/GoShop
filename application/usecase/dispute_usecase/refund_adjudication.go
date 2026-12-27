@@ -24,8 +24,28 @@ func (uc *ResolveDisputeUsecase) AdjudicateMerchantFaultRefund(ctx context.Conte
 		strings.TrimSpace(input.FeeBasis) == "" || len(input.FeeBasis) > 1000 {
 		return nil, repository.ErrRefundResponsibilityReview
 	}
-	if uc.paymentRepo == nil || uc.txManager == nil {
+	if uc.paymentRepo == nil || (uc.uow == nil && uc.txManager == nil ){)
 		return nil, fmt.Errorf("refund adjudication repository or transaction manager unavailable")
+	}
+	if uc.uow != nil {
+		r, ok := uc.paymentRepo.(repository.RefundDisputeAdjudicationRepository)
+		if !ok {
+			return nil, fmt.Errorf("refund adjudication repository unavailable")
+		}
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			res, err := r.AdjudicateRefundDispute(txCtx, input)
+			if err != nil {
+				return err
+			}
+			if res == nil {
+				return fmt.Errorf("missing adjudication result")
+			}
+			out = res
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return out, nil
 	}
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
