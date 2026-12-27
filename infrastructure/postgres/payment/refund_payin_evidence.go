@@ -9,6 +9,7 @@ import (
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	"Goshop/infrastructure/postgres"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -19,7 +20,7 @@ import (
 // and the wallet, including direct SQL writes. An existing proof can only
 // receive another successful observation of the exact same facts.
 func (r *PaymentRepositoryPostgres) RecordRefundPayinEvidence(ctx context.Context, before entity.RefundPayinExpectation, ownerID uuid.UUID, got entity.RefundPayinEvidence) (*entity.RefundPayinEvidence, error) {
-	if r.tx == nil {
+	if r.tx == nil && postgres.TxFromContext(ctx) == nil {
 		return nil, fmt.Errorf("refund pay-in capture requires a transaction")
 	}
 	if ownerID == uuid.Nil {
