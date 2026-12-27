@@ -59,6 +59,18 @@ func TestEscrowAutoReleaseScheduler_AtomicCreditAndIdempotentRetry(t *testing.T)
 	initialBalance := int64(10_000_000)
 	releaseAmount := int64(5_000_000)
 
+	// Enregistré après NewTestServer(t) (ordre LIFO) pour s'exécuter avant la fermeture de server.DB.
+	t.Cleanup(func() {
+		_, _ = server.DB.Exec(`DELETE FROM delivery_proofs WHERE id = $1 OR order_id = $2`, proofID, orderID)
+		_, _ = server.DB.Exec(`DELETE FROM wallet_transactions WHERE reference_type = 'escrow_auto_release' AND reference_id = $1`, proofID)
+		_, _ = server.DB.Exec(`DELETE FROM escrow_accounts WHERE id = $1`, escrowID)
+		_, _ = server.DB.Exec(`DELETE FROM orders WHERE id = $1`, orderID)
+		_, _ = server.DB.Exec(`DELETE FROM customers WHERE id = $1`, customerID)
+		_, _ = server.DB.Exec(`DELETE FROM merchant_wallets WHERE shop_id = $1`, shopID)
+		_, _ = server.DB.Exec(`DELETE FROM shops WHERE id = $1`, shopID)
+		_, _ = server.DB.Exec(`DELETE FROM users WHERE id = $1`, ownerID)
+	})
+
 	_, err := server.DB.Exec(`
 		INSERT INTO users (id, email, password, created_at, updated_at)
 		VALUES ($1, $2, $3, NOW(), NOW())
@@ -193,6 +205,18 @@ func TestEscrowAutoReleaseScheduler_BlocksOrphanClaim(t *testing.T) {
 	proofID := uuid.New().String()
 	initialBalance := int64(10_000_000)
 	releaseAmount := int64(3_000_000)
+
+	// Enregistré après NewTestServer(t) (ordre LIFO) pour s'exécuter avant la fermeture de server.DB.
+	t.Cleanup(func() {
+		_, _ = server.DB.Exec(`DELETE FROM delivery_proofs WHERE id = $1 OR order_id = $2`, proofID, orderID)
+		_, _ = server.DB.Exec(`DELETE FROM wallet_transactions WHERE reference_type = 'escrow_auto_release' AND reference_id = $1`, proofID)
+		_, _ = server.DB.Exec(`DELETE FROM escrow_accounts WHERE id = $1`, escrowID)
+		_, _ = server.DB.Exec(`DELETE FROM orders WHERE id = $1`, orderID)
+		_, _ = server.DB.Exec(`DELETE FROM customers WHERE id = $1`, customerID)
+		_, _ = server.DB.Exec(`DELETE FROM merchant_wallets WHERE shop_id = $1`, shopID)
+		_, _ = server.DB.Exec(`DELETE FROM shops WHERE id = $1`, shopID)
+		_, _ = server.DB.Exec(`DELETE FROM users WHERE id = $1`, ownerID)
+	})
 
 	_, err := server.DB.Exec(`
 		INSERT INTO users (id, email, password, created_at, updated_at)
