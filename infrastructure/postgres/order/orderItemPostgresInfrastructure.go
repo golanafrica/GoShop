@@ -4,6 +4,7 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
+	"Goshop/infrastructure/postgres"
 	"context"
 	"database/sql"
 	"fmt"
@@ -26,6 +27,9 @@ func (ori *OrderItemPostgresInfra) queryRowContext(ctx context.Context, query st
 	if ori.tx != nil {
 		return ori.tx.QueryRowContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryRowContext(ctx, query, args...)
+	}
 	return ori.db.QueryRowContext(ctx, query, args...)
 }
 
@@ -33,12 +37,18 @@ func (ori *OrderItemPostgresInfra) queryContext(ctx context.Context, query strin
 	if ori.tx != nil {
 		return ori.tx.QueryContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryContext(ctx, query, args...)
+	}
 	return ori.db.QueryContext(ctx, query, args...)
 }
 
 func (ori *OrderItemPostgresInfra) execContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
 	if ori.tx != nil {
 		return ori.tx.ExecContext(ctx, query, args...)
+	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.ExecContext(ctx, query, args...)
 	}
 	return ori.db.ExecContext(ctx, query, args...)
 }
