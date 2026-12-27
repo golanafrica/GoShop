@@ -722,7 +722,10 @@ func (r *UserSessionRepositoryImpl) GetMostActiveUsers(ctx context.Context, limi
 		}
 		counts = append(counts, c)
 	}
-
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate most active users: %w", err)
+	}
+	
 	return counts, nil
 }
 
