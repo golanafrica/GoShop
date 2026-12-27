@@ -49,6 +49,26 @@ func (uc *RefundPaymentUsecase) VerifyRefundPayinByOwner(ctx context.Context, pa
 		return nil, repository.ErrRefundPayinEvidenceReview
 	}
 
+	if uc.uow != nil {
+		writer, ok := uc.paymentRepo.(repository.RefundPayinEvidenceRepository)
+		if !ok {
+			return nil, repository.ErrRefundPayinEvidenceReview
+		}
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			res, err := writer.RecordRefundPayinEvidence(txCtx, *before, ownerID, *got)
+			if err != nil {
+				return err
+			}
+			if res == nil || res.RecordedAt.IsZero() {
+				return fmt.Errorf("missing durable refund pay-in observation")
+			}
+			out = res
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin refund pay-in capture: %w", err)
