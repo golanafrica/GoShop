@@ -576,14 +576,14 @@ func (a *App) setupRouter() {
 		postgresOrderRepo,
 		escrowRepo,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	submitTontineShippingUC := deliveryproofusecase.NewSubmitTontineShippingProofUsecase(
 		deliveryProofRepo,
 		tontineVoucherRepo,
 		escrowRepo,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	submitDeliveryUC := deliveryproofusecase.NewSubmitDeliveryProofUsecase(
 		deliveryProofRepo,
@@ -591,7 +591,7 @@ func (a *App) setupRouter() {
 		postgresCustomerRepo,
 		escrowRepo,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	submitTontineDeliveryUC := deliveryproofusecase.NewSubmitTontineDeliveryProofUsecase(
 		deliveryProofRepo,
@@ -599,7 +599,7 @@ func (a *App) setupRouter() {
 		postgresCustomerRepo,
 		escrowRepo,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 	a.Logger.Info().Msg("✅ v4.7.0 Delivery proof usecases initialized (shipping + delivery + tontine)")
 
 	merchantStatementUC := reportusecase.NewMerchantWalletStatementUsecase(walletRepo, walletTxnRepo)
