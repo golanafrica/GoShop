@@ -11,6 +11,7 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/infrastructure/crypto"
+	"Goshop/infrastructure/postgres"
 
 	"github.com/google/uuid"
 )
@@ -32,6 +33,9 @@ func (r *ShopRepositoryInfrastructure) queryRowContext(ctx context.Context, quer
 	if r.tx != nil {
 		return r.tx.QueryRowContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryRowContext(ctx, query, args...)
+	}
 	return r.db.QueryRowContext(ctx, query, args...)
 }
 
@@ -39,12 +43,18 @@ func (r *ShopRepositoryInfrastructure) queryContext(ctx context.Context, query s
 	if r.tx != nil {
 		return r.tx.QueryContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryContext(ctx, query, args...)
+	}
 	return r.db.QueryContext(ctx, query, args...)
 }
 
 func (r *ShopRepositoryInfrastructure) execContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
 	if r.tx != nil {
 		return r.tx.ExecContext(ctx, query, args...)
+	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.ExecContext(ctx, query, args...)
 	}
 	return r.db.ExecContext(ctx, query, args...)
 }
@@ -419,7 +429,7 @@ func (r *ShopRepositoryInfrastructure) GetPaymentSettings(ctx context.Context, s
 	var yengaAPIKey, yengaOrgID, yengaProjectID, yengaWebhookSecret string
 	var yengaOperatorsJSON []byte
 
-	err := r.db.QueryRowContext(ctx, query, shopID).Scan(
+	err := r.queryRowContext(ctx, query, shopID).Scan(
 		&settings.ShopID,
 		&settings.OrangeMoney,
 		&settings.MoovMoney,

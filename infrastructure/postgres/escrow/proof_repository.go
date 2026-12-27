@@ -8,6 +8,7 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
+	"Goshop/infrastructure/postgres"
 )
 
 // ============================================================
@@ -38,6 +39,9 @@ func (r *DeliveryProofRepositoryInfrastructure) queryRowContext(ctx context.Cont
 	if r.tx != nil {
 		return r.tx.QueryRowContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryRowContext(ctx, query, args...)
+	}
 	return r.db.QueryRowContext(ctx, query, args...)
 }
 
@@ -45,12 +49,18 @@ func (r *DeliveryProofRepositoryInfrastructure) queryContext(ctx context.Context
 	if r.tx != nil {
 		return r.tx.QueryContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryContext(ctx, query, args...)
+	}
 	return r.db.QueryContext(ctx, query, args...)
 }
 
 func (r *DeliveryProofRepositoryInfrastructure) execContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
 	if r.tx != nil {
 		return r.tx.ExecContext(ctx, query, args...)
+	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.ExecContext(ctx, query, args...)
 	}
 	return r.db.ExecContext(ctx, query, args...)
 }
@@ -835,6 +845,9 @@ func (r *DeliveryProofEventRepositoryInfrastructure) queryRowContext(ctx context
 	if r.tx != nil {
 		return r.tx.QueryRowContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryRowContext(ctx, query, args...)
+	}
 	return r.db.QueryRowContext(ctx, query, args...)
 }
 
@@ -842,12 +855,18 @@ func (r *DeliveryProofEventRepositoryInfrastructure) queryContext(ctx context.Co
 	if r.tx != nil {
 		return r.tx.QueryContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryContext(ctx, query, args...)
+	}
 	return r.db.QueryContext(ctx, query, args...)
 }
 
 func (r *DeliveryProofEventRepositoryInfrastructure) execContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
 	if r.tx != nil {
 		return r.tx.ExecContext(ctx, query, args...)
+	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.ExecContext(ctx, query, args...)
 	}
 	return r.db.ExecContext(ctx, query, args...)
 }

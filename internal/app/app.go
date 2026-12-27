@@ -520,20 +520,20 @@ func (a *App) setupRouter() {
 		postgreProductRepo,
 		notifService,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	rejectOrderUC := orderusecase.NewRejectOrderUsecase(
 		postgresOrderRepo,
 		postgreProductRepo,
 		notifService,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	outForDeliveryUC := orderusecase.NewOutForDeliveryUsecase(
 		postgresOrderRepo,
 		txmanagerRepo,
 		notifService,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	deliverOrderUC := orderusecase.NewDeliverOrderUsecase(
 		postgresOrderRepo,
@@ -545,14 +545,14 @@ func (a *App) setupRouter() {
 		notifService,
 		txmanagerRepo,
 		disputeRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	cancelOrderUC := orderusecase.NewCancelOrderUsecase(
 		postgresOrderRepo,
 		postgreProductRepo,
 		notifService,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	syncOrderPaymentUC := orderusecase.NewSyncOrderPaymentUsecase(
 		postgresOrderRepo,
@@ -562,7 +562,7 @@ func (a *App) setupRouter() {
 		paymentRegistry,
 		notifService,
 		txmanagerRepo,
-	).WithCommissionRateRepo(rateRepo)
+	).WithCommissionRateRepo(rateRepo).WithUnitOfWork(txmanagerRepo)
 
 	a.Logger.Info().Msg("✅ Cash order usecases initialized (accept, reject, out_for_delivery, deliver, cancel, sync)")
 
