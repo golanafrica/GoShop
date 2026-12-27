@@ -13,7 +13,8 @@ linters:
     - bodyclose
     - ineffassign
     - sqlclosecheck
-
+    - rowserrcheck
+    
 issues:
   exclude-rules:
     - path: _test\.go

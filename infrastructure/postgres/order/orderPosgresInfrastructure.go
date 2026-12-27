@@ -362,7 +362,10 @@ func (or *OrderPostgresInfra) FindByID(ctx context.Context, id string) (*entity.
 		}
 		order.Items = append(order.Items, item)
 	}
-
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate order items: %w", err)
+	}
+	
 	return order, nil
 }
 
@@ -520,7 +523,10 @@ func (or *OrderPostgresInfra) FindAll(ctx context.Context) ([]*entity.Order, err
 			order.Items = append(order.Items, item)
 		}
 	}
-
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate orders: %w", err)
+	}
+	
 	orders := make([]*entity.Order, 0, len(orderMap))
 	for _, ord := range orderMap {
 		orders = append(orders, ord)
@@ -718,6 +724,9 @@ func (or *OrderPostgresInfra) FindByIDAdmin(ctx context.Context, id string) (*en
 		}
 		order.Items = append(order.Items, item)
 	}
-
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate order items: %w", err)
+	}
+	
 	return order, nil
 }

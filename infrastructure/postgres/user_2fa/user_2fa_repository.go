@@ -729,7 +729,10 @@ func (r *User2FARepositoryImpl) ListEnabledUsers(ctx context.Context, limit, off
 
 		users = append(users, &user2fa)
 	}
-
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate enabled users: %w", err)
+	}
+	
 	return users, total, nil
 }
 

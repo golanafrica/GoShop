@@ -206,6 +206,9 @@ func (r *customerReliabilityScoreRepository) GetCustomersWithOverdueInstallments
 		}
 		customerIDs = append(customerIDs, customerID)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating customers with overdue installments: %w", err)
+	}
 
 	return customerIDs, nil
 }
@@ -233,6 +236,9 @@ func (r *customerReliabilityScoreRepository) GetCustomersWithCompletedTontineCyc
 			return nil, fmt.Errorf("failed to scan customer_id: %w", err)
 		}
 		customerIDs = append(customerIDs, customerID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating customers with completed tontine cycles: %w", err)
 	}
 
 	return customerIDs, nil
@@ -265,6 +271,9 @@ func (r *customerReliabilityScoreRepository) GetCustomersWithSuccessfulCODOrders
 			return nil, fmt.Errorf("failed to scan customer_id: %w", err)
 		}
 		customerIDs = append(customerIDs, customerID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating customers with successful COD orders: %w", err)
 	}
 
 	return customerIDs, nil

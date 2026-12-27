@@ -155,6 +155,9 @@ func (r *CommissionRateRepositoryPostgres) FindByShop(
 		}
 		rates = append(rates, rate)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating commission rates: %w", err)
+	}
 	return rates, nil
 }
 
