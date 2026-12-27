@@ -375,6 +375,9 @@ func (r *CommissionBatchRepositoryPostgres) GetDailyStats(
 		}
 		stats = append(stats, stat)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating daily stats: %w", err)
+	}
 	return stats, nil
 }
 
@@ -420,6 +423,9 @@ func (r *CommissionBatchRepositoryPostgres) getDailyStatsFallback(
 			return nil, fmt.Errorf("failed to scan stats: %w", err)
 		}
 		stats = append(stats, stat)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating daily stats fallback: %w", err)
 	}
 	return stats, nil
 }
