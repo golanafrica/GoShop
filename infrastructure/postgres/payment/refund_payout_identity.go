@@ -8,13 +8,14 @@ import (
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	"Goshop/infrastructure/postgres"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 )
 
 func (r *PaymentRepositoryPostgres) PrepareRefundPayoutIdentity(ctx context.Context, paymentID, refundID, ownerID uuid.UUID, scope entity.RefundPayoutScope) (*entity.RefundPayoutIdentity, error) {
-	if r.tx == nil {
+	if r.tx == nil && postgres.TxFromContext(ctx) == nil {
 		return nil, fmt.Errorf("refund payout identity requires a transaction")
 	}
 	if ownerID == uuid.Nil {
