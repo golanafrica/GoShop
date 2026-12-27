@@ -483,7 +483,7 @@ func (a *App) setupRouter() {
 		postgresCustomerRepo,
 		txmanagerRepo,
 	).WithWalletCreditor(creditWalletUC).
-		WithCommissionRateRepo(rateRepo)
+		WithCommissionRateRepo(rateRepo).WithUnitOfWork(txmanagerRepo)
 
 	processWebhookUC := paymentusecase.NewProcessWebhookUsecase(
 		paymentRepo,
@@ -496,7 +496,7 @@ func (a *App) setupRouter() {
 		nil,
 		escrowRepo,
 		postgresOrderRepo,
-	).WithCommissionRateRepo(rateRepo)
+	).WithCommissionRateRepo(rateRepo).WithUnitOfWork(txmanagerRepo)
 
 	createWithdrawalUC := withdrawalusecase.NewCreateWithdrawalUsecase(
 		withdrawalRepo,
@@ -513,7 +513,7 @@ func (a *App) setupRouter() {
 		walletRepo,
 		walletTxnRepo,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	acceptOrderUC := orderusecase.NewAcceptOrderUsecase(
 		postgresOrderRepo,
