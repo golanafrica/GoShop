@@ -9,13 +9,14 @@ import (
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	"Goshop/infrastructure/postgres"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 )
 
 func (r *PaymentRepositoryPostgres) lockRefundForDispatchClaim(ctx context.Context, paymentID, refundID uuid.UUID, shopID string) error {
-	if r.tx == nil {
+	if r.tx == nil && postgres.TxFromContext(ctx) == nil {
 		return fmt.Errorf("refund payout fence requires a transaction")
 	}
 	var locked uuid.UUID
