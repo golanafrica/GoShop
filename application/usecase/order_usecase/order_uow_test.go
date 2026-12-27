@@ -118,7 +118,13 @@ func TestRejectOrderUsecase_WithUnitOfWork_Success(t *testing.T) {
 		},
 	)
 	notifService.EXPECT().NotifyOrderStatusChange(gomock.Any(), gomock.Any(), order.CustomerID, shop.ID).Return(nil).AnyTimes()
-
+	notifService.EXPECT().NotifyClientOrderRejected(gomock.Any(), gomock.Any(), "", "rupture").DoAndReturn(
+		func(callCtx context.Context, o *entity.Order, customerID, reason string) error {
+			assert.Nil(t, callCtx.Value(uowTxCtxKey{}), "NotifyClientOrderRejected must run post-commit with non-tx ctx")
+			return nil
+			},
+	)
+	
 	res, err := uc.Execute(ctx, order.ID, "rupture")
 
 	assert.NoError(t, err)
