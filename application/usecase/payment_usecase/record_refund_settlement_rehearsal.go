@@ -23,6 +23,29 @@ func (uc *RefundPaymentUsecase) RecordRefundSettlementRehearsal(ctx context.Cont
 	if paymentID == uuid.Nil || refundID == uuid.Nil || batchID == uuid.Nil {
 		return nil, repository.ErrRefundSettlementRehearsalReview
 	}
+	if uc.uow != nil {
+writer, ok := uc.paymentRepo.(repository.RefundSettlementRehearsalRepository)
+if !ok {
+return nil, repository.ErrRefundSettlementRehearsalReview
+}
+var rehearsal *entity.RefundSettlementRehearsal
+if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+b, err := writer.RecordRefundSettlementRehearsal(txCtx, paymentID, refundID, batchID)
+if err != nil {
+return err
+}
+if b == nil || b.BatchID != batchID || b.RefundID != refundID || b.PaymentID != paymentID || b.ShopID != shop.ID ||
+!b.SandboxOnly || b.SettlementAllowed || b.RetryAllowed || b.CommissionDeltaCents != 0 ||
+b.WalletBalanceDeltaCents != b.WalletLedgerDeltaCents {
+return repository.ErrRefundSettlementRehearsalReview
+}
+rehearsal = b
+return nil
+}); err != nil {
+return nil, err
+}
+return rehearsal, nil
+}
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil, err
