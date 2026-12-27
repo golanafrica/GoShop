@@ -26,6 +26,26 @@ func (uc *RefundPaymentUsecase) ReserveRefundPrincipalByOwner(ctx context.Contex
 	if paymentID == uuid.Nil || refundID == uuid.Nil {
 		return nil, repository.ErrRefundRequestConflict
 	}
+	if uc.uow != nil {
+		repo, ok := uc.paymentRepo.(repository.RefundPrincipalReservationRepository)
+		if !ok {
+			return nil, fmt.Errorf("refund principal reservation repository unavailable")
+		}
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			res, err := repo.ReserveRefundPrincipal(txCtx, paymentID, refundID, ownerID)
+			if err != nil {
+				return err
+			}
+			if res == nil {
+				return fmt.Errorf("missing refund principal reservation")
+			}
+			reservation = res
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return reservation, nil
+	}
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin refund principal reservation: %w", err)
