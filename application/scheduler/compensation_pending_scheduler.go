@@ -30,6 +30,7 @@ type CompensationPendingScheduler struct {
 	withdrawalRepo repository.WithdrawalRepository
 	creditWalletUC *walletusecase.CreditWalletUsecase
 	txManager      repository.TxManager
+	uow            repository.UnitOfWork
 	notifService   service.NotificationService
 	logger         zerolog.Logger
 
@@ -59,6 +60,11 @@ func NewCompensationPendingScheduler(
 	}
 }
 
+func (s *CompensationPendingScheduler) WithUnitOfWork(uow repository.UnitOfWork) *CompensationPendingScheduler {
+	s.uow = uow
+	return s
+}
+
 func (s *CompensationPendingScheduler) Run(ctx context.Context) error {
 	log := s.logger.With().Time("started_at", time.Now().UTC()).Logger()
 	log.Info().Msg("Starting compensation_pending retry job")
@@ -75,7 +81,7 @@ func (s *CompensationPendingScheduler) Run(ctx context.Context) error {
 		log.Error().Msg("withdrawalRepo not configured, aborting")
 		return fmt.Errorf("withdrawalRepo not configured")
 	}
-	if s.txManager == nil {
+	if s.uow == nil && s.txManager == nil {
 		log.Error().Msg("txManager not configured, aborting")
 		return fmt.Errorf("txManager not configured")
 	}
@@ -150,6 +156,84 @@ func (s *CompensationPendingScheduler) tooRecent(w *entity.Withdrawal) bool {
 
 func (s *CompensationPendingScheduler) processOne(ctx context.Context, w *entity.Withdrawal) error {
 	log := s.logger.With().Str("withdrawal_id", w.ID.String()).Logger()
+	if s.uow != nil {
+		var (
+			lockedW   *entity.Withdrawal
+			creditErr error
+			skipped   bool
+		)
+		err := s.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			currentW, err := s.withdrawalRepo.FindByIDForUpdate(txCtx, w.ID)
+			if err != nil {
+				return fmt.Errorf("failed to lock withdrawal: %w", err)
+			}
+			if currentW.Status != entity.WithdrawalStatusCompensationPending {
+				log.Info().Str("current_status", string(currentW.Status)).Msg("Withdrawal status changed, skipping compensation (idempotent)")
+				skipped = true
+				return nil
+			}
+			lockedW = currentW
+
+			shopUUID, err := uuid.Parse(w.ShopID.String())
+			if err != nil {
+				return fmt.Errorf("invalid shop UUID in withdrawal: %w", err)
+			}
+			shopCtx := tenant.WithTenant(txCtx, &entity.Shop{ID: shopUUID})
+
+			refType := "withdrawal_reversal"
+			refID := w.ID.String()
+			desc := fmt.Sprintf("Compensation retry reverse for withdrawal %s", w.ID.String())
+			req := &walletusecase.CreditWalletRequest{
+				ShopID:          w.ShopID.String(),
+				AmountCents:     w.AmountCents,
+				TransactionType: entity.WalletTxDeposit,
+				ReferenceType:   &refType,
+				ReferenceID:     &refID,
+				Description:     &desc,
+				HoldAfterCredit: false,
+			}
+
+			if _, err := s.creditWalletUC.Execute(shopCtx, req); err != nil {
+				creditErr = err
+				return err
+			}
+
+			msg := "compensation resolved by retry job (payout reverse applied)"
+			if markErr := currentW.MarkFailed(msg); markErr != nil {
+				return fmt.Errorf("failed to mark withdrawal failed: %w", markErr)
+			}
+			if updErr := s.withdrawalRepo.Update(txCtx, currentW); updErr != nil {
+				return fmt.Errorf("failed to update withdrawal status to failed: %w", updErr)
+			}
+			return nil
+		})
+		if err != nil {
+			if creditErr != nil && lockedW != nil {
+				updated, updErr := s.withdrawalRepo.RecordCompensationAttemptIfPending(ctx, lockedW.ID, creditErr.Error())
+				if updErr != nil {
+					log.Error().Err(updErr).Msg("CRITICAL: Failed to persist compensation attempt")
+					return fmt.Errorf("failed to persist compensation attempt for %s: %w", w.ID, updErr)
+				}
+				if !updated {
+					log.Info().Msg("Withdrawal no longer compensation_pending, skipping attempt record (concurrent update)")
+					return fmt.Errorf("credit reverse failed and status changed: %w", creditErr)
+				}
+				if lockedW.CompensationAttempts+1 >= s.maxAttempts {
+					if alertErr := s.alertAdmin(ctx, lockedW, creditErr); alertErr != nil {
+						log.Error().Err(alertErr).Msg("CRITICAL: Failed to alert admin after max attempts")
+					}
+				}
+				return fmt.Errorf("credit reverse failed: %w", creditErr)
+			}
+			return err
+		}
+		if skipped {
+			return nil
+		}
+
+		log.Info().Int64("amount_cents", w.AmountCents).Msg("Compensation resolved atomically - withdrawal marked failed, balance restored")
+		return nil
+	}
 
 	// 1. Démarrer UNE SEULE transaction pour l'opération financière
 	tx, err := s.txManager.BeginTx(ctx)

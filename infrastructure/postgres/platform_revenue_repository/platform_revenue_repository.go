@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"Goshop/domain/repository"
-
+	"Goshop/infrastructure/postgres"
 	"github.com/google/uuid"
 )
 
@@ -51,6 +51,9 @@ func (r *PlatformRevenueRepositoryPostgres) CreditRevenue(
 
 	if r.tx != nil {
 		execTx = r.tx
+		isExternalTx = true
+	} else if ctxTx := postgres.TxFromContext(ctx); ctxTx != nil {
+		execTx = ctxTx
 		isExternalTx = true
 	} else {
 		var err error

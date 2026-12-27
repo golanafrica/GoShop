@@ -962,7 +962,7 @@ func (a *App) setupRouter() {
 		creditWalletUC,
 		txmanagerRepo,
 		a.Logger.Logger,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	a.Logger.Info().Msg("✅ v4.7.0 Escrow auto-release scheduler initialized with atomic transactions")
 
@@ -1001,7 +1001,7 @@ func (a *App) setupRouter() {
 		txmanagerRepo, // 🆕 PR-1 FIX : Transaction Manager pour atomicité
 		notifService,
 		a.Logger.Logger,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 	a.Logger.Info().Msg("✅ P0-A Compensation pending scheduler initialized (with atomic transaction support)")
 
 	withdrawalReconcilSched := appscheduler.NewWithdrawalReconciliationScheduler(
