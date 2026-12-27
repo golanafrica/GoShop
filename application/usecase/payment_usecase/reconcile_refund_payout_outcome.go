@@ -49,6 +49,27 @@ func (uc *RefundPaymentUsecase) ReconcileRefundPayoutOutcome(ctx context.Context
 	if !before.Matches(*got,time.Now().UTC()) {
 		return nil,repository.ErrRefundPayoutOutcomeReview
 	}
+	if uc.uow != nil {
+		writer, ok := uc.paymentRepo.(repository.RefundPayoutOutcomeRepository)
+		if !ok {
+			return nil, repository.ErrRefundPayoutOutcomeReview
+		}
+		var review *entity.RefundPayoutOutcomeReview
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			res, err := writer.RecordRefundPayoutOutcome(txCtx, *before, *got)
+			if err != nil {
+				return err
+			}
+			if res == nil || res.FactCount < 1 || res.SettlementAllowed || res.RetryAllowed {
+				return repository.ErrRefundPayoutOutcomeReview
+			}
+			review = res
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return review, nil
+	}
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil,fmt.Errorf("begin refund payout reconciliation: %w",err)
