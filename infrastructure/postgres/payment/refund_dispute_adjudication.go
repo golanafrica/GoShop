@@ -10,13 +10,14 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
+	"Goshop/infrastructure/postgres"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 )
 
 func (r *PaymentRepositoryPostgres) AdjudicateRefundDispute(ctx context.Context, in repository.RefundDisputeAdjudicationInput) (*repository.RefundDisputeAdjudication, error) {
-	if r.tx == nil {
+	if r.tx == nil && postgres.TxFromContext(ctx) == nil {
 		return nil, fmt.Errorf("refund adjudication requires transaction")
 	}
 	var actor string

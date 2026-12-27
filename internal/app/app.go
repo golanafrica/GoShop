@@ -854,7 +854,7 @@ func (a *App) setupRouter() {
 		postgresOrderRepo,
 		escrowRepo,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	resolveDisputeUC := disputeusecase.NewResolveDisputeUsecase(
 		disputeRepo,
@@ -864,7 +864,7 @@ func (a *App) setupRouter() {
 		postgresOrderRepo,
 		notifService,
 		paymentRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	adminDisputeUC := disputeusecase.NewAdminDisputeUsecase(disputeRepo)
 

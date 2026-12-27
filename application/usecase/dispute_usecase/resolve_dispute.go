@@ -32,6 +32,10 @@ type DisputeWalletCreditor interface {
 	ProcessCreditWithinTx(context.Context, repository.Tx, *walletusecase.CreditWalletRequest) (*walletusecase.CreditWalletResponse, error)
 }
 
+type disputeWalletContextCreditor interface {
+	Execute(context.Context, *walletusecase.CreditWalletRequest) (*walletusecase.CreditWalletResponse, error)
+}
+
 type ResolveDisputeUsecase struct {
 	disputeRepo     repository.DisputeRepository
 	escrowRepo      repository.EscrowAccountRepository
@@ -40,6 +44,7 @@ type ResolveDisputeUsecase struct {
 	orderRepo       repository.OrderRepository
 	notificationSvc service.NotificationService
 	paymentRepo     repository.PaymentRepository
+	uow             repository.UnitOfWork
 }
 
 func NewResolveDisputeUsecase(
@@ -60,6 +65,11 @@ func NewResolveDisputeUsecase(
 		notificationSvc: notificationSvc,
 		paymentRepo:     paymentRepo,
 	}
+}
+
+func (uc *ResolveDisputeUsecase) WithUnitOfWork(uow repository.UnitOfWork) *ResolveDisputeUsecase {
+	uc.uow = uow
+	return uc
 }
 
 type ResolveDisputeRequest struct {
@@ -116,6 +126,98 @@ func (uc *ResolveDisputeUsecase) Execute(ctx context.Context, req *ResolveDisput
 	}
 	if escrow == nil {
 		return nil, ErrEscrowNotDisputed
+	}
+	if uc.uow != nil {
+		if ctxCreditor, ok := uc.creditWallet.(disputeWalletContextCreditor); ok {
+			var (
+				current *entity.Dispute
+				order   *entity.Order
+			)
+			if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+				lockedEscrow, err := uc.escrowRepo.FindByIDForUpdate(txCtx, escrow.ID.String())
+				if err != nil {
+					return fmt.Errorf("lock escrow: %w", err)
+				}
+				if lockedEscrow == nil || lockedEscrow.OrderID == nil || *lockedEscrow.OrderID != dispute.OrderID ||
+					lockedEscrow.Status != entity.EscrowAccountDisputed || lockedEscrow.ReleasedAmountCents != 0 {
+					return ErrEscrowNotDisputed
+				}
+
+				reloaded, err := uc.disputeRepo.FindByID(txCtx, req.DisputeID)
+				if err != nil {
+					return fmt.Errorf("re-read locked dispute: %w", err)
+				}
+				if !isActiveDispute(reloaded) || reloaded.OrderID != dispute.OrderID || reloaded.ShopID != dispute.ShopID {
+					return ErrDisputeAlreadyResolved
+				}
+				verifiedOrder, err := uc.orderRepo.FindByIDAdmin(txCtx, orderID)
+				if err != nil {
+					return fmt.Errorf("verify dispute order: %w", err)
+				}
+				if verifiedOrder == nil || verifiedOrder.ShopID != reloaded.ShopID.String() {
+					return errors.New("dispute order/shop mismatch")
+				}
+
+				active, err := adjudications.HasActiveRefundDisputeAdjudication(txCtx, reloaded.ID)
+				if err != nil {
+					return fmt.Errorf("recheck refund adjudication: %w", err)
+				}
+				if active {
+					return repository.ErrRefundResponsibilityReview
+				}
+
+				merchantAmount := lockedEscrow.GetMerchantAmount()
+				if merchantAmount <= 0 || lockedEscrow.CommissionCents < 0 || merchantAmount > lockedEscrow.TotalAmountCents {
+					return errors.New("invalid dispute escrow amount")
+				}
+				claimed, err := uc.escrowRepo.ClaimRelease(txCtx, lockedEscrow.ID.String(), entity.EscrowAccountDisputed, merchantAmount)
+				if err != nil {
+					return fmt.Errorf("claim release: %w", err)
+				}
+				if !claimed {
+					return ErrEscrowClaimConflict
+				}
+
+				shopCtx := tenant.WithTenant(txCtx, &entity.Shop{ID: reloaded.ShopID})
+				refType := "dispute_resolution"
+				refID := reloaded.ID.String()
+				description := fmt.Sprintf("Merchant-wins dispute resolution (order %s)", orderID)
+				if _, err := ctxCreditor.Execute(shopCtx, &walletusecase.CreditWalletRequest{
+					ShopID:          reloaded.ShopID.String(),
+					AmountCents:     merchantAmount,
+					TransactionType: entity.WalletTxSaleCredit,
+					ReferenceType:   &refType,
+					ReferenceID:     &refID,
+					Description:     &description,
+				}); err != nil {
+					return fmt.Errorf("credit dispute merchant wallet: %w", err)
+				}
+
+				reloaded.Status = entity.DisputeStatusResolvedMerchant
+				reloaded.ResolutionNotes = &req.Notes
+				reloaded.UpdatedAt = time.Now().UTC()
+				if err := uc.disputeRepo.Update(txCtx, reloaded); err != nil {
+					return fmt.Errorf("update dispute: %w", err)
+				}
+				current = reloaded
+				order = verifiedOrder
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+
+			if uc.notificationSvc != nil {
+				notifyCtx := tenant.WithTenant(context.Background(), &entity.Shop{ID: current.ShopID})
+				if notifyErr := uc.notificationSvc.NotifyClientDisputeResolved(notifyCtx, order.CustomerID, orderID, req.Resolution, 0); notifyErr != nil {
+					logger.Warn().Err(notifyErr).Msg("Failed to send client dispute notification")
+				}
+				if notifyErr := uc.notificationSvc.NotifyMerchantDisputeResolved(notifyCtx, current.ShopID.String(), orderID, req.Resolution); notifyErr != nil {
+					logger.Warn().Err(notifyErr).Msg("Failed to send merchant dispute notification")
+				}
+			}
+			logger.Info().Str("dispute_id", current.ID.String()).Msg("Dispute resolved in favor of merchant")
+			return current, nil
+		}
 	}
 
 	tx, err := uc.txManager.BeginTx(ctx)

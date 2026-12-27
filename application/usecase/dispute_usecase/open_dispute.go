@@ -35,6 +35,7 @@ type OpenDisputeUsecase struct {
 	orderRepo   repository.OrderRepository
 	escrowRepo  repository.EscrowAccountRepository
 	txManager   repository.TxManager
+	uow         repository.UnitOfWork
 }
 
 func NewOpenDisputeUsecase(
@@ -49,6 +50,11 @@ func NewOpenDisputeUsecase(
 		escrowRepo:  escrowRepo,
 		txManager:   txManager,
 	}
+}
+
+func (uc *OpenDisputeUsecase) WithUnitOfWork(uow repository.UnitOfWork) *OpenDisputeUsecase {
+	uc.uow = uow
+	return uc
 }
 
 type OpenDisputeRequest struct {
@@ -94,6 +100,78 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 	}
 	if escrow == nil {
 		return nil, errors.New("escrow not found for this order")
+	}
+	if uc.uow != nil {
+		var (
+			newDispute  *entity.Dispute
+			postRelease bool
+		)
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			lockedEscrow, err := uc.escrowRepo.FindByIDForUpdate(txCtx, escrow.ID.String())
+			if err != nil {
+				return fmt.Errorf("lock escrow: %w", err)
+			}
+			if lockedEscrow == nil || lockedEscrow.OrderID == nil || *lockedEscrow.OrderID != orderUUID {
+				return errors.New("escrow order mismatch")
+			}
+			active, err := uc.disputeRepo.ExistsByOrderID(txCtx, orderUUID)
+			if err != nil {
+				return fmt.Errorf("check active dispute: %w", err)
+			}
+			if active {
+				return ErrActiveDispute
+			}
+
+			switch lockedEscrow.Status {
+			case entity.EscrowAccountFundsHeld, entity.EscrowAccountFullyReleased:
+			default:
+				return fmt.Errorf("cannot open dispute: escrow is already %s", lockedEscrow.Status)
+			}
+			postRelease = lockedEscrow.Status == entity.EscrowAccountFullyReleased
+
+			now := time.Now().UTC()
+			created := &entity.Dispute{
+				ID:            uuid.New(),
+				OrderID:       orderUUID,
+				ShopID:        req.ShopID,
+				InitiatorID:   req.InitiatorID,
+				InitiatorRole: req.InitiatorRole,
+				Reason:        req.Reason,
+				Status:        entity.DisputeStatusPending,
+				CreatedAt:     now,
+				UpdatedAt:     now,
+			}
+
+			if err := uc.disputeRepo.Create(txCtx, created); err != nil {
+				var pgErr *pq.Error
+				if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.Constraint == "uq_disputes_one_active_order" {
+					return ErrActiveDispute
+				}
+				return fmt.Errorf("create dispute: %w", err)
+			}
+			if !postRelease {
+				if err := lockedEscrow.Dispute(); err != nil {
+					return fmt.Errorf("mark escrow disputed: %w", err)
+				}
+				lockedEscrow.ShopID = req.ShopID
+				if err := uc.escrowRepo.Update(txCtx, lockedEscrow); err != nil {
+					return fmt.Errorf("update escrow status: %w", err)
+				}
+			}
+			escrow = lockedEscrow
+			newDispute = created
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+
+		logger.Info().
+			Str("dispute_id", newDispute.ID.String()).
+			Str("order_id", req.OrderID).
+			Str("escrow_status", string(escrow.Status)).
+			Bool("post_release", postRelease).
+			Msg("Dispute opened atomically")
+		return newDispute, nil
 	}
 
 	tx, err := uc.txManager.BeginTx(ctx)
