@@ -33,6 +33,7 @@ type ProcessTontineWebhookUsecase struct {
 	tontineVoucherRepo     repository.TontineVoucherRepository
 	shopRepo               repository.ShopRepository
 	txManager              repository.TxManager
+	uow                    repository.UnitOfWork
 
 	notificationSvc    service.NotificationService
 	customerRepo       repository.CustomerRepositoryInterface
@@ -70,6 +71,11 @@ func (uc *ProcessTontineWebhookUsecase) WithWalletCreditor(c TontineWalletCredit
 
 func (uc *ProcessTontineWebhookUsecase) WithCommissionRateRepo(r repository.CommissionRateRepository) *ProcessTontineWebhookUsecase {
 	uc.commissionRateRepo = r
+	return uc
+}
+
+func (uc *ProcessTontineWebhookUsecase) WithUnitOfWork(uow repository.UnitOfWork) *ProcessTontineWebhookUsecase {
+	uc.uow = uow
 	return uc
 }
 
@@ -217,57 +223,47 @@ currency string,
 		Str("status", string(status)).
 		Msg("Processing tontine webhook")
 
-	tx, err := uc.txManager.BeginTx(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to start transaction: %w", err)
-	}
+	var (
+		payment     *entity.TontinePayment
+		group       *entity.TontineGroup
+		shop        *entity.Shop
+		alreadyDone bool
+		updated     bool
+	)
 
-	txClosed := false
-	defer func() {
-		if txClosed {
-			return
+	err = uc.runTontineWebhookTx(ctx, logger, func(txCtx context.Context, tontinePaymentRepoTx repository.TontinePaymentRepository) (bool, error) {
+		var txErr error
+		payment, txErr = tontinePaymentRepoTx.FindByReferenceUnscopedForUpdate(txCtx, reference)
+		if txErr != nil {
+			return false, fmt.Errorf("tontine payment not found for reference %s: %w", reference, txErr)
 		}
-		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-			logger.Error().Err(err).Msg("unexpected error during transaction rollback")
+
+		if payment.CycleNumber > 0 && cycleNumber != payment.CycleNumber {
+			return false, fmt.Errorf("%w: tontine reference cycle mismatch (ref=%d, payment=%d)", ErrWebhookValidation, cycleNumber, payment.CycleNumber)
 		}
-	}()
-
-	tontinePaymentRepoTx := uc.tontinePaymentRepo.WithTX(tx)
-
-	payment, err := tontinePaymentRepoTx.FindByReferenceUnscopedForUpdate(ctx, reference)
-	if err != nil {
-		return fmt.Errorf("tontine payment not found for reference %s: %w", reference, err)
-	}
-
-	if payment.CycleNumber > 0 && cycleNumber != payment.CycleNumber {
-		return fmt.Errorf("%w: tontine reference cycle mismatch (ref=%d, payment=%d)", ErrWebhookValidation, cycleNumber, payment.CycleNumber)
-	}
-	group, err := uc.tontineGroupRepo.FindByIDUnscoped(ctx, payment.GroupID)
-	if err != nil {
-		return fmt.Errorf("tontine group not found: %w", err)
-	}
-
-	shopUUID, err := uuid.Parse(group.ShopID)
-	if err != nil {
-		return fmt.Errorf("invalid shop ID: %w", err)
-	}
-
-	shop, err := uc.shopRepo.FindByID(ctx, shopUUID)
-	if err != nil {
-		return fmt.Errorf("shop not found: %w", err)
-	}
-
-	ctx = tenant.WithTenant(ctx, shop)
-
-	var alreadyDone bool
-	if payment.IsDone() {
-		alreadyDone = true
-		txClosed = true
-		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-			logger.Error().Err(rbErr).Msg("unexpected error releasing transaction before recovery")
+		group, txErr = uc.tontineGroupRepo.FindByIDUnscoped(txCtx, payment.GroupID)
+		if txErr != nil {
+			return false, fmt.Errorf("tontine group not found: %w", txErr)
 		}
-		logger.Info().Str("payment_id", payment.ID).Msg("Tontine payment already done, ensuring cycle completion (recovery)")
-	} else {
+
+		shopUUID, parseErr := uuid.Parse(group.ShopID)
+		if parseErr != nil {
+			return false, fmt.Errorf("invalid shop ID: %w", parseErr)
+		}
+
+		shop, txErr = uc.shopRepo.FindByID(txCtx, shopUUID)
+		if txErr != nil {
+			return false, fmt.Errorf("shop not found: %w", txErr)
+		}
+
+		txCtx = tenant.WithTenant(txCtx, shop)
+
+		if payment.IsDone() {
+			alreadyDone = true
+			logger.Info().Str("payment_id", payment.ID).Msg("Tontine payment already done, ensuring cycle completion (recovery)")
+			return false, nil
+		}
+
 		switch status {
 		case entity.PaymentStatusSuccess:
 			if amountCents > 0 && payment.AmountCents > 0 && amountCents != payment.AmountCents {
@@ -276,7 +272,7 @@ currency string,
 					Int64("expected_amount_cents", payment.AmountCents).
 					Int64("got_amount_cents", amountCents).
 					Msg("BLOCKED: tontine webhook amount mismatch")
-				return fmt.Errorf("%w: tontine amount mismatch (expected %d, got %d)", ErrWebhookValidation, payment.AmountCents, amountCents)
+				return false, fmt.Errorf("%w: tontine amount mismatch (expected %d, got %d)", ErrWebhookValidation, payment.AmountCents, amountCents)
 			}
 			if curr := strings.TrimSpace(currency); curr != "" && !strings.EqualFold(curr, string(entity.CurrencyXOF)) {
 				logger.Warn().
@@ -284,24 +280,31 @@ currency string,
 					Str("expected_currency", string(entity.CurrencyXOF)).
 					Str("got_currency", curr).
 					Msg("BLOCKED: tontine webhook currency mismatch")
-				return fmt.Errorf("%w: tontine currency mismatch (expected %s, got %s)", ErrWebhookValidation, entity.CurrencyXOF, curr)
+				return false, fmt.Errorf("%w: tontine currency mismatch (expected %s, got %s)", ErrWebhookValidation, entity.CurrencyXOF, curr)
 			}
-			if err := tontinePaymentRepoTx.MarkDone(ctx, payment.ID, transactionID); err != nil {
-				return fmt.Errorf("mark tontine payment done: %w", err)
+			if err := tontinePaymentRepoTx.MarkDone(txCtx, payment.ID, transactionID); err != nil {
+				return false, fmt.Errorf("mark tontine payment done: %w", err)
 			}
 		case entity.PaymentStatusFailed:
-			if err := tontinePaymentRepoTx.UpdateStatus(ctx, payment.ID, entity.TontinePaymentFailed); err != nil {
-				return fmt.Errorf("mark tontine payment failed: %w", err)
+			if err := tontinePaymentRepoTx.UpdateStatus(txCtx, payment.ID, entity.TontinePaymentFailed); err != nil {
+				return false, fmt.Errorf("mark tontine payment failed: %w", err)
 			}
 		default:
 			logger.Warn().Str("status", string(status)).Msg("Unknown tontine webhook status, ignoring")
-			return nil
+			return false, nil
 		}
 
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("failed to commit transaction: %w", err)
-		}
+		updated = true
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	if shop != nil {
+		ctx = tenant.WithTenant(ctx, shop)
+	}
 
+	if updated {
 		logger.Info().
 			Str("payment_id", payment.ID).
 			Str("transaction_id", transactionID).
@@ -314,9 +317,48 @@ currency string,
 	}
 
 	if status == entity.PaymentStatusSuccess || (alreadyDone && status != entity.PaymentStatusFailed) {
+		if !alreadyDone && !updated {
+			return nil
+		}
 		return uc.ensureCycleSettled(ctx, group, cycleNumber, shop)
 	}
 
+	return nil
+}
+
+func (uc *ProcessTontineWebhookUsecase) runTontineWebhookTx(
+	ctx context.Context,
+	logger *zerolog.Logger,
+	fn func(txCtx context.Context, tontinePaymentRepoTx repository.TontinePaymentRepository) (bool, error),
+) error {
+	if uc.uow != nil {
+		return uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			_, err := fn(txCtx, uc.tontinePaymentRepo)
+			return err
+		})
+	}
+
+	tx, err := uc.txManager.BeginTx(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to start transaction: %w", err)
+	}
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			logger.Error().Err(rbErr).Msg("unexpected error during transaction rollback")
+		}
+	}()
+
+	shouldCommit, err := fn(ctx, uc.tontinePaymentRepo.WithTX(tx))
+	if err != nil {
+		return err
+	}
+	if !shouldCommit {
+		_ = tx.Rollback()
+		return nil
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit transaction: %w", err)
+	}
 	return nil
 }
 

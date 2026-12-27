@@ -47,6 +47,7 @@ type ProcessWebhookUsecase struct {
 	escrowRepo         repository.EscrowAccountRepository
 	orderRepo          repository.OrderRepository
 	commissionRateRepo repository.CommissionRateRepository
+	uow                repository.UnitOfWork
 }
 
 func NewProcessWebhookUsecase(
@@ -77,6 +78,11 @@ func NewProcessWebhookUsecase(
 
 func (uc *ProcessWebhookUsecase) WithCommissionRateRepo(r repository.CommissionRateRepository) *ProcessWebhookUsecase {
 	uc.commissionRateRepo = r
+	return uc
+}
+
+func (uc *ProcessWebhookUsecase) WithUnitOfWork(uow repository.UnitOfWork) *ProcessWebhookUsecase {
+	uc.uow = uow
 	return uc
 }
 
@@ -214,22 +220,14 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 	}
 
 	// Verrouiller uniquement si on a réellement besoin de modifier quelque chose
-	tx, txErr := uc.txManager.BeginTx(ctx)
-	if txErr != nil {
-		return fmt.Errorf("failed to begin tx: %w", txErr)
-	}
-	defer func() {
-		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-			logger.Error().Err(rbErr).Msg("unexpected error during transaction rollback")
-		}
-	}()
-
-	paymentRepoTx := uc.paymentRepo.WithTX(tx)
+	var postCommitConfirm bool
+	var postCommitPayment *entity.Payment
+	err = uc.runWebhookTx(ctx, logger, func(txCtx context.Context, paymentRepoTx repository.PaymentRepository, escrowRepoTx repository.EscrowAccountRepository) error {
 	lockRef := event.ProviderRef
 	if paymentEntity.ProviderRef != nil && strings.TrimSpace(*paymentEntity.ProviderRef) != "" {
 		lockRef = *paymentEntity.ProviderRef
 	}
-	paymentEntity, err = paymentRepoTx.FindByProviderRefForUpdate(ctx, providerCode, lockRef)
+	paymentEntity, err = paymentRepoTx.FindByProviderRefForUpdate(txCtx, providerCode, lockRef)
 	if err != nil {
 		return fmt.Errorf("failed to lock payment: %w", err)
 	}
@@ -257,18 +255,14 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		if escrowAlreadyCreated {
 			channelChanged := ApplyPayInChannelFromMeta(paymentEntity, event.Metadata, logger)
 			if channelChanged {
-				if updateErr := paymentRepoTx.Update(ctx, paymentEntity); updateErr != nil {
+				if updateErr := paymentRepoTx.Update(txCtx, paymentEntity); updateErr != nil {
 					logger.Error().Err(updateErr).Msg("Failed to persist pay-in channel on already-processed payment")
 				}
 			}
 			logger.Info().Str("payment_id", paymentEntity.ID.String()).Msg("Payment already terminal and escrow already created, ignoring webhook")
 
-			if ensureErr := uc.ensureOrderConfirmed(ctx, paymentEntity, logger); ensureErr != nil {
-				return fmt.Errorf("failed to ensure order confirmed on retry: %w", ensureErr)
-			}
-			if commitErr := tx.Commit(); commitErr != nil {
-				return fmt.Errorf("failed to commit: %w", commitErr)
-			}
+			postCommitConfirm = true
+			postCommitPayment = paymentEntity
 			return nil
 		}
 
@@ -348,7 +342,7 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 
 		if !isCredit && paymentEntity.OrderID != uuid.Nil {
 			shopIDStr := paymentEntity.ShopID.String()
-			rateBps := ResolveOnlineCommissionBps(ctx, uc.commissionRateRepo, shopIDStr, logger)
+			rateBps := ResolveOnlineCommissionBps(txCtx, uc.commissionRateRepo, shopIDStr, logger)
 
 			providerFeesCents := int64(0)
 			if fees, ok := event.Metadata["payment_fees"].(float64); ok && fees > 0 && !math.IsNaN(fees) && !math.IsInf(fees, 0) {
@@ -368,14 +362,7 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 			paymentEntity.CommissionRateBps = settlement.CommissionRateBps
 			paymentEntity.CommissionCents = settlement.CommissionCents
 
-			if settlement.MerchantNetCents > 0 && uc.escrowRepo != nil {
-				if uc.txManager == nil {
-					return fmt.Errorf(
-						"txManager is required for atomic escrow creation (payment=%s): refusing non-transactional path to prevent duplicate escrow",
-						paymentEntity.ID,
-					)
-				}
-
+			if settlement.MerchantNetCents > 0 && escrowRepoTx != nil {
 				orderID := paymentEntity.OrderID
 				now := time.Now().UTC()
 
@@ -392,7 +379,7 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 					UpdatedAt:           now,
 				}
 
-				if createErr := uc.escrowRepo.WithTX(tx).Create(ctx, escrow); createErr != nil {
+				if createErr := escrowRepoTx.Create(txCtx, escrow); createErr != nil {
 					return fmt.Errorf("failed to create escrow: %w", createErr)
 				}
 
@@ -401,14 +388,11 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 				}
 				paymentEntity.Metadata["escrow_created"] = true
 
-				if updateErr := paymentRepoTx.Update(ctx, paymentEntity); updateErr != nil {
+				if updateErr := paymentRepoTx.Update(txCtx, paymentEntity); updateErr != nil {
 					return fmt.Errorf("failed to update payment with escrow flag: %w", updateErr)
 				}
 
-				if commitErr := tx.Commit(); commitErr != nil {
-					return fmt.Errorf("failed to commit tx: %w", commitErr)
-				}
-
+				// tx commit géré par runWebhookTx
 				logger.Info().
 					Int64("gross_cents", settlement.GrossCents).
 					Int64("provider_fees_cents", settlement.ProviderFeesCents).
@@ -419,24 +403,70 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 					Str("escrow_id", escrow.ID.String()).
 					Msg("Funds locked in Escrow atomically (Phase 2 settlement)")
 
-				if ensureErr := uc.ensureOrderConfirmed(ctx, paymentEntity, logger); ensureErr != nil {
-					return fmt.Errorf("failed to ensure order confirmed: %w", ensureErr)
-				}
+				postCommitConfirm = true
+				postCommitPayment = paymentEntity
 
 				return nil
 			}
 		}
 	}
 
-	if updateErr := paymentRepoTx.Update(ctx, paymentEntity); updateErr != nil {
+	if updateErr := paymentRepoTx.Update(txCtx, paymentEntity); updateErr != nil {
 		return fmt.Errorf("%w: update payment: %v", ErrWebhookProcessing, updateErr)
 	}
 
+	logger.Info().Str("payment_id", paymentEntity.ID.String()).Str("status", string(paymentEntity.Status)).Msg("Webhook processed successfully")
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	if postCommitConfirm && postCommitPayment != nil {
+		if ensureErr := uc.ensureOrderConfirmed(ctx, postCommitPayment, logger); ensureErr != nil {
+			return fmt.Errorf("failed to ensure order confirmed: %w", ensureErr)
+		}
+	}
+
+	return nil
+}
+
+func (uc *ProcessWebhookUsecase) runWebhookTx(
+	ctx context.Context,
+	logger *zerolog.Logger,
+	fn func(
+		txCtx context.Context,
+		paymentRepoTx repository.PaymentRepository,
+		escrowRepoTx repository.EscrowAccountRepository,
+	) error,
+) error {
+	if uc.uow != nil {
+		return uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			return fn(txCtx, uc.paymentRepo, uc.escrowRepo)
+		})
+	}
+	if uc.txManager == nil {
+		return fmt.Errorf("txManager is required for webhook processing")
+	}
+	tx, txErr := uc.txManager.BeginTx(ctx)
+	if txErr != nil {
+		return fmt.Errorf("failed to begin tx: %w", txErr)
+	}
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			logger.Error().Err(rbErr).Msg("unexpected error during transaction rollback")
+		}
+	}()
+	var escrowRepoTx repository.EscrowAccountRepository
+	if uc.escrowRepo != nil {
+		escrowRepoTx = uc.escrowRepo.WithTX(tx)
+	}
+	if err := fn(ctx, uc.paymentRepo.WithTX(tx), escrowRepoTx); err != nil {
+		return err
+	}
 	if commitErr := tx.Commit(); commitErr != nil {
 		return fmt.Errorf("failed to commit: %w", commitErr)
 	}
-
-	logger.Info().Str("payment_id", paymentEntity.ID.String()).Str("status", string(paymentEntity.Status)).Msg("Webhook processed successfully")
 	return nil
 }
 
