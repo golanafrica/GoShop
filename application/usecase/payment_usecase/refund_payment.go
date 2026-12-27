@@ -17,6 +17,7 @@ type RefundPaymentUsecase struct {
 	paymentRepo repository.PaymentRepository
 	registry    PaymentRegistry
 	txManager   repository.TxManager
+	uow repository.UnitOfWork
 }
 
 // NewRefundPaymentUsecase crée une nouvelle instance
@@ -30,6 +31,11 @@ func NewRefundPaymentUsecase(
 		registry:    registry,
 		txManager:   txManager,
 	}
+}
+
+func (uc *RefundPaymentUsecase) WithUnitOfWork(uow repository.UnitOfWork) *RefundPaymentUsecase {
+	uc.uow = uow
+		return uc
 }
 
 // reverseRejectedRefund may only be called when no cash-out was submitted or
@@ -56,6 +62,21 @@ func (uc *RefundPaymentUsecase) reverseRejectedRefund(ctx context.Context, refun
 }
 
 func (uc *RefundPaymentUsecase) reverseRejectedRefundTx(ctx context.Context, refund *entity.PaymentRefund, reason string) (err error) {
+	if uc.uow != nil {
+		return uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			if err := uc.paymentRepo.UpdatePaymentRefundStatus(txCtx, refund.ID, refund.ShopID, refund.PaymentID, entity.PaymentRefundFailed, reason); err != nil {
+				return fmt.Errorf("claim refund failure for reversal: %w", err)
+			}
+			ok, err := uc.paymentRepo.ReverseRefundAmountAndRecompute(txCtx, refund.PaymentID, refund.AmountCents)
+			if err != nil {
+				return fmt.Errorf("reverse refund reservation: %w", err)
+			}
+			if !ok {
+				return fmt.Errorf("reverse refund reservation affected no row")
+			}
+			return nil
+		})
+	}
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin refund reversal transaction: %w", err)

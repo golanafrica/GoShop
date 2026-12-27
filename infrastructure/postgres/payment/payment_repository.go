@@ -789,7 +789,7 @@ func (r *PaymentRepositoryPostgres) CreatePaymentRefund(ctx context.Context, ref
 	if refund.Status == entity.PaymentRefundRequested {
 		return r.createRefundRequest(ctx, refund)
 	}
-if r.tx == nil {
+if r.tx == nil && postgres.TxFromContext(ctx) == nil {
 return fmt.Errorf("create payment refund requires a transaction")
 }
 shopID, err := r.getShopID(ctx)
@@ -841,7 +841,7 @@ return repository.ErrRefundRequestConflict
 // createRefundRequest serializes new intents on the tenant-scoped payment row.
 // No amount, payment status, ledger or provider state is mutated here.
 func (r *PaymentRepositoryPostgres) createRefundRequest(ctx context.Context, refund *entity.PaymentRefund) error {
-	if r.tx == nil {
+	if r.tx == nil && postgres.TxFromContext(ctx) == nil {
 		return fmt.Errorf("refund request requires a transaction")
 	}
 	shopID, err := r.getShopID(ctx)

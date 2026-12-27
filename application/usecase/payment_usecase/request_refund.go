@@ -47,6 +47,104 @@ func (uc *RefundPaymentUsecase) executeRefundRequest(ctx context.Context, req *p
 	if err != nil {
 		return nil, fmt.Errorf("invalid payment_id: %w", err)
 	}
+	if uc.uow != nil {
+		var result *paymentdto.PaymentResponse
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			if ownerID != nil {
+				authorizer, ok := uc.paymentRepo.(repository.RefundRequestOwnerAuthorizer)
+				if !ok {
+					return fmt.Errorf("refund request owner authorization unavailable")
+				}
+				if err := authorizer.LockRefundRequestOwner(txCtx, *ownerID); err != nil {
+					return err
+				}
+			}
+			p, err := uc.paymentRepo.FindByID(txCtx, paymentID)
+			if err != nil {
+				return fmt.Errorf("payment lookup: %w", err)
+			}
+			if p == nil || p.ShopID != shop.ID {
+				return repository.ErrPaymentNotFound
+			}
+
+			replay := func(existing *entity.PaymentRefund) error {
+				if existing == nil || existing.Status != entity.PaymentRefundRequested ||
+					existing.PaymentID != paymentID || existing.ShopID != shop.ID ||
+					existing.RequestedFull != (req.AmountCents == 0) ||
+					(req.AmountCents > 0 && existing.AmountCents != req.AmountCents) ||
+					existing.Reason != req.Reason {
+					return repository.ErrRefundRequestConflict
+				}
+				result = refundRequestResponse(p, existing)
+				return nil
+			}
+
+			existing, err := uc.paymentRepo.FindPaymentRefundByIdempotency(txCtx, shop.ID, req.IdempotencyKey)
+			if err != nil {
+				return fmt.Errorf("lookup refund request: %w", err)
+			}
+			if existing != nil {
+				return replay(existing)
+			}
+
+			if (p.Status != entity.PaymentStatusSuccess && p.Status != entity.PaymentStatusPartiallyRefunded) ||
+				p.RefundedAmountCents < 0 || p.RefundedAmountCents >= p.AmountCents {
+				return repository.ErrRefundRequestConflict
+			}
+			if p.Provider == entity.ProviderMock {
+				return fmt.Errorf("%w: mock payments are not eligible for refunds", repository.ErrRefundRequestConflict)
+			}
+			if p.Metadata != nil {
+				if seedVal, exists := p.Metadata["seed_fallback"]; exists {
+					isFalse := false
+					switch v := seedVal.(type) {
+					case bool:
+						isFalse = !v
+					case string:
+						isFalse = strings.EqualFold(strings.TrimSpace(v), "false")
+					}
+					if !isFalse {
+						return fmt.Errorf("%w: seed_fallback payments are not eligible for refunds", repository.ErrRefundRequestConflict)
+					}
+				}
+			}
+			if strings.TrimSpace(string(p.Provider)) == "" || p.ProviderRef == nil || strings.TrimSpace(*p.ProviderRef) == "" {
+				return fmt.Errorf("%w: payment provider and provider_ref are required for refunds", repository.ErrRefundRequestConflict)
+			}
+			amount := req.AmountCents
+			if amount == 0 {
+				amount = p.AmountCents - p.RefundedAmountCents
+			}
+			if amount <= 0 || amount > p.AmountCents-p.RefundedAmountCents {
+				return repository.ErrRefundRequestConflict
+			}
+			row := &entity.PaymentRefund{
+				ID:             uuid.New(),
+				PaymentID:      paymentID,
+				ShopID:         shop.ID,
+				AmountCents:    amount,
+				Status:         entity.PaymentRefundRequested,
+				Reason:         req.Reason,
+				IdempotencyKey: req.IdempotencyKey,
+				RequestedFull:  req.AmountCents == 0,
+			}
+			if err := uc.paymentRepo.CreatePaymentRefund(txCtx, row); err != nil {
+				if !errors.Is(err, repository.ErrRefundRequestConflict) {
+					return fmt.Errorf("create refund request: %w", err)
+				}
+				winner, lookupErr := uc.paymentRepo.FindPaymentRefundByIdempotency(txCtx, shop.ID, req.IdempotencyKey)
+				if lookupErr != nil {
+					return fmt.Errorf("lookup concurrent refund request: %w", lookupErr)
+				}
+				return replay(winner)
+			}
+			result = refundRequestResponse(p, row)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin refund request: %w", err)

@@ -8,6 +8,7 @@ import (
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	"Goshop/infrastructure/postgres"
 
 	"github.com/google/uuid"
 )
@@ -15,7 +16,7 @@ import (
 // CancelUnsubmittedRefundRequest releases only an unsent intent. Never use
 // this operation for pending or reconciliation-required provider outcomes.
 func (r *PaymentRepositoryPostgres) CancelUnsubmittedRefundRequest(ctx context.Context, paymentID, refundID uuid.UUID, ownerID *uuid.UUID) error {
-	if r.tx == nil {
+	if r.tx == nil && postgres.TxFromContext(ctx) == nil {
 		return fmt.Errorf("refund cancellation requires a transaction")
 	}
 	shopID, err := r.getShopID(ctx)

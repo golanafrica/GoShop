@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"Goshop/domain/repository"
+	"Goshop/infrastructure/postgres"
 
 	"github.com/google/uuid"
 )
@@ -17,7 +18,7 @@ var _ repository.RefundRequestOwnerAuthorizer = (*PaymentRepositoryPostgres)(nil
 // changes to shop ownership or activation. Use the shop -> payment -> order
 // -> refund lock order. Never infer ownership from the tenant context alone.
 func (r *PaymentRepositoryPostgres) LockRefundRequestOwner(ctx context.Context, ownerID uuid.UUID) error {
-	if r.tx == nil {
+	if r.tx == nil && postgres.TxFromContext(ctx) == nil {
 		return fmt.Errorf("refund owner authorization requires a transaction")
 	}
 	if ownerID == uuid.Nil {

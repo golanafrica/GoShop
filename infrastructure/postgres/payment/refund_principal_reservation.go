@@ -8,6 +8,7 @@ import (
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	"Goshop/infrastructure/postgres"
 
 	"github.com/google/uuid"
 )
@@ -16,7 +17,7 @@ import (
 // wallet before computing a fresh quote. The AFTER INSERT trigger records the
 // dedicated wallet hold in the same transaction as the reservation.
 func (r *PaymentRepositoryPostgres) ReserveRefundPrincipal(ctx context.Context, paymentID, refundID, ownerID uuid.UUID) (*entity.RefundPrincipalReservation, error) {
-	if r.tx == nil {
+	if r.tx == nil && postgres.TxFromContext(ctx) == nil {
 		return nil, fmt.Errorf("refund principal reservation requires a transaction")
 	}
 	if ownerID == uuid.Nil {
