@@ -43,6 +43,29 @@ func (uc *RefundPaymentUsecase) RecordRefundPayoutShadowJournal(ctx context.Cont
 	if providerErr != nil || proof == nil || proof.ObservedAt.Before(started.Add(-5*time.Second)) || !before.Matches(*proof,time.Now().UTC()) {
 		return nil,repository.ErrRefundShadowJournalReview
 	}
+	if uc.uow != nil {
+writer, ok := uc.paymentRepo.(repository.RefundShadowJournalRepository)
+if !ok {
+return nil, repository.ErrRefundShadowJournalReview
+}
+var batch *entity.RefundShadowJournalBatch
+if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+b, err := writer.RecordRefundShadowJournalBatch(txCtx, *before, *proof)
+if err != nil {
+return err
+}
+if b == nil || b.ID == uuid.Nil || b.RefundID != refundID || b.PaymentID != paymentID || b.ShopID != before.ShopID ||
+b.Kind != kind || b.ReversesBatchID != before.ReversesBatchID || b.TreasuryAmountCents != before.TreasuryAmountCents ||
+!b.SandboxOnly || b.SettlementAllowed || b.RetryAllowed {
+return repository.ErrRefundShadowJournalReview
+}
+batch = b
+return nil
+}); err != nil {
+return nil, err
+}
+return batch, nil
+	}
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil,fmt.Errorf("begin refund shadow journal: %w",err)

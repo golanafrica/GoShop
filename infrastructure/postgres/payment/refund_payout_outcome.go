@@ -9,6 +9,7 @@ import (
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	"Goshop/infrastructure/postgres"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -47,7 +48,7 @@ func (r *PaymentRepositoryPostgres) LoadRefundPayoutOutcomeExpectation(ctx conte
 }
 
 func (r *PaymentRepositoryPostgres) RecordRefundPayoutOutcome(ctx context.Context, before entity.RefundPayoutOutcomeExpectation, got entity.RefundPayoutOutcomeObservation) (*entity.RefundPayoutOutcomeReview, error) {
-	if r.tx == nil {
+	if r.tx == nil && postgres.TxFromContext(ctx) == nil {
 		return nil, fmt.Errorf("refund payout outcome capture requires a transaction")
 	}
 	shopID, err := r.getShopID(ctx)

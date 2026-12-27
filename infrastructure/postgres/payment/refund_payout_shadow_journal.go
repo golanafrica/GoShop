@@ -9,6 +9,7 @@ import (
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	"Goshop/infrastructure/postgres"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -59,7 +60,7 @@ func (r *PaymentRepositoryPostgres) LoadRefundShadowJournalExpectation(ctx conte
 }
 
 func (r *PaymentRepositoryPostgres) RecordRefundShadowJournalBatch(ctx context.Context, before entity.RefundShadowJournalExpectation, proof entity.RefundShadowTreasuryEvidence) (*entity.RefundShadowJournalBatch,error) {
-	if r.tx == nil {
+	if r.tx == nil && postgres.TxFromContext(ctx) == nil {
 		return nil, fmt.Errorf("refund shadow journal requires a transaction")
 	}
 	shopID,err := r.getShopID(ctx)

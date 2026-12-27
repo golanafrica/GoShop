@@ -47,8 +47,8 @@ func (uc *RefundPaymentUsecase) PrepareRefundPayoutDispatchClaimByOwner(ctx cont
 		!before.AssessProviderGuarantees(g, time.Now().UTC()).ProviderGuaranteesVerified {
 		return nil, repository.ErrRefundDispatchClaimReview
 	}
-	return uc.withRefundDispatchClaimTx(ctx, entity.RefundPayoutClaimPrepared, func(w repository.RefundPayoutDispatchClaimRepository) (*entity.RefundPayoutDispatchClaim, error) {
-		return w.CreateRefundPayoutDispatchClaim(ctx, *before, ownerID, *g)
+	return uc.withRefundDispatchClaimTx(ctx, entity.RefundPayoutClaimPrepared, func(txCtx context.Context, w repository.RefundPayoutDispatchClaimRepository) (*entity.RefundPayoutDispatchClaim, error) {
+		return w.CreateRefundPayoutDispatchClaim(txCtx, *before, ownerID, *g)
 	})
 }
 
@@ -62,12 +62,33 @@ func (uc *RefundPaymentUsecase) MarkRefundPayoutSubmissionUncertainByOwner(ctx c
 	if ownerID == uuid.Nil || paymentID == uuid.Nil || refundID == uuid.Nil || claimID == uuid.Nil {
 		return nil, repository.ErrRefundDispatchClaimReview
 	}
-	return uc.withRefundDispatchClaimTx(ctx, entity.RefundPayoutClaimUncertain, func(w repository.RefundPayoutDispatchClaimRepository) (*entity.RefundPayoutDispatchClaim, error) {
-		return w.MarkRefundPayoutSubmissionUncertain(ctx, paymentID, refundID, claimID, ownerID)
+	return uc.withRefundDispatchClaimTx(ctx, entity.RefundPayoutClaimUncertain, func(txCtx context.Context, w repository.RefundPayoutDispatchClaimRepository) (*entity.RefundPayoutDispatchClaim, error) {
+		return w.MarkRefundPayoutSubmissionUncertain(txCtx, paymentID, refundID, claimID, ownerID)
 	})
 }
 
-func (uc *RefundPaymentUsecase) withRefundDispatchClaimTx(ctx context.Context, expected string, run func(repository.RefundPayoutDispatchClaimRepository) (*entity.RefundPayoutDispatchClaim, error)) (out *entity.RefundPayoutDispatchClaim, err error) {
+func (uc *RefundPaymentUsecase) withRefundDispatchClaimTx(ctx context.Context, expected string, run func(context.Context, repository.RefundPayoutDispatchClaimRepository) (*entity.RefundPayoutDispatchClaim, error)) (out *entity.RefundPayoutDispatchClaim, err error) {
+	if uc.uow != nil {
+		w, ok := uc.paymentRepo.(repository.RefundPayoutDispatchClaimRepository)
+		if !ok {
+			return nil, repository.ErrRefundDispatchClaimReview
+		}
+		var claim *entity.RefundPayoutDispatchClaim
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			res, err := run(txCtx, w)
+			if err != nil {
+				return err
+			}
+			if res == nil || res.ID == uuid.Nil || res.Status != expected || res.DispatchAllowed {
+				return repository.ErrRefundDispatchClaimReview
+			}
+			claim = res
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return claim, nil
+	}
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin refund payout fence: %w", err)
@@ -82,7 +103,7 @@ func (uc *RefundPaymentUsecase) withRefundDispatchClaimTx(ctx context.Context, e
 	if !ok {
 		return nil, repository.ErrRefundDispatchClaimReview
 	}
-	claim, err := run(w)
+	claim, err := run(ctx, w)
 	if err != nil {
 		return nil, err
 	}

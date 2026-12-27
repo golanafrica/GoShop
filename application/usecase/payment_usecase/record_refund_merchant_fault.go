@@ -31,6 +31,26 @@ func (uc *RefundPaymentUsecase) RecordRefundMerchantFaultDecision(ctx context.Co
 		strings.TrimSpace(decision.FeeBasis) == "" || len(decision.FeeBasis) > 1000 {
 		return nil, repository.ErrRefundResponsibilityReview
 	}
+	if uc.uow != nil {
+		r, ok := uc.paymentRepo.(repository.RefundMerchantFaultRepository)
+		if !ok {
+			return nil, fmt.Errorf("refund fault repository unavailable")
+		}
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			res, err := r.RecordRefundMerchantFaultDecision(txCtx, &decision)
+			if err != nil {
+				return err
+			}
+			if res == nil {
+				return fmt.Errorf("missing refund fault decision")
+			}
+			out = res
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin refund fault decision: %w", err)
