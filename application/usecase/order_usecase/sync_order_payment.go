@@ -46,6 +46,7 @@ type SyncOrderPaymentUsecase struct {
 	paymentRegistry    paymentusecase.PaymentRegistry
 	notifService       service.NotificationService
 	txManager          repository.TxManager
+	uow                repository.UnitOfWork
 	commissionRateRepo repository.CommissionRateRepository // Phase 1 — optionnel nil-safe
 }
 
@@ -68,6 +69,12 @@ func NewSyncOrderPaymentUsecase(
 		notifService:      notifService,
 		txManager:         txManager,
 	}
+}
+
+// WithUnitOfWork configure un UnitOfWork pour exécuter la transaction via WithinTx.
+func (uc *SyncOrderPaymentUsecase) WithUnitOfWork(uow repository.UnitOfWork) *SyncOrderPaymentUsecase {
+	uc.uow = uow
+	return uc
 }
 
 // WithCommissionRateRepo injecte les taux boutique pour online_payment (Phase 1)
@@ -213,97 +220,121 @@ func (uc *SyncOrderPaymentUsecase) Execute(ctx context.Context, req *SyncOrderPa
 			Str("order_id", req.OrderID).
 			Msg("Payment is SUCCESS, confirming order and creating escrow")
 
-		tx, err := uc.txManager.BeginTx(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("failed to start transaction: %w", err)
-		}
-		defer func() {
-			if err != nil {
-				_ = tx.Rollback()
+		var escrow *entity.EscrowAccount
+
+		run := func(
+			execCtx context.Context,
+			orderRepoTx repository.OrderRepository,
+			paymentRepoTx repository.PaymentRepository,
+			escrowRepoTx repository.EscrowAccountRepository,
+			deliveryProofRepoTx repository.DeliveryProofRepository,
+		) error {
+			now := time.Now().UTC()
+
+			shopIDStr := shop.ID.String()
+			rateBps := paymentusecase.ResolveOnlineCommissionBps(execCtx, uc.commissionRateRepo, shopIDStr, logger)
+			providerFeesCents := payment.ProviderFeesCents
+
+			settlement := paymentusecase.ComputeOrderSettlement(
+				payment.AmountCents,
+				providerFeesCents,
+				rateBps,
+			)
+
+			// 8.1. Mettre à jour le payment
+			payment.Status = entity.PaymentStatusSuccess
+			payment.CompletedAt = &now
+			payment.UpdatedAt = now
+			payment.ProviderFeesCents = settlement.ProviderFeesCents
+			payment.CommissionRateBps = settlement.CommissionRateBps
+			payment.CommissionCents = settlement.CommissionCents
+			if err := paymentRepoTx.Update(execCtx, payment); err != nil {
+				return fmt.Errorf("failed to update payment: %w", err)
 			}
-		}()
 
-		orderRepoTx := uc.orderRepo.WithTX(tx)
-		paymentRepoTx := uc.paymentRepo.WithTX(tx)
-		escrowRepoTx := uc.escrowRepo.WithTX(tx)
-		deliveryProofRepoTx := uc.deliveryProofRepo.WithTX(tx)
+			// 8.2. Mettre à jour l'order → confirmed
+			if err := order.MarkAccepted(); err != nil {
+				return fmt.Errorf("failed to mark order accepted: %w", err)
+			}
+			if err := orderRepoTx.UpdateOrder(execCtx, order); err != nil {
+				return fmt.Errorf("failed to update order: %w", err)
+			}
 
-		now := time.Now().UTC()
+			// 8.3. Créer l'escrow
+			logger.Info().
+				Str("shop_id", shopIDStr).
+				Int64("gross_cents", settlement.GrossCents).
+				Int64("provider_fees_cents", settlement.ProviderFeesCents).
+				Int("commission_rate_bps", settlement.CommissionRateBps).
+				Int64("commission_cents", settlement.CommissionCents).
+				Int64("escrow_total_cents", settlement.EscrowTotalCents).
+				Int64("merchant_net_cents", settlement.MerchantNetCents).
+				Msg("Escrow settlement resolved (Phase 2 / sync)")
 
-		shopIDStr := shop.ID.String()
-		rateBps := paymentusecase.ResolveOnlineCommissionBps(ctx, uc.commissionRateRepo, shopIDStr, logger)
-		providerFeesCents := payment.ProviderFeesCents
+			orderIDStr := req.OrderID
+			escrow = &entity.EscrowAccount{
+				ID:                  uuid.New(),
+				OrderID:             &orderUUID,
+				SourceType:          entity.EscrowSourceOrder,
+				TotalAmountCents:    settlement.EscrowTotalCents,
+				CommissionCents:     settlement.CommissionCents,
+				ReleasedAmountCents: 0,
+				Status:              entity.EscrowAccountFundsHeld,
+				FundsHeldAt:         now,
+				CreatedAt:           now,
+				UpdatedAt:           now,
+			}
 
-		settlement := paymentusecase.ComputeOrderSettlement(
-			payment.AmountCents,
-			providerFeesCents,
-			rateBps,
-		)
+			if err := escrowRepoTx.Create(execCtx, escrow); err != nil {
+				return fmt.Errorf("failed to create escrow: %w", err)
+			}
 
-		// 8.1. Mettre à jour le payment
-		payment.Status = entity.PaymentStatusSuccess
-		payment.CompletedAt = &now
-		payment.UpdatedAt = now
-		payment.ProviderFeesCents = settlement.ProviderFeesCents
-		payment.CommissionRateBps = settlement.CommissionRateBps
-		payment.CommissionCents = settlement.CommissionCents
-		if err = paymentRepoTx.Update(ctx, payment); err != nil {
-			return nil, fmt.Errorf("failed to update payment: %w", err)
+			// 8.4. Créer la delivery proof
+			proof := &entity.DeliveryProof{
+				ID:           uuid.New().String(),
+				OrderID:      &orderIDStr,
+				EscrowStatus: entity.EscrowPendingShipment,
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			}
+
+			if err := deliveryProofRepoTx.Create(execCtx, proof); err != nil {
+				return fmt.Errorf("failed to create delivery proof: %w", err)
+			}
+
+			return nil
 		}
 
-		// 8.2. Mettre à jour l'order → confirmed
-		if err = order.MarkAccepted(); err != nil {
-			return nil, fmt.Errorf("failed to mark order accepted: %w", err)
-		}
-		if err = orderRepoTx.UpdateOrder(ctx, order); err != nil {
-			return nil, fmt.Errorf("failed to update order: %w", err)
-		}
+		if uc.uow != nil {
+			if err = uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+				return run(txCtx, uc.orderRepo, uc.paymentRepo, uc.escrowRepo, uc.deliveryProofRepo)
+			}); err != nil {
+				return nil, err
+			}
+		} else {
+			tx, err := uc.txManager.BeginTx(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("failed to start transaction: %w", err)
+			}
+			defer func() {
+				if err != nil {
+					_ = tx.Rollback()
+				}
+			}()
 
-		// 8.3. Créer l'escrow
-		logger.Info().
-			Str("shop_id", shopIDStr).
-			Int64("gross_cents", settlement.GrossCents).
-			Int64("provider_fees_cents", settlement.ProviderFeesCents).
-			Int("commission_rate_bps", settlement.CommissionRateBps).
-			Int64("commission_cents", settlement.CommissionCents).
-			Int64("escrow_total_cents", settlement.EscrowTotalCents).
-			Int64("merchant_net_cents", settlement.MerchantNetCents).
-			Msg("Escrow settlement resolved (Phase 2 / sync)")
+			orderRepoTx := uc.orderRepo.WithTX(tx)
+			paymentRepoTx := uc.paymentRepo.WithTX(tx)
+			escrowRepoTx := uc.escrowRepo.WithTX(tx)
+			deliveryProofRepoTx := uc.deliveryProofRepo.WithTX(tx)
 
-		orderIDStr := req.OrderID
-		escrow := &entity.EscrowAccount{
-			ID:                  uuid.New(),
-			OrderID:             &orderUUID,
-			SourceType:          entity.EscrowSourceOrder,
-			TotalAmountCents:    settlement.EscrowTotalCents,
-			CommissionCents:     settlement.CommissionCents,
-			ReleasedAmountCents: 0,
-			Status:              entity.EscrowAccountFundsHeld,
-			FundsHeldAt:         now,
-			CreatedAt:           now,
-			UpdatedAt:           now,
-		}
+			if err = run(ctx, orderRepoTx, paymentRepoTx, escrowRepoTx, deliveryProofRepoTx); err != nil {
+				return nil, err
+			}
 
-		if err = escrowRepoTx.Create(ctx, escrow); err != nil {
-			return nil, fmt.Errorf("failed to create escrow: %w", err)
-		}
-
-		// 8.4. Créer la delivery proof
-		proof := &entity.DeliveryProof{
-			ID:           uuid.New().String(),
-			OrderID:      &orderIDStr,
-			EscrowStatus: entity.EscrowPendingShipment,
-			CreatedAt:    now,
-			UpdatedAt:    now,
-		}
-
-		if err = deliveryProofRepoTx.Create(ctx, proof); err != nil {
-			return nil, fmt.Errorf("failed to create delivery proof: %w", err)
-		}
-
-		// 8.5. Commit
-		if err = tx.Commit(); err != nil {
-			return nil, fmt.Errorf("failed to commit transaction: %w", err)
+			// 8.5. Commit
+			if err = tx.Commit(); err != nil {
+				return nil, fmt.Errorf("failed to commit transaction: %w", err)
+			}
 		}
 
 		// 8.6. Notification (fire-and-forget)
@@ -351,68 +382,90 @@ func (uc *SyncOrderPaymentUsecase) repairMissingEscrow(
 		return fmt.Errorf("invalid order ID during repair: %w", err)
 	}
 
-	tx, err := uc.txManager.BeginTx(ctx)
-	if err != nil {
-		return fmt.Errorf("begin repair tx: %w", err)
-	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-		}
-	}()
-
-	escrowRepoTx := uc.escrowRepo.WithTX(tx)
-	deliveryProofRepoTx := uc.deliveryProofRepo.WithTX(tx)
-
-	now := time.Now().UTC()
-	shopIDStr := shop.ID.String()
-	rateBps := paymentusecase.ResolveOnlineCommissionBps(ctx, uc.commissionRateRepo, shopIDStr, logger)
-	providerFeesCents := payment.ProviderFeesCents
-
-	settlement := paymentusecase.ComputeOrderSettlement(
-		payment.AmountCents,
-		providerFeesCents,
-		rateBps,
-	)
-
-	// ✅ FIX : order.ID est déjà un string, pas besoin de .String()
 	orderIDStr := order.ID
-	escrow := &entity.EscrowAccount{
-		ID:                  uuid.New(),
-		OrderID:             &orderUUID,
-		SourceType:          entity.EscrowSourceOrder,
-		TotalAmountCents:    settlement.EscrowTotalCents,
-		CommissionCents:     settlement.CommissionCents,
-		ReleasedAmountCents: 0,
-		Status:              entity.EscrowAccountFundsHeld,
-		FundsHeldAt:         now,
-		CreatedAt:           now,
-		UpdatedAt:           now,
+	var escrowID uuid.UUID
+
+	run := func(
+		execCtx context.Context,
+		escrowRepoTx repository.EscrowAccountRepository,
+		deliveryProofRepoTx repository.DeliveryProofRepository,
+	) error {
+		now := time.Now().UTC()
+		shopIDStr := shop.ID.String()
+		rateBps := paymentusecase.ResolveOnlineCommissionBps(execCtx, uc.commissionRateRepo, shopIDStr, logger)
+		providerFeesCents := payment.ProviderFeesCents
+
+		settlement := paymentusecase.ComputeOrderSettlement(
+			payment.AmountCents,
+			providerFeesCents,
+			rateBps,
+		)
+
+		escrow := &entity.EscrowAccount{
+			ID:                  uuid.New(),
+			OrderID:             &orderUUID,
+			SourceType:          entity.EscrowSourceOrder,
+			TotalAmountCents:    settlement.EscrowTotalCents,
+			CommissionCents:     settlement.CommissionCents,
+			ReleasedAmountCents: 0,
+			Status:              entity.EscrowAccountFundsHeld,
+			FundsHeldAt:         now,
+			CreatedAt:           now,
+			UpdatedAt:           now,
+		}
+		escrowID = escrow.ID
+
+		if err := escrowRepoTx.Create(execCtx, escrow); err != nil {
+			return fmt.Errorf("create escrow during repair: %w", err)
+		}
+
+		proof := &entity.DeliveryProof{
+			ID:           uuid.New().String(),
+			OrderID:      &orderIDStr,
+			EscrowStatus: entity.EscrowPendingShipment,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}
+		if err := deliveryProofRepoTx.Create(execCtx, proof); err != nil {
+			return fmt.Errorf("create delivery proof during repair: %w", err)
+		}
+
+		return nil
 	}
 
-	if err = escrowRepoTx.Create(ctx, escrow); err != nil {
-		return fmt.Errorf("create escrow during repair: %w", err)
-	}
+	if uc.uow != nil {
+		if err = uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			return run(txCtx, uc.escrowRepo, uc.deliveryProofRepo)
+		}); err != nil {
+			return err
+		}
+	} else {
+		tx, err := uc.txManager.BeginTx(ctx)
+		if err != nil {
+			return fmt.Errorf("begin repair tx: %w", err)
+		}
+		defer func() {
+			if err != nil {
+				_ = tx.Rollback()
+			}
+		}()
 
-	proof := &entity.DeliveryProof{
-		ID:           uuid.New().String(),
-		OrderID:      &orderIDStr,
-		EscrowStatus: entity.EscrowPendingShipment,
-		CreatedAt:    now,
-		UpdatedAt:    now,
-	}
-	if err = deliveryProofRepoTx.Create(ctx, proof); err != nil {
-		return fmt.Errorf("create delivery proof during repair: %w", err)
-	}
+		escrowRepoTx := uc.escrowRepo.WithTX(tx)
+		deliveryProofRepoTx := uc.deliveryProofRepo.WithTX(tx)
 
-	if err = tx.Commit(); err != nil {
-		return fmt.Errorf("commit escrow repair: %w", err)
+		if err = run(ctx, escrowRepoTx, deliveryProofRepoTx); err != nil {
+			return err
+		}
+
+		if err = tx.Commit(); err != nil {
+			return fmt.Errorf("commit escrow repair: %w", err)
+		}
+		err = nil
 	}
-	err = nil
 
 	logger.Info().
 		Str("order_id", orderIDStr).
-		Str("escrow_id", escrow.ID.String()).
+		Str("escrow_id", escrowID.String()).
 		Msg("Missing escrow repaired successfully")
 
 	return nil
