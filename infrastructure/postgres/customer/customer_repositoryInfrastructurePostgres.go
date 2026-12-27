@@ -401,6 +401,9 @@ func (cr *CustomerRepoInfrastructurePostgres) FindAllCustomers(ctx context.Conte
 		}
 		customers = append(customers, customer)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating customers: %w", err)
+	}
 
 	return customers, nil
 }
