@@ -33,6 +33,7 @@ type EscrowAutoReleaseScheduler struct {
 	platformRevenueRepo repository.PlatformRevenueRepository
 	creditWalletUC      *walletusecase.CreditWalletUsecase
 	txManager           repository.TxManager
+	uow                 repository.UnitOfWork
 	batchSize           int
 	maxRetries          int
 	logger              zerolog.Logger
@@ -68,6 +69,11 @@ func NewEscrowAutoReleaseScheduler(
 		maxRetries:          3,
 		logger:              logger.With().Str("component", "escrow_auto_release_scheduler").Logger(),
 	}
+}
+
+func (s *EscrowAutoReleaseScheduler) WithUnitOfWork(uow repository.UnitOfWork) *EscrowAutoReleaseScheduler {
+	s.uow = uow
+	return s
 }
 
 func (s *EscrowAutoReleaseScheduler) RunAutoRelease(ctx context.Context) error {
@@ -306,7 +312,7 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 ) error {
 	const refType = "escrow_auto_release"
 
-	if s.txManager == nil {
+	if s.uow == nil && s.txManager == nil {
 		return fmt.Errorf("txManager is required for atomic escrow wallet credit (proof=%s)", proofID)
 	}
 
@@ -342,6 +348,139 @@ func (s *EscrowAutoReleaseScheduler) creditMerchantWallet(
 		return fmt.Errorf("failed to find shop for wallet credit: %w", err)
 	}
 	shopCtx := tenant.WithTenant(ctx, shop)
+	if s.uow != nil {
+		var (
+			netToBalance int64
+			swept        int64
+			balanceAfter int64
+			alreadyDone  bool
+		)
+		if err := s.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			txShopCtx := tenant.WithTenant(txCtx, shop)
+
+			claimed, err := s.escrowRepo.ClaimRelease(txCtx, escrowID, entity.EscrowAccountFundsHeld, merchantAmountCents)
+			if err != nil {
+				return fmt.Errorf("claim release failed in tx: %w", err)
+			}
+
+			if !claimed {
+				lockedEscrow, err := s.escrowRepo.FindByIDForUpdate(txCtx, escrowID)
+				if err != nil {
+					return fmt.Errorf("failed to re-read escrow with lock after failed claim: %w", err)
+				}
+				if lockedEscrow == nil {
+					return fmt.Errorf("escrow release aborted: escrow not found after failed claim")
+				}
+				if lockedEscrow.Status == entity.EscrowAccountFullyReleased {
+					if err := validateReleasedEscrow(lockedEscrow, merchantAmountCents); err != nil {
+						return fmt.Errorf("released escrow validation failed: %w", err)
+					}
+					winner, err := s.walletTxnRepo.FindByReferenceIDAdmin(txCtx, refType, proofID)
+					if err != nil {
+						return fmt.Errorf("released escrow without verified wallet marker: %w", err)
+					}
+					if err := validateEscrowReleaseTxn(winner, shopID, merchantAmountCents, refType, proofID); err != nil {
+						return fmt.Errorf("released escrow marker validation failed: %w", err)
+					}
+					s.logger.Info().
+						Str("proof_id", proofID).
+						Str("escrow_id", escrowID).
+						Str("winner_txn_id", winner.ID).
+						Msg("Escrow already released with verified wallet marker")
+					alreadyDone = true
+					return nil
+				}
+
+				s.logger.Error().
+					Str("proof_id", proofID).
+					Str("escrow_id", escrowID).
+					Str("current_status", string(lockedEscrow.Status)).
+					Str("observed_status", string(currentEscrowStatus)).
+					Str("expected_status", string(entity.EscrowAccountFundsHeld)).
+					Msg("SECURITY BLOCK: Escrow release claim failed and state is not 'released'. Aborting to prevent double/unauthorized credit.")
+
+				return fmt.Errorf("escrow release aborted: invalid state for release (current status: %s)", lockedEscrow.Status)
+			}
+
+			if commissionCents > 0 {
+				if s.platformRevenueRepo == nil {
+					return fmt.Errorf("platform revenue repository is not configured, aborting escrow release to prevent commission loss (proof=%s)", proofID)
+				}
+				const commRefType = "escrow_auto_release_commission"
+				if err := s.platformRevenueRepo.CreditRevenue(txCtx, commissionCents, commRefType, proofID); err != nil {
+					return fmt.Errorf("failed to credit platform commission in tx: %w", err)
+				}
+				s.logger.Info().
+					Str("proof_id", proofID).
+					Int64("commission_cents", commissionCents).
+					Msg("Platform revenue credited atomically")
+			}
+
+			wallet, err := s.walletRepo.FindByShopIDForUpdate(txShopCtx, shopUUID)
+			if err != nil {
+				if errors.Is(err, repository.ErrWalletNotFound) {
+					wallet = entity.NewMerchantWallet(shopUUID)
+					if err := s.walletRepo.Create(txShopCtx, wallet); err != nil {
+						return fmt.Errorf("failed to create merchant wallet: %w", err)
+					}
+				} else {
+					return fmt.Errorf("failed to find merchant wallet: %w", err)
+				}
+			}
+
+			netToBalance, swept, err = wallet.CreditWithDebtSweep(merchantAmountCents)
+			if err != nil {
+				return fmt.Errorf("failed to credit wallet with debt sweep: %w", err)
+			}
+
+			refTypeCopy := refType
+			desc := fmt.Sprintf("Auto-release (Proof: %s, Escrow: %s) gross=%d net=%d swept=%d",
+				proofID, escrowID, merchantAmountCents, netToBalance, swept)
+
+			markerTxn := &entity.WalletTransaction{
+				ID:                uuid.New().String(),
+				ShopID:            shopUUID,
+				TransactionType:   entity.WalletTxSaleCredit,
+				AmountCents:       netToBalance,
+				GrossAmountCents:  &merchantAmountCents,
+				BalanceAfterCents: wallet.BalanceCents,
+				ReferenceType:     &refTypeCopy,
+				ReferenceID:       &proofID,
+				Description:       &desc,
+				Status:            entity.WalletTxCompleted,
+				CreatedAt:         time.Now().UTC(),
+			}
+
+			if err := s.walletTxnRepo.Create(txShopCtx, markerTxn); err != nil {
+				if isUniqueViolation(err) {
+					return fmt.Errorf("unique constraint violation on marker: %w", err)
+				}
+				return fmt.Errorf("failed to create wallet transaction marker: %w", err)
+			}
+
+			if err := s.walletRepo.Update(txShopCtx, wallet); err != nil {
+				return fmt.Errorf("failed to update wallet balance: %w", err)
+			}
+			balanceAfter = wallet.BalanceCents
+			return nil
+		}); err != nil {
+			return err
+		}
+		if alreadyDone {
+			return nil
+		}
+
+		s.logger.Info().
+			Str("proof_id", proofID).
+			Str("shop_id", shopID).
+			Int64("gross_cents", merchantAmountCents).
+			Int64("commission_cents", commissionCents).
+			Int64("net_to_balance", netToBalance).
+			Int64("swept_cents", swept).
+			Int64("balance_cents", balanceAfter).
+			Msg("Commission + Wallet credited atomically with debt sweep")
+		return nil
+	}
 
 	tx, txErr := s.txManager.BeginTx(ctx)
 	if txErr != nil {
