@@ -94,6 +94,7 @@ type SubmitMerchantProofUsecase struct {
 	codProofRepo repository.CODProofRepository
 	orderRepo    repository.OrderRepository
 	txManager    repository.TxManager
+uow repository.UnitOfWork
 }
 
 // NewSubmitMerchantProofUsecase crée une nouvelle instance
@@ -107,6 +108,11 @@ func NewSubmitMerchantProofUsecase(
 		orderRepo:    orderRepo,
 		txManager:    txManager,
 	}
+}
+
+func (uc *SubmitMerchantProofUsecase) WithUnitOfWork(uow repository.UnitOfWork) *SubmitMerchantProofUsecase {
+	uc.uow = uow
+	return uc
 }
 
 // Execute soumet la preuve marchand
@@ -126,6 +132,85 @@ func (uc *SubmitMerchantProofUsecase) Execute(ctx context.Context, req *SubmitMe
 		return nil, fmt.Errorf("multi-tenant: %w", err)
 	}
 	shopID := shop.ID.String()
+	if uc.uow != nil {
+		var proof *entity.CODProof
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			order, err := uc.orderRepo.FindByID(txCtx, req.OrderID)
+			if err != nil {
+				logger.Error().Err(err).Msg("Failed to find order")
+				return fmt.Errorf("order not found: %w", err)
+			}
+			if !order.IsCashOnDelivery() {
+				return fmt.Errorf("order is not a cash-on-delivery order")
+			}
+			proof, err = uc.codProofRepo.FindByOrderID(txCtx, req.OrderID)
+			if err != nil {
+				logger.Error().Err(err).Msg("Failed to find COD proof")
+				return fmt.Errorf("COD proof not found for this order: %w", err)
+			}
+			if proof.ShopID != shopID {
+				return fmt.Errorf("access denied: proof does not belong to tenant shop")
+			}
+			if proof.Status != entity.CODProofPendingProofs && proof.Status != entity.CODProofClientProofSent {
+				return fmt.Errorf("cannot submit merchant proof with status: %s", proof.Status)
+			}
+			if proof.IsPastDeadline() {
+				return fmt.Errorf("deadline exceeded for submitting proof")
+			}
+			if err := proof.SubmitMerchantProof(
+				req.ProofURL,
+				req.AmountCents,
+				req.ReceiptDate,
+				stringValue(req.Notes),
+			); err != nil {
+				logger.Error().Err(err).Msg("Failed to submit merchant proof")
+				return fmt.Errorf("failed to submit merchant proof: %w", err)
+			}
+			if err := uc.codProofRepo.Update(txCtx, proof); err != nil {
+				logger.Error().Err(err).Msg("Failed to update COD proof")
+				return fmt.Errorf("failed to update COD proof: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+
+		logger.Info().
+			Str("order_id", req.OrderID).
+			Str("shop_id", shopID).
+			Str("proof_id", proof.ID).
+			Int64("amount_cents", req.AmountCents).
+			Str("status", string(proof.Status)).
+			Bool("has_client_proof", proof.HasClientProof()).
+			Bool("is_coherent", proof.IsCoherent()).
+			Msg("Merchant proof submitted successfully")
+
+		response := &SubmitMerchantProofResponse{
+			ProofID:             proof.ID,
+			OrderID:             proof.OrderID,
+			ShopID:              proof.ShopID,
+			CustomerID:          proof.CustomerID,
+			Status:              proof.Status,
+			MerchantProofURL:    req.ProofURL,
+			MerchantAmountCents: req.AmountCents,
+			MerchantReceiptDate: req.ReceiptDate,
+			MerchantSubmittedAt: *proof.MerchantSubmittedAt,
+			HasClientProof:      proof.HasClientProof(),
+			CommissionCents:     proof.CommissionCents,
+			Deadline:            proof.ProofDeadline(),
+			DaysRemaining:       proof.DaysUntilDeadline(),
+		}
+		if proof.HasClientProof() {
+			response.ClientAmountCents = proof.ClientPaymentAmountCents
+			response.ClientPaymentDate = proof.ClientPaymentDate
+		}
+		if proof.IsComplete() {
+			response.AmountsMatch = proof.AmountsMatch
+			response.DatesMatch = proof.DatesMatch
+			response.IsCoherent = proof.IsCoherent()
+		}
+		return response, nil
+	}
 
 	// 3. Démarrer une transaction
 	tx, err := uc.txManager.BeginTx(ctx)
