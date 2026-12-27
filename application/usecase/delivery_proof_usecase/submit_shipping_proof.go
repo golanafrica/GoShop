@@ -54,6 +54,7 @@ type SubmitShippingProofUsecase struct {
 	orderRepo         repository.OrderRepository
 	escrowRepo        repository.EscrowAccountRepository // Phase 3.3
 	txManager         repository.TxManager
+	uow               repository.UnitOfWork
 }
 
 func NewSubmitShippingProofUsecase(
@@ -70,6 +71,11 @@ func NewSubmitShippingProofUsecase(
 	}
 }
 
+func (uc *SubmitShippingProofUsecase) WithUnitOfWork(uow repository.UnitOfWork) *SubmitShippingProofUsecase {
+	uc.uow = uow
+	return uc
+}
+
 func (uc *SubmitShippingProofUsecase) Execute(ctx context.Context, req *SubmitShippingProofRequest) (*SubmitShippingProofResponse, error) {
 	logger := zerolog.Ctx(ctx)
 
@@ -80,6 +86,98 @@ func (uc *SubmitShippingProofUsecase) Execute(ctx context.Context, req *SubmitSh
 	shop, err := tenant.FromContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("multi-tenant: %w", err)
+	}
+
+	if uc.uow != nil {
+		var proof *entity.DeliveryProof
+		err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			order, err := uc.orderRepo.FindByID(txCtx, req.OrderID)
+			if err != nil {
+				return fmt.Errorf("order not found: %w", err)
+			}
+
+			orderShopUUID, parseErr := uuid.Parse(order.ShopID)
+			if parseErr != nil || orderShopUUID != shop.ID {
+				return fmt.Errorf("access denied: order does not belong to tenant shop")
+			}
+
+			validStatuses := map[string]bool{
+				string(entity.OrderStatusConfirmed):      true,
+				string(entity.OrderStatusOutForDelivery): true,
+			}
+			if !validStatuses[order.Status] {
+				return fmt.Errorf("cannot submit shipping proof for order status: %s", order.Status)
+			}
+
+			// ── Phase 3.3 : bloquer si litige ou escrow terminal ──
+			escrow, err := uc.escrowRepo.FindByOrderID(txCtx, req.OrderID)
+			if err != nil {
+				return fmt.Errorf("escrow not found for this order: %w", err)
+			}
+			switch escrow.Status {
+			case entity.EscrowAccountDisputed:
+				return fmt.Errorf("cannot submit shipping proof: order is under dispute")
+			case entity.EscrowAccountFullyReleased, entity.EscrowAccountRefunded:
+				return fmt.Errorf("cannot submit shipping proof: escrow is already %s", escrow.Status)
+			}
+
+			proof, err = uc.deliveryProofRepo.FindByOrderID(txCtx, req.OrderID)
+			if err != nil {
+				proof = entity.NewDeliveryProofForOrder(req.OrderID)
+				if err := uc.deliveryProofRepo.Create(txCtx, proof); err != nil {
+					return fmt.Errorf("failed to create delivery proof: %w", err)
+				}
+			}
+
+			if proof.HasShippingProof() {
+				return fmt.Errorf("shipping proof already submitted for this order")
+			}
+
+			if err := proof.SubmitShippingProof(
+				req.ProofURL,
+				req.TrackingNumber,
+				req.Carrier,
+				req.Notes,
+			); err != nil {
+				return fmt.Errorf("failed to submit shipping proof: %w", err)
+			}
+
+			if err := uc.deliveryProofRepo.Update(txCtx, proof); err != nil {
+				return fmt.Errorf("failed to update delivery proof: %w", err)
+			}
+
+			order.Status = string(entity.OrderStatusOutForDelivery)
+			if err := uc.orderRepo.UpdateOrder(txCtx, order); err != nil {
+				return fmt.Errorf("failed to update order status to out_for_delivery: %w", err)
+			}
+
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		logger.Info().
+			Str("order_id", req.OrderID).
+			Str("shop_id", shop.ID.String()).
+			Str("proof_id", proof.ID).
+			Str("tracking_number", req.TrackingNumber).
+			Msg("Shipping proof submitted successfully, order status updated to out_for_delivery")
+
+		shippingDate := ""
+		if proof.ShippingDate != nil {
+			shippingDate = proof.ShippingDate.Format(time.RFC3339)
+		}
+
+		return &SubmitShippingProofResponse{
+			ProofID:        proof.ID,
+			OrderID:        req.OrderID,
+			EscrowStatus:   string(proof.EscrowStatus),
+			ShippingDate:   shippingDate,
+			TrackingNumber: req.TrackingNumber,
+			Carrier:        req.Carrier,
+			Message:        "Shipping proof submitted successfully. Order status updated to 'out_for_delivery'. Escrow status updated to 'shipped'.",
+		}, nil
 	}
 
 	tx, err := uc.txManager.BeginTx(ctx)
