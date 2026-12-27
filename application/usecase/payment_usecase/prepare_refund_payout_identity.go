@@ -29,6 +29,26 @@ func (uc *RefundPaymentUsecase) PrepareRefundPayoutIdentityByOwner(ctx context.C
 	if err := scope.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: invalid scope", repository.ErrRefundPayoutIdentityReview)
 	}
+	if uc.uow != nil {
+		repo, ok := uc.paymentRepo.(repository.RefundPayoutIdentityRepository)
+		if !ok {
+			return nil, fmt.Errorf("refund payout identity repository unavailable")
+		}
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			res, err := repo.PrepareRefundPayoutIdentity(txCtx, paymentID, refundID, ownerID, scope)
+			if err != nil {
+				return err
+			}
+			if res == nil {
+				return fmt.Errorf("missing refund payout identity")
+			}
+			identity = res
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return identity, nil
+	}
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin refund payout identity: %w", err)
