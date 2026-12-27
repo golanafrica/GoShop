@@ -8,13 +8,14 @@ import (
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	"Goshop/infrastructure/postgres"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 )
 
 func (r *PaymentRepositoryPostgres) RecordRefundMerchantFaultDecision(ctx context.Context, d *entity.RefundMerchantFaultDecision) (*entity.RefundMerchantFaultDecision, error) {
-	if r.tx == nil || d == nil {
+	if (r.tx == nil && postgres.TxFromContext(ctx) == nil) || d == nil {
 		return nil, fmt.Errorf("refund fault decision requires transaction and input")
 	}
 	shopID, err := r.getShopID(ctx)
