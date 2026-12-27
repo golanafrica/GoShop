@@ -130,7 +130,7 @@ func TestRejectOrderUsecase_WithUnitOfWork_Success(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, res)
 	assert.Equal(t, 1, uow.called)
-	assert.Equal(t, string(entity.OrderStatusCancelled), res.Status)
+	assert.Equal(t, string(entity.OrderStatusRejected), res.Status)
 }
 
 func TestCancelOrderUsecase_WithUnitOfWork_Success(t *testing.T) {
