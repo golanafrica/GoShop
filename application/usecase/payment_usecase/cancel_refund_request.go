@@ -34,6 +34,15 @@ func (uc *RefundPaymentUsecase) cancelRefundRequest(ctx context.Context, payment
 	if paymentID == uuid.Nil || refundID == uuid.Nil {
 		return fmt.Errorf("invalid refund or payment id")
 	}
+	if uc.uow != nil {
+		cancellation, ok := uc.paymentRepo.(repository.RefundRequestCancellationRepository)
+		if !ok {
+			return fmt.Errorf("refund cancellation repository unavailable")
+		}
+		return uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			return cancellation.CancelUnsubmittedRefundRequest(txCtx, paymentID, refundID, ownerID)
+		})
+	}
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin refund cancellation: %w", err)
