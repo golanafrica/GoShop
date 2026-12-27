@@ -231,29 +231,29 @@ currency string,
 		updated     bool
 	)
 
-	err = uc.runTontineWebhookTx(ctx, logger, func(txCtx context.Context, tontinePaymentRepoTx repository.TontinePaymentRepository) error {
+	err = uc.runTontineWebhookTx(ctx, logger, func(txCtx context.Context, tontinePaymentRepoTx repository.TontinePaymentRepository) (bool, error) {
 		var txErr error
 		payment, txErr = tontinePaymentRepoTx.FindByReferenceUnscopedForUpdate(txCtx, reference)
 		if txErr != nil {
-			return fmt.Errorf("tontine payment not found for reference %s: %w", reference, txErr)
+			return false, fmt.Errorf("tontine payment not found for reference %s: %w", reference, txErr)
 		}
 
 		if payment.CycleNumber > 0 && cycleNumber != payment.CycleNumber {
-			return fmt.Errorf("%w: tontine reference cycle mismatch (ref=%d, payment=%d)", ErrWebhookValidation, cycleNumber, payment.CycleNumber)
+			return false, fmt.Errorf("%w: tontine reference cycle mismatch (ref=%d, payment=%d)", ErrWebhookValidation, cycleNumber, payment.CycleNumber)
 		}
 		group, txErr = uc.tontineGroupRepo.FindByIDUnscoped(txCtx, payment.GroupID)
 		if txErr != nil {
-			return fmt.Errorf("tontine group not found: %w", txErr)
+			return false, fmt.Errorf("tontine group not found: %w", txErr)
 		}
 
 		shopUUID, parseErr := uuid.Parse(group.ShopID)
 		if parseErr != nil {
-			return fmt.Errorf("invalid shop ID: %w", parseErr)
+			return false, fmt.Errorf("invalid shop ID: %w", parseErr)
 		}
 
 		shop, txErr = uc.shopRepo.FindByID(txCtx, shopUUID)
 		if txErr != nil {
-			return fmt.Errorf("shop not found: %w", txErr)
+			return false, fmt.Errorf("shop not found: %w", txErr)
 		}
 
 		txCtx = tenant.WithTenant(txCtx, shop)
@@ -261,7 +261,7 @@ currency string,
 		if payment.IsDone() {
 			alreadyDone = true
 			logger.Info().Str("payment_id", payment.ID).Msg("Tontine payment already done, ensuring cycle completion (recovery)")
-			return nil
+			return false, nil
 		}
 
 		switch status {
@@ -272,7 +272,7 @@ currency string,
 					Int64("expected_amount_cents", payment.AmountCents).
 					Int64("got_amount_cents", amountCents).
 					Msg("BLOCKED: tontine webhook amount mismatch")
-				return fmt.Errorf("%w: tontine amount mismatch (expected %d, got %d)", ErrWebhookValidation, payment.AmountCents, amountCents)
+				return false, fmt.Errorf("%w: tontine amount mismatch (expected %d, got %d)", ErrWebhookValidation, payment.AmountCents, amountCents)
 			}
 			if curr := strings.TrimSpace(currency); curr != "" && !strings.EqualFold(curr, string(entity.CurrencyXOF)) {
 				logger.Warn().
@@ -280,22 +280,22 @@ currency string,
 					Str("expected_currency", string(entity.CurrencyXOF)).
 					Str("got_currency", curr).
 					Msg("BLOCKED: tontine webhook currency mismatch")
-				return fmt.Errorf("%w: tontine currency mismatch (expected %s, got %s)", ErrWebhookValidation, entity.CurrencyXOF, curr)
+				return false, fmt.Errorf("%w: tontine currency mismatch (expected %s, got %s)", ErrWebhookValidation, entity.CurrencyXOF, curr)
 			}
 			if err := tontinePaymentRepoTx.MarkDone(txCtx, payment.ID, transactionID); err != nil {
-				return fmt.Errorf("mark tontine payment done: %w", err)
+				return false, fmt.Errorf("mark tontine payment done: %w", err)
 			}
 		case entity.PaymentStatusFailed:
 			if err := tontinePaymentRepoTx.UpdateStatus(txCtx, payment.ID, entity.TontinePaymentFailed); err != nil {
-				return fmt.Errorf("mark tontine payment failed: %w", err)
+				return false, fmt.Errorf("mark tontine payment failed: %w", err)
 			}
 		default:
 			logger.Warn().Str("status", string(status)).Msg("Unknown tontine webhook status, ignoring")
-			return nil
+			return false, nil
 		}
 
 		updated = true
-		return nil
+		return true, nil
 	})
 	if err != nil {
 		return err
@@ -329,11 +329,12 @@ currency string,
 func (uc *ProcessTontineWebhookUsecase) runTontineWebhookTx(
 	ctx context.Context,
 	logger *zerolog.Logger,
-	fn func(txCtx context.Context, tontinePaymentRepoTx repository.TontinePaymentRepository) error,
+	fn func(txCtx context.Context, tontinePaymentRepoTx repository.TontinePaymentRepository) (bool, error),
 ) error {
 	if uc.uow != nil {
 		return uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
-			return fn(txCtx, uc.tontinePaymentRepo)
+			_, err := fn(txCtx, uc.tontinePaymentRepo)
+			return err
 		})
 	}
 
@@ -347,8 +348,13 @@ func (uc *ProcessTontineWebhookUsecase) runTontineWebhookTx(
 		}
 	}()
 
-	if err := fn(ctx, uc.tontinePaymentRepo.WithTX(tx)); err != nil {
+	shouldCommit, err := fn(ctx, uc.tontinePaymentRepo.WithTX(tx))
+	if err != nil {
 		return err
+	}
+	if !shouldCommit {
+		_ = tx.Rollback()
+		return nil
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit transaction: %w", err)
