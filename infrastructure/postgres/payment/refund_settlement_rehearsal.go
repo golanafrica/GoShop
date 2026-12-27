@@ -8,13 +8,14 @@ import (
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	"Goshop/infrastructure/postgres"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 )
 
 func (r *PaymentRepositoryPostgres) RecordRefundSettlementRehearsal(ctx context.Context, paymentID, refundID, batchID uuid.UUID) (*entity.RefundSettlementRehearsal, error) {
-	if r.tx == nil {
+	if r.tx == nil && postgres.TxFromContext(ctx) == nil {
 		return nil, fmt.Errorf("refund settlement rehearsal requires transaction")
 	}
 	shopID, err := r.getShopID(ctx)
