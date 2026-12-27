@@ -47,6 +47,7 @@ type ProcessWebhookUsecase struct {
 	escrowRepo         repository.EscrowAccountRepository
 	orderRepo          repository.OrderRepository
 	commissionRateRepo repository.CommissionRateRepository
+	uow                repository.UnitOfWork
 }
 
 func NewProcessWebhookUsecase(
@@ -77,6 +78,11 @@ func NewProcessWebhookUsecase(
 
 func (uc *ProcessWebhookUsecase) WithCommissionRateRepo(r repository.CommissionRateRepository) *ProcessWebhookUsecase {
 	uc.commissionRateRepo = r
+	return uc
+}
+
+func (uc *ProcessWebhookUsecase) WithUnitOfWork(uow repository.UnitOfWork) *ProcessWebhookUsecase {
+	uc.uow = uow
 	return uc
 }
 
