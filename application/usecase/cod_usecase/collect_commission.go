@@ -81,6 +81,7 @@ type CollectCommissionUsecase struct {
 	walletUC     WalletDebiter  // ✅ Interface
 	freezeUC     AccountFreezer // ✅ Interface
 	txManager    repository.TxManager
+uow repository.UnitOfWork
 }
 
 // NewCollectCommissionUsecase crée une nouvelle instance
@@ -100,6 +101,11 @@ func NewCollectCommissionUsecase(
 	}
 }
 
+func (uc *CollectCommissionUsecase) WithUnitOfWork(uow repository.UnitOfWork) *CollectCommissionUsecase {
+	uc.uow = uow
+	return uc
+}
+
 // Execute collecte la commission GoShop
 func (uc *CollectCommissionUsecase) Execute(ctx context.Context, req *CollectCommissionRequest) (*CollectCommissionResponse, error) {
 	logger := zerolog.Ctx(ctx)
@@ -117,6 +123,127 @@ func (uc *CollectCommissionUsecase) Execute(ctx context.Context, req *CollectCom
 		return nil, fmt.Errorf("multi-tenant: %w", err)
 	}
 	shopID := shop.ID.String()
+	if uc.uow != nil {
+		var (
+			proof    *entity.CODProof
+			response *CollectCommissionResponse
+		)
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			var err error
+			proof, err = uc.codProofRepo.FindByOrderID(txCtx, req.OrderID)
+			if err != nil {
+				logger.Error().Err(err).Msg("Failed to find COD proof")
+				return fmt.Errorf("COD proof not found: %w", err)
+			}
+			if proof.ShopID != shopID {
+				return fmt.Errorf("access denied: proof does not belong to tenant shop")
+			}
+			if !proof.IsComplete() {
+				return fmt.Errorf("cannot collect commission: both client and merchant proofs are required")
+			}
+			if !req.ForceCollect && !proof.IsCoherent() {
+				return fmt.Errorf("cannot collect commission: proofs are incoherent (amounts_match=%v, dates_match=%v)",
+					proof.AmountsMatch, proof.DatesMatch)
+			}
+			if proof.CommissionStatus == entity.CODCommissionCollected {
+				return fmt.Errorf("commission already collected")
+			}
+
+			wallet, err := uc.walletUC.GetWallet(txCtx, shopID)
+			if err != nil {
+				logger.Error().Err(err).Msg("Failed to get wallet")
+				return fmt.Errorf("failed to get wallet: %w", err)
+			}
+			walletBalanceBefore := wallet.BalanceCents
+
+			debitReq := &walletusecase.DebitWalletRequest{
+				ShopID:          shopID,
+				AmountCents:     proof.CommissionCents,
+				TransactionType: entity.WalletTxCommissionDebit,
+				AllowNegative:   true,
+			}
+			refType := "cod_order"
+			refID := proof.OrderID
+			description := fmt.Sprintf("GoShop commission for COD order %s", proof.OrderID)
+			debitReq.ReferenceType = &refType
+			debitReq.ReferenceID = &refID
+			debitReq.Description = &description
+
+			debitResp, debitErr := uc.walletUC.Execute(txCtx, debitReq)
+
+			resp := &CollectCommissionResponse{
+				ProofID:             proof.ID,
+				OrderID:             proof.OrderID,
+				ShopID:              proof.ShopID,
+				CommissionCents:     proof.CommissionCents,
+				WalletBalanceBefore: walletBalanceBefore,
+				AmountsMatch:        proof.AmountsMatch != nil && *proof.AmountsMatch,
+				DatesMatch:          proof.DatesMatch != nil && *proof.DatesMatch,
+				IsCoherent:          proof.IsCoherent(),
+			}
+
+			if debitErr != nil {
+				logger.Error().Err(debitErr).Msg("Failed to debit commission")
+				if err := proof.MarkCommissionDue(); err != nil {
+					return fmt.Errorf("failed to mark commission as due: %w", err)
+				}
+				resp.CommissionStatus = entity.CODCommissionDue
+				resp.WalletBalanceAfter = walletBalanceBefore
+				resp.Message = fmt.Sprintf("Commission could not be collected: %v. Commission marked as due.", debitErr)
+			} else if debitResp.ShouldFreeze {
+				logger.Warn().
+					Str("shop_id", shopID).
+					Int64("new_balance", debitResp.BalanceAfterCents).
+					Msg("Wallet went negative after commission debit, freezing account")
+				if err := proof.MarkCommissionCollected(); err != nil {
+					return fmt.Errorf("failed to mark commission as collected: %w", err)
+				}
+				resp.CommissionStatus = entity.CODCommissionCollected
+				resp.CommissionCollectedAt = proof.CommissionCollectedAt
+				resp.WalletTransactionID = &debitResp.TransactionID
+				resp.WalletBalanceAfter = debitResp.BalanceAfterCents
+				if uc.freezeUC != nil {
+					freezeResp, freezeErr := uc.freezeUC.FreezeForNegativeBalance(txCtx, shopID, -debitResp.BalanceAfterCents)
+					if freezeErr != nil {
+						logger.Error().Err(freezeErr).Msg("Failed to auto-freeze account")
+						resp.Message = "Commission collected but account freeze failed (manual intervention required)"
+					} else {
+						resp.AccountFrozen = true
+						resp.FreezeID = freezeResp.FreezeID
+						resp.AmountDueCents = freezeResp.AmountDueCents
+						resp.Message = "Commission collected, account frozen due to negative balance"
+					}
+				}
+			} else {
+				if err := proof.MarkCommissionCollected(); err != nil {
+					return fmt.Errorf("failed to mark commission as collected: %w", err)
+				}
+				resp.CommissionStatus = entity.CODCommissionCollected
+				resp.CommissionCollectedAt = proof.CommissionCollectedAt
+				resp.WalletTransactionID = &debitResp.TransactionID
+				resp.WalletBalanceAfter = debitResp.BalanceAfterCents
+				resp.Message = "Commission collected successfully"
+			}
+
+			if err := uc.codProofRepo.Update(txCtx, proof); err != nil {
+				logger.Error().Err(err).Msg("Failed to update COD proof")
+				return fmt.Errorf("failed to update COD proof: %w", err)
+			}
+			response = resp
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+
+		logger.Info().
+			Str("order_id", req.OrderID).
+			Str("shop_id", shopID).
+			Int64("commission_cents", proof.CommissionCents).
+			Str("commission_status", string(proof.CommissionStatus)).
+			Bool("account_frozen", response.AccountFrozen).
+			Msg("Commission collection processed")
+		return response, nil
+	}
 
 	// 3. Démarrer une transaction
 	tx, err := uc.txManager.BeginTx(ctx)

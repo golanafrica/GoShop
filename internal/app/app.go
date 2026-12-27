@@ -713,15 +713,15 @@ func (a *App) setupRouter() {
 
 	a.Logger.Info().Msg("✅ v4.2.0 Admin Shop usecases initialized (list, details, health, suspend, activate)")
 
-	submitClientProofUC := codusecase.NewSubmitClientProofUsecase(codProofRepo, postgresOrderRepo, txmanagerRepo)
-	submitMerchantProofUC := codusecase.NewSubmitMerchantProofUsecase(codProofRepo, postgresOrderRepo, txmanagerRepo)
+	submitClientProofUC := codusecase.NewSubmitClientProofUsecase(codProofRepo, postgresOrderRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
+	submitMerchantProofUC := codusecase.NewSubmitMerchantProofUsecase(codProofRepo, postgresOrderRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
 	collectCommissionUC := codusecase.NewCollectCommissionUsecase(
 		codProofRepo,
 		postgresOrderRepo,
 		debitWalletUC,
 		freezeAccountUC,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	a.Logger.Info().Msg("✅ v3.0.0 COD usecases initialized (submit_client, submit_merchant, collect_commission)")
 

@@ -8,6 +8,7 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
+	"Goshop/infrastructure/postgres"
 )
 
 // CODProofRepositoryInfrastructure implémente repository.CODProofRepository
@@ -34,6 +35,9 @@ func (r *CODProofRepositoryInfrastructure) queryRowContext(ctx context.Context, 
 	if r.tx != nil {
 		return r.tx.QueryRowContext(ctx, query, args...)
 	}
+if tx := postgres.TxFromContext(ctx); tx != nil {
+return tx.QueryRowContext(ctx, query, args...)
+}
 	return r.db.QueryRowContext(ctx, query, args...)
 }
 
@@ -41,6 +45,9 @@ func (r *CODProofRepositoryInfrastructure) queryContext(ctx context.Context, que
 	if r.tx != nil {
 		return r.tx.QueryContext(ctx, query, args...)
 	}
+if tx := postgres.TxFromContext(ctx); tx != nil {
+return tx.QueryContext(ctx, query, args...)
+}
 	return r.db.QueryContext(ctx, query, args...)
 }
 
@@ -48,6 +55,9 @@ func (r *CODProofRepositoryInfrastructure) execContext(ctx context.Context, quer
 	if r.tx != nil {
 		return r.tx.ExecContext(ctx, query, args...)
 	}
+if tx := postgres.TxFromContext(ctx); tx != nil {
+return tx.ExecContext(ctx, query, args...)
+}
 	return r.db.ExecContext(ctx, query, args...)
 }
 
