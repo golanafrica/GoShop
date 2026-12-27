@@ -7,7 +7,8 @@ import (
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
-
+	"Goshop/infrastructure/postgres"
+	
 	"github.com/google/uuid"
 )
 
@@ -28,6 +29,9 @@ func (r *DisputeRepositoryPostgres) queryRowContext(ctx context.Context, query s
 	if r.tx != nil {
 		return r.tx.QueryRowContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryRowContext(ctx, query, args...)
+	}
 	return r.db.QueryRowContext(ctx, query, args...)
 }
 
@@ -35,12 +39,18 @@ func (r *DisputeRepositoryPostgres) queryContext(ctx context.Context, query stri
 	if r.tx != nil {
 		return r.tx.QueryContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryContext(ctx, query, args...)
+	}
 	return r.db.QueryContext(ctx, query, args...)
 }
 
 func (r *DisputeRepositoryPostgres) execContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
 	if r.tx != nil {
 		return r.tx.ExecContext(ctx, query, args...)
+	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.ExecContext(ctx, query, args...)
 	}
 	return r.db.ExecContext(ctx, query, args...)
 }
