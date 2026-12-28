@@ -271,7 +271,7 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 	} else {
 		switch event.Status {
 		case entity.PaymentStatusSuccess:
-			if event.AmountCents > 0 && event.AmountCents != paymentEntity.AmountCents {
+			if paymentEntity.AmountCents > 0 && (event.AmountCents <= 0 || event.AmountCents != paymentEntity.AmountCents) {
 				logger.Error().
 					Str("payment_id", paymentEntity.ID.String()).
 					Int64("expected_cents", paymentEntity.AmountCents).
