@@ -622,9 +622,9 @@ func TestCheckPaymentStatusUsecase_OrderUpdateError(t *testing.T) {
 
 	response, err := uc.Execute(ctx, processingPayment.ID.String())
 
-	assert.NoError(t, err)
-	assert.NotNil(t, response)
-	assert.Equal(t, entity.PaymentStatusSuccess, response.Status)
+	assert.Error(t, err)
+	assert.Nil(t, response)
+	assert.Contains(t, err.Error(), "database error")
 }
 
 func TestCheckPaymentStatusUsecase_DTO_MappingComplete(t *testing.T) {
