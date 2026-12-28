@@ -266,7 +266,7 @@ currency string,
 
 		switch status {
 		case entity.PaymentStatusSuccess:
-			if amountCents > 0 && payment.AmountCents > 0 && amountCents != payment.AmountCents {
+			if payment.AmountCents > 0 && (amountCents <= 0 || amountCents != payment.AmountCents) {
 				logger.Warn().
 					Str("payment_id", payment.ID).
 					Int64("expected_amount_cents", payment.AmountCents).
