@@ -682,7 +682,7 @@ func TestCompletePaymentUsecase_Success(t *testing.T) {
 		Return(&payment.CompletePaymentResponse{
 			Status:        "DONE",
 			TransactionID: providerRef,
-			Amount:        50000,
+			Amount:        500,
 		}, nil)
 
 	mockPaymentRepo.EXPECT().
