@@ -45,7 +45,7 @@ func (r *ShopKYCDocumentRepositoryInfrastructure) queryRowContext(ctx context.Co
 	if tx := postgres.TxFromContext(ctx); tx != nil {
 		return tx.QueryRowContext(ctx, query, args...)
 	}
-	return r.db.QueryRowContext(ctx, query, args...)
+	return r.queryRowContext(ctx, query, args...)
 }
 
 func (r *ShopKYCDocumentRepositoryInfrastructure) queryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
@@ -237,7 +237,7 @@ func (r *ShopKYCDocumentRepositoryInfrastructure) CountByShopID(ctx context.Cont
 func (r *ShopKYCDocumentRepositoryInfrastructure) CountPendingByShopID(ctx context.Context, shopID uuid.UUID) (int, error) {
 	query := `SELECT COUNT(*) FROM shop_kyc_documents WHERE shop_id = $1 AND status = 'pending'`
 	var count int
-	err := r.db.QueryRowContext(ctx, query, shopID).Scan(&count)
+	err := r.queryRowContext(ctx, query, shopID).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("count pending kyc documents: %w", err)
 	}
