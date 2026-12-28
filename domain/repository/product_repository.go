@@ -47,3 +47,8 @@ type ProductRepository interface {
 
 	WithTX(tx Tx) ProductRepository
 }
+// AtomicStockProductRepository is an optional extension implemented by
+// ProductRepository backends supporting atomic conditional stock decrements.
+type AtomicStockProductRepository interface {
+DecrementStockAtomic(ctx context.Context, productID string, quantity int) (int, error)
+}

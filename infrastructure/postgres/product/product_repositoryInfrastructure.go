@@ -273,3 +273,33 @@ func (pr *ProductRepositoryInfrastructure) FindPublicProducts(ctx context.Contex
 
 	return products, rows.Err()
 }
+
+func (pr *ProductRepositoryInfrastructure) DecrementStockAtomic(ctx context.Context, productID string, quantity int) (int, error) {
+	if quantity <= 0 {
+		return 0, fmt.Errorf("quantity must be greater than 0")
+	}
+
+	shopID, err := pr.getShopID(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	query := `
+	UPDATE products
+	SET stock = stock - $1,
+	    updated_at = NOW()
+	WHERE id = $2
+	  AND shop_id = $3
+	  AND stock >= $1
+	RETURNING stock`
+
+	var newStock int
+	err = pr.queryRowContext(ctx, query, quantity, productID, shopID).Scan(&newStock)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("insufficient stock or product not found: %v", productID)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return newStock, nil
+}
