@@ -117,6 +117,10 @@ func (r *PaymentRepositoryPostgres) Create(ctx context.Context, payment *entity.
 		return fmt.Errorf("create payment: %w", err)
 	}
 
+	if payment.Version == 0 {
+		payment.Version = 1
+	}
+
 	return nil
 }
 
@@ -132,7 +136,7 @@ func (r *PaymentRepositoryPostgres) FindByID(ctx context.Context, id uuid.UUID) 
 		       description, status, metadata, initiated_at, completed_at,
 		       expires_at, reference_type, reference_id, webhook_external_id, provider_fees_cents,
 		       refunded_amount_cents, commission_cents, commission_rate_bps, commission_status, commission_collected_at,
-		       created_at, updated_at
+		       created_at, updated_at, version
 		FROM payments
 		WHERE id = $1 AND shop_id = $2
 	`
@@ -152,7 +156,7 @@ func (r *PaymentRepositoryPostgres) FindByOrderID(ctx context.Context, orderID u
 		       description, status, metadata, initiated_at, completed_at,
 		       expires_at, reference_type, reference_id, webhook_external_id, provider_fees_cents,
 		       refunded_amount_cents, commission_cents, commission_rate_bps, commission_status, commission_collected_at,
-		       created_at, updated_at
+		       created_at, updated_at, version
 		FROM payments
 		WHERE order_id = $1 AND shop_id = $2
 		ORDER BY created_at DESC
@@ -174,7 +178,7 @@ func (r *PaymentRepositoryPostgres) FindByProviderRef(ctx context.Context, provi
 		       description, status, metadata, initiated_at, completed_at,
 		       expires_at, reference_type, reference_id, webhook_external_id, provider_fees_cents,
 		       refunded_amount_cents, commission_cents, commission_rate_bps, commission_status, commission_collected_at,
-		       created_at, updated_at
+		       created_at, updated_at, version
 		FROM payments
 		WHERE provider = $1 AND provider_ref = $2
 	`
@@ -189,7 +193,7 @@ func (r *PaymentRepositoryPostgres) FindByProviderRefForUpdate(ctx context.Conte
 		       description, status, metadata, initiated_at, completed_at,
 		       expires_at, reference_type, reference_id, webhook_external_id, provider_fees_cents,
 		       refunded_amount_cents, commission_cents, commission_rate_bps, commission_status, commission_collected_at,
-		       created_at, updated_at
+		       created_at, updated_at, version
 		FROM payments
 		WHERE provider = $1 AND provider_ref = $2
 		FOR UPDATE
@@ -205,7 +209,7 @@ func (r *PaymentRepositoryPostgres) FindByShop(ctx context.Context, shopID uuid.
 		       description, status, metadata, initiated_at, completed_at,
 		       expires_at, reference_type, reference_id, webhook_external_id, provider_fees_cents,
 		       refunded_amount_cents, commission_cents, commission_rate_bps, commission_status, commission_collected_at,
-		       created_at, updated_at
+		       created_at, updated_at, version
 		FROM payments
 		WHERE shop_id = $1
 	`
@@ -269,12 +273,16 @@ func (r *PaymentRepositoryPostgres) Update(ctx context.Context, payment *entity.
 			reference_id = $7,
 			webhook_external_id = $8,
 			provider_fees_cents = $9,
-			refunded_amount_cents = $10,
-			commission_cents = $11,
-			commission_rate_bps = $12,
-			commission_status = $13,
+			commission_cents = CASE WHEN commission_status = 'collected' THEN commission_cents ELSE $10 END,
+			commission_rate_bps = CASE WHEN commission_status = 'collected' THEN commission_rate_bps ELSE $11 END,
+			commission_status = CASE WHEN commission_status = 'collected' THEN commission_status ELSE $12 END,
+			version = version + 1,
 			updated_at = NOW()
-		WHERE id = $14 AND shop_id = $15 AND (provider_ref IS NULL OR provider_ref = '' OR provider_ref = $1)
+		WHERE id = $13
+		  AND shop_id = $14
+		  AND (provider_ref IS NULL OR provider_ref = '' OR provider_ref = $1)
+		  AND status NOT IN ('refunded', 'partially_refunded')
+		  AND ($15::bigint = 0 OR version = $15::bigint)
 	`
 
 	result, err := r.execContext(ctx, query,
@@ -287,22 +295,29 @@ func (r *PaymentRepositoryPostgres) Update(ctx context.Context, payment *entity.
 		payment.ReferenceID,
 		payment.WebhookExternalID,
 		payment.ProviderFeesCents,
-		payment.RefundedAmountCents,
 		payment.CommissionCents,
 		payment.CommissionRateBps,
 		payment.CommissionStatus,
 		payment.ID,
 		shopID,
+		payment.Version,
 	)
 	if err != nil {
 		return fmt.Errorf("update payment: %w", err)
 	}
 
-	rows, _ := result.RowsAffected()
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update payment rows affected: %w", err)
+	}
 	if rows == 0 {
+		if payment.Version > 0 {
+			return fmt.Errorf("%w (id=%s, expected_version=%d)", repository.ErrPaymentConcurrentModification, payment.ID, payment.Version)
+		}
 		return fmt.Errorf("%w or access denied", repository.ErrPaymentNotFound)
 	}
 
+	payment.Version++
 	return nil
 }
 
@@ -323,6 +338,7 @@ func (r *PaymentRepositoryPostgres) UpdatePaymentMetadata(ctx context.Context, p
 	query := `
 		UPDATE payments
 		SET metadata = $1,
+		    version = version + 1,
 		    updated_at = NOW()
 		WHERE id = $2 AND shop_id = $3
 	`
@@ -379,6 +395,7 @@ func (r *PaymentRepositoryPostgres) scanPayment(row *sql.Row) (*entity.Payment, 
 		&commissionCollectedAt,
 		&p.CreatedAt,
 		&p.UpdatedAt,
+		&p.Version,
 	)
 
 	if errors.Is(err, sql.ErrNoRows) {
@@ -464,6 +481,7 @@ func (r *PaymentRepositoryPostgres) scanPayments(rows *sql.Rows) ([]*entity.Paym
 			&commissionCollectedAt,
 			&p.CreatedAt,
 			&p.UpdatedAt,
+			&p.Version,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan payment row: %w", err)
@@ -622,6 +640,7 @@ func (r *PaymentRepositoryPostgres) UpdateCommissionStatus(
             commission_status = $1,
             commission_cents = $2,
             commission_collected_at = CASE WHEN $1 = 'collected' THEN NOW() ELSE commission_collected_at END,
+            version = version + 1,
             updated_at = NOW()
         WHERE id = $3 AND ($1 <> 'collected' OR commission_status IS NULL OR commission_status = 'pending')
     `
@@ -642,7 +661,7 @@ func (r *PaymentRepositoryPostgres) FindByOrderIDUnscoped(ctx context.Context, o
 		       description, status, metadata, initiated_at, completed_at,
 		       expires_at, reference_type, reference_id, webhook_external_id, provider_fees_cents,
 		       refunded_amount_cents, commission_cents, commission_rate_bps, commission_status, commission_collected_at,
-		       created_at, updated_at
+		       created_at, updated_at, version
 		FROM payments
 		WHERE order_id = $1
 		ORDER BY created_at DESC
@@ -671,6 +690,7 @@ func (r *PaymentRepositoryPostgres) AddRefundAmount(
 				WHEN refunded_amount_cents + $1 >= amount_cents THEN 'refunded'
 				ELSE 'partially_refunded'
 			END,
+			version = version + 1,
 			updated_at = NOW()
 		WHERE id = $2
 		  AND (amount_cents - refunded_amount_cents) >= $1
@@ -697,6 +717,7 @@ func (r *PaymentRepositoryPostgres) ReverseRefundAmount(
 		SET
 			refunded_amount_cents = refunded_amount_cents - $1,
 			status = $2,
+			version = version + 1,
 			updated_at = NOW()
 		WHERE id = $3
 		  AND refunded_amount_cents >= $1
@@ -737,7 +758,7 @@ func (r *PaymentRepositoryPostgres) FindStuckNonTerminalPayments(
 		       COALESCE(commission_cents, 0),
 		       COALESCE(commission_rate_bps, 0),
 		       COALESCE(commission_status, 'pending'),
-		       commission_collected_at, created_at, updated_at
+		       commission_collected_at, created_at, updated_at, version
 		FROM payments
 		WHERE status IN ('pending', 'processing')
 		  AND provider_ref IS NOT NULL
@@ -770,6 +791,7 @@ func (r *PaymentRepositoryPostgres) ReverseRefundAmountAndRecompute(
 				WHEN (refunded_amount_cents - $1) < amount_cents THEN 'partially_refunded'
 				ELSE 'refunded'
 			END,
+			version = version + 1,
 			updated_at = NOW()
 		WHERE id = $2
 		  AND refunded_amount_cents >= $1
@@ -1085,7 +1107,7 @@ func (r *PaymentRepositoryPostgres) FindStuckPaymentsMissingProviderRef(
 		       COALESCE(commission_cents, 0),
 		       COALESCE(commission_rate_bps, 0),
 		       COALESCE(commission_status, 'pending'),
-		       commission_collected_at, created_at, updated_at
+		       commission_collected_at, created_at, updated_at, version
 		FROM payments
 		WHERE status IN ('pending', 'processing')
 		  AND (provider_ref IS NULL OR provider_ref = '')
@@ -1115,7 +1137,7 @@ func (r *PaymentRepositoryPostgres) FindBestPaymentForOrder(ctx context.Context,
 		       description, status, metadata, initiated_at, completed_at,
 		       expires_at, reference_type, reference_id, webhook_external_id, provider_fees_cents,
 		       refunded_amount_cents, commission_cents, commission_rate_bps, commission_status, commission_collected_at,
-		       created_at, updated_at
+		       created_at, updated_at, version
 		FROM payments
 		WHERE order_id = $1 AND shop_id = $2
 		ORDER BY
