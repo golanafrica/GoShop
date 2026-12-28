@@ -125,13 +125,13 @@ func (uc *UploadKYCDocumentUsecase) Execute(ctx context.Context, req *UploadKYCR
 	// 3. Token d'upload (AVANT la transaction)
 	token, err := uc.tokenRepo.FindByID(ctx, req.Token)
 	if err != nil {
-		logger.Warn().Err(err).Str("token", req.Token).Msg("Token introuvable")
+		logger.Warn().Err(err).Bool("token_present", req.Token != "").Msg("Token introuvable")
 		return nil, fmt.Errorf("invalid upload token: %w", err)
 	}
 
 	if !token.IsValid() {
 		logger.Warn().
-			Str("token", req.Token).
+			Bool("token_present", req.Token != "").
 			Bool("used", token.Used).
 			Bool("expired", token.IsExpired()).
 			Msg("Token invalide (expire ou deja utilise)")
@@ -235,7 +235,7 @@ func (uc *UploadKYCDocumentUsecase) Execute(ctx context.Context, req *UploadKYCR
 	}
 
 	logger.Info().
-		Str("token", req.Token).
+		Bool("token_present", req.Token != "").
 		Str("user_id", authUserID).
 		Str("file_path", req.FilePath).
 		Str("detected_type", string(contentResult.FileType)).
