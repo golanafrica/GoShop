@@ -17,6 +17,7 @@ import (
 type GetAllCustomersUsecase struct {
 	repo      repository.CustomerRepositoryInterface
 	txManager repository.TxManager
+	uow       repository.UnitOfWork
 	//logger    *setupLogging.Logger
 }
 
@@ -32,6 +33,11 @@ func NewGetAllCustomersUsecase(
 	}
 }
 
+func (uc *GetAllCustomersUsecase) WithUnitOfWork(uow repository.UnitOfWork) *GetAllCustomersUsecase {
+	uc.uow = uow
+	return uc
+}
+
 func (uc *GetAllCustomersUsecase) Execute(ctx context.Context) ([]*entity.Customer, error) {
 	start := time.Now()
 	logger := zerolog.Ctx(ctx)
@@ -39,6 +45,54 @@ func (uc *GetAllCustomersUsecase) Execute(ctx context.Context) ([]*entity.Custom
 	logger.Info().
 		Str("operation", "execute").
 		Msg("Starting retrieval of all customers")
+
+	if uc.uow != nil {
+		var customers []*entity.Customer
+		err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			logger.Debug().
+				Str("operation", "execute").
+				Msg("Fetching all customers from repository")
+
+			var err error
+			customers, err = uc.repo.FindAllCustomers(txCtx)
+			if err != nil {
+				logger.Error().
+					Err(err).
+					Stack().
+					Dur("duration_before_error", time.Since(start)).
+					Str("operation", "execute").
+					Msg("Failed to retrieve customers from repository")
+				return fmt.Errorf("failed to retrieve customers: %w", err)
+			}
+
+			logger.Debug().
+				Str("operation", "execute").
+				Int("customers_count", len(customers)).
+				Msg("Customers retrieved from repository")
+
+			if len(customers) > 0 {
+				uc.analyzeCustomers(txCtx, customers)
+			} else {
+				logger.Info().
+					Str("operation", "execute").
+					Msg("No customers found in the system")
+			}
+
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		duration := time.Since(start)
+		logger.Info().
+			Str("operation", "execute").
+			Int("customers_returned", len(customers)).
+			Dur("total_duration_ms", duration).
+			Msg("All customers retrieved successfully")
+
+		return customers, nil
+	}
 
 	// Début de la transaction (lecture seule)
 	logger.Debug().
