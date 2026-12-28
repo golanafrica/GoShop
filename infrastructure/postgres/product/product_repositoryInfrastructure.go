@@ -251,7 +251,7 @@ func (pr *ProductRepositoryInfrastructure) FindPublicProducts(ctx context.Contex
 	query += fmt.Sprintf(" ORDER BY p.created_at DESC LIMIT $%d OFFSET $%d", argIdx, argIdx+1)
 	args = append(args, limit, offset)
 
-	rows, err := pr.db.QueryContext(ctx, query, args...)
+	rows, err := pr.queryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
