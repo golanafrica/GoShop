@@ -933,7 +933,7 @@ func (a *App) setupRouter() {
 		debitWalletUC,
 		freezeAccountUC,
 		a.Logger.Logger,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	a.Logger.Info().Msg("✅ v3.2.0 Online payment scheduler initialized")
 
