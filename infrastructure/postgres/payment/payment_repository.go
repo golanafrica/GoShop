@@ -539,7 +539,7 @@ func (r *PaymentRepositoryPostgres) FindCompletedWithoutCommission(
         ORDER BY completed_at ASC
         LIMIT $1
     `
-	rows, err := r.db.QueryContext(ctx, query, limit)
+	rows, err := r.queryContext(ctx, query, limit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query payments: %w", err)
 	}
@@ -623,12 +623,15 @@ func (r *PaymentRepositoryPostgres) UpdateCommissionStatus(
             commission_cents = $2,
             commission_collected_at = CASE WHEN $1 = 'collected' THEN NOW() ELSE commission_collected_at END,
             updated_at = NOW()
-        WHERE id = $3
+        WHERE id = $3 AND ($1 <> 'collected' OR commission_status IS NULL OR commission_status = 'pending')
     `
-	_, err := r.db.ExecContext(ctx, query, status, commissionCents, paymentID)
+	res, err := r.execContext(ctx, query, status, commissionCents, paymentID)
 	if err != nil {
 		return fmt.Errorf("failed to update commission status: %w", err)
 	}
+	rowsAffected, err := res.RowsAffected()
+	if err != nil { return fmt.Errorf("failed to get rows affected: %w", err) }
+	if rowsAffected == 0 { return fmt.Errorf("commission already processed or payment not found: %s", paymentID) }
 	return nil
 }
 
