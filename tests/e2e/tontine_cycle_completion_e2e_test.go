@@ -224,13 +224,17 @@ func TestTontineCycleCompletionE2E(t *testing.T) {
 
 	// ---------- 7. Webhooks ----------
 	t.Log("\n📋 ÉTAPE 7 : Simulation des 3 webhooks de confirmation de paiement")
+	projectID := os.Getenv("YENGA_PAY_PROJECT_ID")
+	if projectID == "" {
+		projectID = "test-project-e2e"
+	}	
 	for i := 0; i < 3; i++ {
 		txnID := fmt.Sprintf("TXN-E2E-%d-%d", time.Now().UnixNano(), i)
 		webhookPayload := map[string]interface{}{
 			"apiEnv":          "test",
 			"paymentStatus":   "SUCCESS",
 			"transId":         txnID,
-			"projectId":       "e2e-project",
+			"projectId":       projectID,
 			"paymentIntentId": txnID,
 			"paymentSource":   "orange_money",
 			"customerNumber":  "+22670123456",
