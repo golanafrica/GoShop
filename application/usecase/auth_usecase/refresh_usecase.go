@@ -3,6 +3,7 @@ package authusecase
 import (
 	"context"
 	"errors"
+	"reflect"
 	"time"
 
 	"Goshop/config/setupLogging"
@@ -29,6 +30,14 @@ type RefreshUsecase struct {
 	newJTI             func() string
 	refreshExpiryDelta time.Duration
 	logger             *setupLogging.Logger
+}
+
+func hasSessionRepo(r repository.UserSessionRepository) bool {
+	if r == nil {
+		return false
+	}
+	v := reflect.ValueOf(r)
+	return !(v.Kind() == reflect.Ptr && v.IsNil())
 }
 
 func NewRefreshUsecase(
@@ -111,8 +120,9 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 		return "", "", errors.New("refresh token subject mismatch")
 	}
 
+	sessionAware := uc.generateAccessWithSession != nil && hasSessionRepo(uc.sessionRepo)
 	var oldUserSession *entity.UserSession
-	if uc.sessionRepo != nil {
+	if sessionAware {
 		oldUserSession, err = uc.sessionRepo.FindBySessionID(ctx, jti)
 		if err != nil || !oldUserSession.IsActiveSession() {
 			return "", "", utils.ErrRefreshTokenRevoked
@@ -146,7 +156,7 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 	}
 
 	var newUserSession *entity.UserSession
-	if uc.sessionRepo != nil {
+	if sessionAware {
 		ipAddress, userAgent := "", ""
 		if oldUserSession != nil {
 			ipAddress = oldUserSession.IPAddress
@@ -165,7 +175,7 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 				if revokeErr := ctxRepo.RevokeContext(txCtx, jti); revokeErr != nil {
 					return revokeErr
 				}
-				if createErr := ctxRepo.CreateContext(txCtx, newSession); createErr != nil { return createErr }; if uc.sessionRepo != nil { if createErr := uc.sessionRepo.Create(txCtx, newUserSession); createErr != nil { return createErr }; if revokeErr := uc.sessionRepo.RevokeSession(txCtx, jti, sub); revokeErr != nil { return revokeErr } }; return nil
+				if createErr := ctxRepo.CreateContext(txCtx, newSession); createErr != nil { return createErr }; if sessionAware { if createErr := uc.sessionRepo.Create(txCtx, newUserSession); createErr != nil { return createErr }; if revokeErr := uc.sessionRepo.RevokeSession(txCtx, jti, sub); revokeErr != nil { return revokeErr } }; return nil
 			}); err != nil {
 				return "", "", err
 			}
@@ -200,7 +210,7 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 		return "", "", utils.ErrInternalServer
 	}
 
-	if uc.sessionRepo != nil {
+	if sessionAware {
 		if err = uc.sessionRepo.Create(ctx, newUserSession); err != nil {
 			txErr = err
 			logger.Error().Err(err).Msg("Failed to create new user session")
