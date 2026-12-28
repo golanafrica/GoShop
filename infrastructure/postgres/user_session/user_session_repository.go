@@ -31,18 +31,18 @@ func NewUserSessionRepository(db *sql.DB) *UserSessionRepositoryImpl {
 	}
 }
 
-type sqlExecutor interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+func (r *UserSessionRepositoryImpl) execContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.ExecContext(ctx, query, args...)
+	}
+	return r.db.ExecContext(ctx, query, args...)
 }
 
-func (r *UserSessionRepositoryImpl) executor(ctx context.Context) sqlExecutor {
+func (r *UserSessionRepositoryImpl) queryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
 	if tx := postgres.TxFromContext(ctx); tx != nil {
-		if sqlTx, ok := tx.(*postgres.SqlTx); ok && sqlTx != nil {
-			return sqlTx.Raw()
-		}
+		return tx.QueryRowContext(ctx, query, args...)
 	}
-	return r.db
+	return r.db.QueryRowContext(ctx, query, args...)
 }
 
 // ============================================================
@@ -73,7 +73,7 @@ func (r *UserSessionRepositoryImpl) Create(ctx context.Context, session *entity.
 		)
 	`
 
-	_, err = r.executor(ctx).ExecContext(ctx, query,
+	_, err = r.execContext(ctx, query,
 		id,
 		session.UserID,
 		session.SessionTokenHash,
@@ -133,7 +133,7 @@ func (r *UserSessionRepositoryImpl) FindBySessionID(ctx context.Context, session
 		WHERE session_id = $1
 	`
 
-	return r.scanSession(r.executor(ctx).QueryRowContext(ctx, query, sessionID))
+	return r.scanSession(r.queryRowContext(ctx, query, sessionID))
 }
 
 // Update met à jour une session
@@ -160,7 +160,7 @@ func (r *UserSessionRepositoryImpl) Update(ctx context.Context, session *entity.
 		WHERE id = $9
 	`
 
-	result, err := r.executor(ctx).ExecContext(ctx, query,
+	result, err := r.execContext(ctx, query,
 		session.SessionTokenHash,
 		string(deviceInfoJSON),
 		session.IPAddress,
@@ -192,7 +192,7 @@ func (r *UserSessionRepositoryImpl) Delete(ctx context.Context, id string) error
 
 	query := `DELETE FROM user_sessions WHERE id = $1`
 
-	result, err := r.executor(ctx).ExecContext(ctx, query, id)
+	result, err := r.execContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("delete user_session: %w", err)
 	}
@@ -322,7 +322,7 @@ func (r *UserSessionRepositoryImpl) RevokeSession(ctx context.Context, sessionID
 		WHERE session_id = $1
 	`
 
-	result, err := r.executor(ctx).ExecContext(ctx, query, sessionID, revokedBy)
+	result, err := r.execContext(ctx, query, sessionID, revokedBy)
 	if err != nil {
 		return fmt.Errorf("revoke session: %w", err)
 	}
@@ -352,7 +352,7 @@ func (r *UserSessionRepositoryImpl) RevokeAllUserSessions(ctx context.Context, u
 		AND session_id != $3
 	`
 
-	_, err := r.executor(ctx).ExecContext(ctx, query, userID, userID, excludeSessionID)
+	_, err := r.execContext(ctx, query, userID, userID, excludeSessionID)
 	if err != nil {
 		return fmt.Errorf("revoke all sessions: %w", err)
 	}
@@ -399,7 +399,7 @@ func (r *UserSessionRepositoryImpl) UpdateLastActivity(ctx context.Context, sess
 		WHERE session_id = $1 AND is_active = true AND expires_at > NOW()
 	`
 
-	result, err := r.executor(ctx).ExecContext(ctx, query, sessionID)
+	result, err := r.execContext(ctx, query, sessionID)
 	if err != nil {
 		return fmt.Errorf("update last activity: %w", err)
 	}
@@ -432,7 +432,7 @@ func (r *UserSessionRepositoryImpl) ExtendSession(ctx context.Context, sessionID
 		WHERE session_id = $2 AND is_active = true
 	`
 
-	result, err := r.executor(ctx).ExecContext(ctx, query, newExpires, sessionID)
+	result, err := r.execContext(ctx, query, newExpires, sessionID)
 	if err != nil {
 		return fmt.Errorf("extend session: %w", err)
 	}
