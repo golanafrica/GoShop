@@ -128,4 +128,4 @@ func TestCheckPaymentStatusUsecase_C02_EscrowCreateErrorFailsTx(t *testing.T) {
 	assert.Nil(t, response)
 	assert.Contains(t, err.Error(), "failed to finalize payment status")
 	assert.Contains(t, err.Error(), "failed to create fallback escrow account")
-}package paymentusecase_test
+}
