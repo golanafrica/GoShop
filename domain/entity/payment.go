@@ -88,6 +88,9 @@ type Payment struct {
 	CommissionCents       int64      `json:"commission_cents" db:"commission_cents"`
 	CommissionStatus      string     `json:"commission_status" db:"commission_status"`
 	CommissionCollectedAt *time.Time `json:"commission_collected_at,omitempty" db:"commission_collected_at"`
+
+	// H-02: Verrouillage optimiste (OCC)
+	Version int64 `json:"version" db:"version"`
 }
 
 // IsValidStatusTransition vérifie si une transition de statut est valide
