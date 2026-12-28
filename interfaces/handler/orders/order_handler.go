@@ -37,13 +37,17 @@ func NewOrderHandler(
 	codProofRepo repository.CODProofRepository, // 🆕 v3.0.1
 ) *OrderHandler {
 	createOrderUC := orderusecase.NewCreateOrderUsecase(txManager, productRepo, customerRepo, orderItemRepo, orderRepo, codProofRepo)
+	getOrderByIDUC := orderusecase.NewGetOrderByIdUsecase(orderRepo, txManager)
+	getAllOrderUC := orderusecase.NewGetAllOrderUsecase(orderRepo, txManager)
 	if uow, ok := txManager.(repository.UnitOfWork); ok {
 		createOrderUC = createOrderUC.WithUnitOfWork(uow)
+		getOrderByIDUC = getOrderByIDUC.WithUnitOfWork(uow)
+		getAllOrderUC = getAllOrderUC.WithUnitOfWork(uow)
 	}
 	return &OrderHandler{
 		createOrderUsecase:  createOrderUC,
-		getOrderByIdUsecase: orderusecase.NewGetOrderByIdUsecase(orderRepo, txManager),
-		getAllOrderUsecase:  orderusecase.NewGetAllOrderUsecase(orderRepo, txManager),
+		getOrderByIdUsecase: getOrderByIDUC,
+		getAllOrderUsecase:  getAllOrderUC,
 		productRepo:         productRepo,
 	}
 }
