@@ -19,6 +19,7 @@ type CreateCustomerUsecase struct {
 	repo      repository.CustomerRepositoryInterface
 	userRepo  userrepository.UserRepository // ✅ AJOUTÉ
 	txManager repository.TxManager
+	uow       repository.UnitOfWork
 }
 
 func NewCreateCustomerUsecase(
@@ -31,6 +32,11 @@ func NewCreateCustomerUsecase(
 		userRepo:  userRepo, // ✅ AJOUTÉ
 		txManager: txManager,
 	}
+}
+
+func (uc *CreateCustomerUsecase) WithUnitOfWork(uow repository.UnitOfWork) *CreateCustomerUsecase {
+	uc.uow = uow
+	return uc
 }
 
 func (uc *CreateCustomerUsecase) Execute(ctx context.Context, customer *entity.Customer) (*entity.Customer, error) {
@@ -65,6 +71,73 @@ func (uc *CreateCustomerUsecase) Execute(ctx context.Context, customer *entity.C
 		Str("operation", "execute").
 		Str("customer_email", customer.Email).
 		Msg("All customer validations passed")
+
+	if uc.uow != nil {
+		var createdCustomer *entity.Customer
+		uowErr := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			existingUser, userErr := uc.userRepo.FindUserByEmail(customer.Email)
+			if userErr == nil && existingUser != nil {
+				customer.UserID = existingUser.ID
+				logger.Info().
+					Str("user_id", existingUser.ID).
+					Str("customer_email", customer.Email).
+					Msg("Linked new Customer to existing User account")
+			}
+
+			existingCustomer, findErr := uc.repo.FindByEmail(txCtx, customer.Email)
+			if findErr == nil && existingCustomer != nil {
+				logger.Warn().
+					Str("operation", "execute").
+					Str("email", customer.Email).
+					Str("existing_customer_id", existingCustomer.ID).
+					Msg("Customer with this email already exists in this shop")
+				return errors.New("customer with this email already exists in this shop")
+			}
+
+			if findErr != nil && !errors.Is(findErr, sql.ErrNoRows) {
+				logger.Error().
+					Err(findErr).
+					Stack().
+					Str("operation", "execute").
+					Str("email", customer.Email).
+					Msg("Failed to check email existence")
+			} else if errors.Is(findErr, sql.ErrNoRows) {
+				logger.Debug().
+					Str("operation", "execute").
+					Str("email", customer.Email).
+					Msg("Email is unique, can proceed with creation")
+			}
+
+			uc.normalizeCustomerData(txCtx, customer)
+
+			var createErr error
+			createdCustomer, createErr = uc.repo.Create(txCtx, customer)
+			if createErr != nil {
+				logger.Error().
+					Err(createErr).
+					Stack().
+					Str("operation", "execute").
+					Str("customer_email", customer.Email).
+					Msg("Failed to create customer in repository")
+				return createErr
+			}
+
+			return nil
+		})
+		if uowErr != nil {
+			return nil, uowErr
+		}
+
+		duration := time.Since(start)
+		logger.Info().
+			Str("customer_id", createdCustomer.ID).
+			Str("customer_email", createdCustomer.Email).
+			Str("customer_name", createdCustomer.FirstName+" "+createdCustomer.LastName).
+			Dur("total_duration_ms", duration).
+			Msg("Customer creation completed successfully")
+
+		return createdCustomer, nil
+	}
 
 	// 2. Début de la transaction
 	logger.Debug().
