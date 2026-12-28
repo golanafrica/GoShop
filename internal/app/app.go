@@ -691,7 +691,7 @@ func (a *App) setupRouter() {
 	reviewMerchantKYCUC := merchantkycusecase.NewReviewMerchantKYCUsecase(
 		shopRepo,
 		shopKYCDocRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	listPendingMerchantKYCUC := merchantkycusecase.NewListPendingMerchantKYCUsecase(
 		shopRepo,
