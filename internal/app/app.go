@@ -661,7 +661,7 @@ func (a *App) setupRouter() {
 		postgresCustomerRepo,
 		txmanagerRepo,
 		uploadTokenRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	getKYCStatusUC := customerusecase.NewGetKYCStatusUsecase(
 		postgresCustomerRepo,
@@ -673,7 +673,7 @@ func (a *App) setupRouter() {
 		kycDocRepo,
 		notifService,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	listPendingKYCUC := customerusecase.NewListPendingKYCUsecase(
 		kycDocRepo,
@@ -686,7 +686,7 @@ func (a *App) setupRouter() {
 		shopRepo,
 		shopKYCDocRepo,
 		txmanagerRepo,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	reviewMerchantKYCUC := merchantkycusecase.NewReviewMerchantKYCUsecase(
 		shopRepo,

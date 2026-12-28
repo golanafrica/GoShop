@@ -41,6 +41,7 @@ type SubmitMerchantKYCUsecase struct {
 	shopRepo  repository.ShopRepository
 	kycRepo   repository.ShopKYCDocumentRepository
 	txManager repository.TxManager
+	uow       repository.UnitOfWork
 }
 
 // NewSubmitMerchantKYCUsecase crée une nouvelle instance
@@ -54,6 +55,12 @@ func NewSubmitMerchantKYCUsecase(
 		kycRepo:   kycRepo,
 		txManager: txManager,
 	}
+}
+
+// WithUnitOfWork configure l'UnitOfWork pour les transactions via contexte.
+func (uc *SubmitMerchantKYCUsecase) WithUnitOfWork(uow repository.UnitOfWork) *SubmitMerchantKYCUsecase {
+	uc.uow = uow
+	return uc
 }
 
 // SubmitMerchantKYCRequest représente la requête de soumission KYC
@@ -198,6 +205,83 @@ func (uc *SubmitMerchantKYCUsecase) Execute(
 	}
 
 	// 4. 🛡️ DÉBUT TRANSACTION ATOMIQUE (J1)
+	var updatedShop *entity.Shop
+
+	if uc.uow != nil {
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			// 4.1 Supprimer les anciens documents (si re-soumission)
+			if shop.KYCSubmissionsCount > 0 {
+				logger.Info().
+					Str("shop_id", shop.ID.String()).
+					Int("previous_submissions", shop.KYCSubmissionsCount).
+					Msg("Suppression des anciens documents KYC")
+
+				if err := uc.kycRepo.DeleteByShopID(txCtx, shop.ID); err != nil {
+					logger.Error().Err(err).Msg("Erreur suppression anciens documents")
+					return fmt.Errorf("delete old documents: %w", err)
+				}
+			}
+
+			// 4.2 Créer les nouveaux documents avec le path canonique sécurisé
+			for i, docInput := range req.Documents {
+				doc, err := entity.NewShopKYCDocument(
+					shop.ID,
+					entity.ShopKYCDocumentType(docInput.DocumentType),
+					resolvedPaths[i],
+					docInput.FileName,
+					docInput.FileSizeBytes,
+					docInput.MimeType,
+				)
+				if err != nil {
+					logger.Error().
+						Err(err).
+						Int("document_index", i+1).
+						Str("document_type", docInput.DocumentType).
+						Msg("Erreur création document")
+					return fmt.Errorf("create document %d: %w", i+1, err)
+				}
+
+				if err := uc.kycRepo.Create(txCtx, doc); err != nil {
+					logger.Error().
+						Err(err).
+						Str("document_id", doc.ID.String()).
+						Str("document_type", docInput.DocumentType).
+						Msg("Erreur sauvegarde document")
+					return fmt.Errorf("save document %d: %w", i+1, err)
+				}
+
+				logger.Debug().
+					Str("document_id", doc.ID.String()).
+					Str("document_type", docInput.DocumentType).
+					Str("file_path", resolvedPaths[i]).
+					Msg("Document KYC créé (dans transaction)")
+			}
+
+			// 4.3 Mettre à jour le statut KYC du shop
+			if err := uc.shopRepo.UpdateKYCStatus(
+				txCtx,
+				shop.ID,
+				entity.ShopKYCStatusPending,
+				"",
+				nil,
+			); err != nil {
+				logger.Error().Err(err).Msg("Erreur mise à jour statut KYC")
+				return fmt.Errorf("update kyc status: %w", err)
+			}
+
+			// 4.4 Récupérer le shop mis à jour pour la réponse
+			var err error
+			updatedShop, err = uc.shopRepo.FindByID(txCtx, shop.ID)
+			if err != nil {
+				logger.Error().Err(err).Msg("Erreur récupération shop mis à jour")
+				return fmt.Errorf("find updated shop: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		logger.Error().Err(err).Msg("Impossible de démarrer la transaction")
@@ -275,7 +359,7 @@ func (uc *SubmitMerchantKYCUsecase) Execute(
 	}
 
 	// 4.4 Récupérer le shop mis à jour pour la réponse
-	updatedShop, err := txShopRepo.FindByID(ctx, shop.ID)
+	updatedShop, err = txShopRepo.FindByID(ctx, shop.ID)
 	if err != nil {
 		logger.Error().Err(err).Msg("Erreur récupération shop mis à jour")
 		return nil, fmt.Errorf("find updated shop: %w", err)
@@ -286,7 +370,8 @@ func (uc *SubmitMerchantKYCUsecase) Execute(
 		logger.Error().Err(err).Msg("Erreur commit transaction")
 		return nil, fmt.Errorf("commit transaction: %w", err)
 	}
-
+	}
+	
 	logger.Info().
 		Str("shop_id", shop.ID.String()).
 		Msg("Transaction KYC commitée avec succès")

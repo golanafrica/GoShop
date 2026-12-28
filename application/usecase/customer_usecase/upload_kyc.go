@@ -37,6 +37,7 @@ type UploadKYCDocumentUsecase struct {
 	kycDocRepo   repository.CustomerKYCRepository
 	customerRepo repository.CustomerRepositoryInterface
 	txManager    repository.TxManager
+	uow          repository.UnitOfWork
 	tokenRepo    repository.UploadTokenRepository
 }
 
@@ -53,6 +54,12 @@ func NewUploadKYCDocumentUsecase(
 		txManager:    txManager,
 		tokenRepo:    tokenRepo,
 	}
+}
+
+// WithUnitOfWork configure l'UnitOfWork pour les transactions via contexte.
+func (uc *UploadKYCDocumentUsecase) WithUnitOfWork(uow repository.UnitOfWork) *UploadKYCDocumentUsecase {
+	uc.uow = uow
+	return uc
 }
 
 // UploadKYCRequest represente la requete d'upload KYC
@@ -235,6 +242,61 @@ func (uc *UploadKYCDocumentUsecase) Execute(ctx context.Context, req *UploadKYCR
 		Msg("Token valide, fichier verifie (magic number OK)")
 
 	// 4. Transaction
+	var doc *entity.CustomerKYCDocument
+
+	if uc.uow != nil {
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			customer, err := uc.customerRepo.FindByCustomerID(txCtx, req.CustomerID)
+			if err != nil {
+				return fmt.Errorf("customer not found: %w", err)
+			}
+
+			count, err := uc.kycDocRepo.CountByCustomer(txCtx, req.CustomerID)
+			if err != nil {
+				return fmt.Errorf("failed to count documents: %w", err)
+			}
+			if count >= MaxDocumentsPerCustomer {
+				return fmt.Errorf("maximum number of documents reached (%d)", MaxDocumentsPerCustomer)
+			}
+
+			pendingDocs, err := uc.kycDocRepo.FindPendingByCustomer(txCtx, req.CustomerID)
+			if err != nil {
+				return fmt.Errorf("failed to check pending documents: %w", err)
+			}
+			for _, pending := range pendingDocs {
+				if pending.DocumentType == req.DocumentType {
+					return fmt.Errorf("a document of type %s is already pending review", req.DocumentType)
+				}
+			}
+
+			createdDoc, err := entity.NewCustomerKYCDocument(
+				req.CustomerID,
+				shop.ID.String(),
+				req.DocumentType,
+				req.FilePath,
+				req.FileSizeBytes,
+				req.MimeType,
+			)
+			if err != nil {
+				return fmt.Errorf("failed to create document entity: %w", err)
+			}
+
+			if err := uc.kycDocRepo.Create(txCtx, createdDoc); err != nil {
+				return fmt.Errorf("failed to save document: %w", err)
+			}
+
+			customer.MarkKYCPending()
+			if _, err := uc.customerRepo.UpdateCustomer(txCtx, customer); err != nil {
+				return fmt.Errorf("failed to update customer KYC status: %w", err)
+			}
+
+			doc = createdDoc
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to start transaction: %w", err)
@@ -271,7 +333,7 @@ func (uc *UploadKYCDocumentUsecase) Execute(ctx context.Context, req *UploadKYCR
 		}
 	}
 
-	doc, err := entity.NewCustomerKYCDocument(
+	doc, err = entity.NewCustomerKYCDocument(
 		req.CustomerID,
 		shop.ID.String(),
 		req.DocumentType,
@@ -295,7 +357,8 @@ func (uc *UploadKYCDocumentUsecase) Execute(ctx context.Context, req *UploadKYCR
 	if err = tx.Commit(); err != nil {
 		return nil, fmt.Errorf("failed to commit transaction: %w", err)
 	}
-
+	}
+	
 	if err := uc.tokenRepo.MarkUsed(ctx, req.Token); err != nil {
 		logger.Warn().
 			Err(err).

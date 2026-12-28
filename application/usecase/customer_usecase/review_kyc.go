@@ -22,6 +22,7 @@ type ReviewKYCUsecase struct {
 	kycDocRepo   repository.CustomerKYCRepository
 	notifService service.NotificationService
 	txManager    repository.TxManager
+	uow          repository.UnitOfWork
 }
 
 // NewReviewKYCUsecase crée une nouvelle instance
@@ -37,6 +38,12 @@ func NewReviewKYCUsecase(
 		notifService: notifService,
 		txManager:    txManager,
 	}
+}
+
+// WithUnitOfWork configure l'UnitOfWork pour les transactions via contexte.
+func (uc *ReviewKYCUsecase) WithUnitOfWork(uow repository.UnitOfWork) *ReviewKYCUsecase {
+	uc.uow = uow
+	return uc
 }
 
 // ReviewKYCAction représente l'action de revue
@@ -91,6 +98,73 @@ func (uc *ReviewKYCUsecase) Execute(ctx context.Context, req *ReviewKYCRequest) 
 	}
 
 	// 3. Démarrer une transaction
+	var customer *entity.Customer
+
+	if uc.uow != nil {
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			// 5. Vérifier que le client existe et appartient à la boutique
+			foundCustomer, err := uc.customerRepo.FindByCustomerID(txCtx, req.CustomerID)
+			if err != nil {
+				return fmt.Errorf("customer not found: %w", err)
+			}
+
+			// 6. Vérifier que le client a des documents en attente
+			pendingDocs, err := uc.kycDocRepo.FindPendingByCustomer(txCtx, req.CustomerID)
+			if err != nil {
+				return fmt.Errorf("failed to fetch pending documents: %w", err)
+			}
+			if len(pendingDocs) == 0 {
+				return fmt.Errorf("no pending KYC documents for this customer")
+			}
+
+			// 7. Récupérer l'ID du marchand (owner du shop)
+			merchantUserID := shop.OwnerID
+
+			// 8. Traiter chaque document en attente
+			for _, doc := range pendingDocs {
+				switch req.Action {
+				case ReviewKYCApprove:
+					if err := doc.Approve(merchantUserID); err != nil {
+						return fmt.Errorf("failed to approve document: %w", err)
+					}
+				case ReviewKYCReject:
+					if err := doc.Reject(merchantUserID, req.RejectionReason); err != nil {
+						return fmt.Errorf("failed to reject document: %w", err)
+					}
+				}
+
+				if err := uc.kycDocRepo.Update(txCtx, doc); err != nil {
+					return fmt.Errorf("failed to update document: %w", err)
+				}
+			}
+
+			// 9. Mettre à jour le statut KYC du client
+			switch req.Action {
+			case ReviewKYCApprove:
+				foundCustomer.MarkKYCVerified(merchantUserID)
+				logger.Info().
+					Str("customer_id", foundCustomer.ID).
+					Str("merchant_id", merchantUserID).
+					Msg("✅ KYC approved for customer")
+			case ReviewKYCReject:
+				foundCustomer.MarkKYCRejected()
+				logger.Info().
+					Str("customer_id", foundCustomer.ID).
+					Str("reason", req.RejectionReason).
+					Msg("❌ KYC rejected for customer")
+			}
+
+			if _, err := uc.customerRepo.UpdateCustomer(txCtx, foundCustomer); err != nil {
+				return fmt.Errorf("failed to update customer KYC status: %w", err)
+			}
+
+			customer = foundCustomer
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to start transaction: %w", err)
@@ -106,7 +180,7 @@ func (uc *ReviewKYCUsecase) Execute(ctx context.Context, req *ReviewKYCRequest) 
 	kycDocRepoTx := uc.kycDocRepo.WithTX(tx)
 
 	// 5. Vérifier que le client existe et appartient à la boutique
-	customer, err := customerRepoTx.FindByCustomerID(ctx, req.CustomerID)
+	customer, err = customerRepoTx.FindByCustomerID(ctx, req.CustomerID)
 	if err != nil {
 		return nil, fmt.Errorf("customer not found: %w", err)
 	}
@@ -165,7 +239,8 @@ func (uc *ReviewKYCUsecase) Execute(ctx context.Context, req *ReviewKYCRequest) 
 	if err = tx.Commit(); err != nil {
 		return nil, fmt.Errorf("failed to commit transaction: %w", err)
 	}
-
+	}
+	
 	// 11. Notification (hors transaction, no-op pour l'instant)
 	// TODO: Envoyer notification au client (SMS/email)
 	logger.Info().
