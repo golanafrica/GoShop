@@ -16,6 +16,7 @@ import (
 type UpdateProductUsecase struct {
 	repo      repository.ProductRepository
 	txManager repository.TxManager
+	uow       repository.UnitOfWork
 	//logger    *setupLogging.Logger
 }
 
@@ -29,6 +30,11 @@ func NewUpdateProductUsecase(
 		txManager: txManager,
 		//logger:    logger.WithComponent("update_product"),
 	}
+}
+
+func (uc *UpdateProductUsecase) WithUnitOfWork(uow repository.UnitOfWork) *UpdateProductUsecase {
+	uc.uow = uow
+	return uc
 }
 
 func (uc *UpdateProductUsecase) Execute(ctx context.Context, product *entity.Product) (*entity.Product, error) {
@@ -55,119 +61,180 @@ func (uc *UpdateProductUsecase) Execute(ctx context.Context, product *entity.Pro
 		return nil, err
 	}
 
-	// Début de la transaction
-	logger.Debug().
-		Str("operation", "execute").
-		Str("product_id", product.ID).
-		Msg("Beginning database transaction for update")
+	var updatedProduct *entity.Product
 
-	tx, err := uc.txManager.BeginTx(ctx)
-	if err != nil {
-		logger.Error().
-			Err(err).
-			Stack().
-			Str("operation", "execute").
-			Str("product_id", product.ID).
-			Msg("Failed to begin transaction for product update")
-		return nil, utils.ErrTransactionBegin
-	}
-
-	// Rollback seulement en cas d'erreur
-	defer func() {
-		if err != nil {
-			logger.Warn().
+	if uc.uow != nil {
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			// Vérifier si le produit existe
+			logger.Debug().
 				Str("operation", "execute").
 				Str("product_id", product.ID).
-				Msg("Rolling back transaction due to error")
-			if rollbackErr := tx.Rollback(); rollbackErr != nil && rollbackErr != sql.ErrTxDone {
-				logger.Error().
-					Err(rollbackErr).
+				Msg("Checking if product exists")
+
+			existing, err := uc.repo.FindByID(txCtx, product.ID)
+			if err != nil {
+				logger.Warn().
+					Err(err).
 					Str("operation", "execute").
 					Str("product_id", product.ID).
-					Msg("Failed to rollback transaction")
+					Msg("Product not found for update")
+				return utils.ErrProductNotFound
 			}
+
+			// Log des changements
+			uc.logChanges(ctx, existing, product)
+
+			// Appliquer les modifications
+			existing.Name = product.Name
+			existing.Description = product.Description
+			existing.PriceCents = product.PriceCents
+			existing.Stock = product.Stock
+
+			// Mise à jour du produit
+			logger.Debug().
+				Str("operation", "execute").
+				Str("product_id", product.ID).
+				Msg("Updating product in repository")
+
+			updatedProduct, err = uc.repo.Update(txCtx, existing)
+			if err != nil {
+				logger.Error().
+					Err(err).
+					Stack().
+					Str("operation", "execute").
+					Str("product_id", product.ID).
+					Int("old_price", int(existing.PriceCents)).
+					Int("new_price", int(product.PriceCents)).
+					Int("old_stock", existing.Stock).
+					Int("new_stock", product.Stock).
+					Msg("Failed to update product in repository")
+				return utils.ErrProductUpdateFail
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-	}()
 
-	// Attacher le repository à la transaction
-	repo := uc.repo.WithTX(tx)
-	logger.Debug().
-		Str("operation", "execute").
-		Str("product_id", product.ID).
-		Msg("Repository attached to transaction")
-
-	// Vérifier si le produit existe (utiliser la même variable err)
-	logger.Debug().
-		Str("operation", "execute").
-		Str("product_id", product.ID).
-		Msg("Checking if product exists")
-
-	existing, err := repo.FindByID(ctx, product.ID)
-	if err != nil {
-		logger.Warn().
-			Err(err).
-			Str("operation", "execute").
-			Str("product_id", product.ID).
-			Msg("Product not found for update")
-		return nil, utils.ErrProductNotFound
-	}
-
-	// Log des changements
-	uc.logChanges(ctx, existing, product)
-
-	// Appliquer les modifications
-	existing.Name = product.Name
-	existing.Description = product.Description
-	existing.PriceCents = product.PriceCents
-	existing.Stock = product.Stock
-
-	// Mise à jour du produit
-	logger.Debug().
-		Str("operation", "execute").
-		Str("product_id", product.ID).
-		Msg("Updating product in repository")
-
-	updatedProduct, err := repo.Update(ctx, existing)
-	if err != nil {
-		logger.Error().
-			Err(err).
-			Stack().
-			Str("operation", "execute").
-			Str("product_id", product.ID).
-			Int("old_price", int(existing.PriceCents)).
-			Int("new_price", int(product.PriceCents)).
-			Int("old_stock", existing.Stock).
-			Int("new_stock", product.Stock).
-			Msg("Failed to update product in repository")
-		return nil, utils.ErrProductUpdateFail
-	}
-
-	logger.Debug().
-		Str("operation", "execute").
-		Str("product_id", updatedProduct.ID).
-		Str("product_name", updatedProduct.Name).
-		Msg("Product updated successfully in repository")
-
-	// Commit de la transaction
-	logger.Debug().
-		Str("operation", "execute").
-		Str("product_id", updatedProduct.ID).
-		Msg("Committing update transaction")
-
-	if err = tx.Commit(); err != nil {
-		logger.Error().
-			Err(err).
-			Stack().
+		logger.Debug().
 			Str("operation", "execute").
 			Str("product_id", updatedProduct.ID).
-			Msg("Failed to commit update transaction")
-		return nil, utils.ErrTransactionCommit
-	}
+			Str("product_name", updatedProduct.Name).
+			Msg("Product updated successfully in repository")
+	} else {
+		// Début de la transaction
+		logger.Debug().
+			Str("operation", "execute").
+			Str("product_id", product.ID).
+			Msg("Beginning database transaction for update")
 
-	logger.Debug().
-		Str("operation", "execute").
-		Str("product_id", updatedProduct.ID).
-		Msg("Transaction committed successfully")
+		tx, err := uc.txManager.BeginTx(ctx)
+		if err != nil {
+			logger.Error().
+				Err(err).
+				Stack().
+				Str("operation", "execute").
+				Str("product_id", product.ID).
+				Msg("Failed to begin transaction for product update")
+			return nil, utils.ErrTransactionBegin
+		}
+
+		// Rollback seulement en cas d'erreur
+		defer func() {
+			if err != nil {
+				logger.Warn().
+					Str("operation", "execute").
+					Str("product_id", product.ID).
+					Msg("Rolling back transaction due to error")
+				if rollbackErr := tx.Rollback(); rollbackErr != nil && rollbackErr != sql.ErrTxDone {
+					logger.Error().
+						Err(rollbackErr).
+						Str("operation", "execute").
+						Str("product_id", product.ID).
+						Msg("Failed to rollback transaction")
+				}
+			}
+		}()
+
+		// Attacher le repository à la transaction
+		repo := uc.repo.WithTX(tx)
+		logger.Debug().
+			Str("operation", "execute").
+			Str("product_id", product.ID).
+			Msg("Repository attached to transaction")
+
+		// Vérifier si le produit existe (utiliser la même variable err)
+		logger.Debug().
+			Str("operation", "execute").
+			Str("product_id", product.ID).
+			Msg("Checking if product exists")
+
+		existing, err := repo.FindByID(ctx, product.ID)
+		if err != nil {
+			logger.Warn().
+				Err(err).
+				Str("operation", "execute").
+				Str("product_id", product.ID).
+				Msg("Product not found for update")
+			return nil, utils.ErrProductNotFound
+		}
+
+		// Log des changements
+		uc.logChanges(ctx, existing, product)
+
+		// Appliquer les modifications
+		existing.Name = product.Name
+		existing.Description = product.Description
+		existing.PriceCents = product.PriceCents
+		existing.Stock = product.Stock
+
+		// Mise à jour du produit
+		logger.Debug().
+			Str("operation", "execute").
+			Str("product_id", product.ID).
+			Msg("Updating product in repository")
+
+		updatedProduct, err = repo.Update(ctx, existing)
+		if err != nil {
+			logger.Error().
+				Err(err).
+				Stack().
+				Str("operation", "execute").
+				Str("product_id", product.ID).
+				Int("old_price", int(existing.PriceCents)).
+				Int("new_price", int(product.PriceCents)).
+				Int("old_stock", existing.Stock).
+				Int("new_stock", product.Stock).
+				Msg("Failed to update product in repository")
+			return nil, utils.ErrProductUpdateFail
+		}
+
+		logger.Debug().
+			Str("operation", "execute").
+			Str("product_id", updatedProduct.ID).
+			Str("product_name", updatedProduct.Name).
+			Msg("Product updated successfully in repository")
+
+		// Commit de la transaction
+		logger.Debug().
+			Str("operation", "execute").
+			Str("product_id", updatedProduct.ID).
+			Msg("Committing update transaction")
+
+		if err = tx.Commit(); err != nil {
+			logger.Error().
+				Err(err).
+				Stack().
+				Str("operation", "execute").
+				Str("product_id", updatedProduct.ID).
+				Msg("Failed to commit update transaction")
+			return nil, utils.ErrTransactionCommit
+		}
+
+		logger.Debug().
+			Str("operation", "execute").
+			Str("product_id", updatedProduct.ID).
+			Msg("Transaction committed successfully")
+	}
 
 	// Log de succès
 	duration := time.Since(start)
