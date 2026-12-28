@@ -8,6 +8,7 @@ import (
 
 	authusecase "Goshop/application/usecase/auth_usecase"
 	authentity "Goshop/domain/auth_entity"
+	"Goshop/domain/entity"
 	"Goshop/interfaces/utils"
 	mockauthrepo "Goshop/mocks/auth_repository"
 	mockrepo "Goshop/mocks/repository"
@@ -238,6 +239,7 @@ func TestRefreshUsecase_RevokeError(t *testing.T) {
 
 	mockRefreshRepo.EXPECT().FindByID("jti-abc-123").Return(createValidSession(), nil)
 	mockRefreshRepo.EXPECT().Revoke("jti-abc-123").Return(errors.New("db error"))
+	mockSessionRepo.EXPECT().FindBySessionID(gomock.Any(), "jti-abc-123").Return(&entity.UserSession{SessionID: "jti-abc-123", UserID: "user-123", IsActive: true, ExpiresAt: time.Now().Add(7 * 24 * time.Hour)}, nil)
 
 	_, _, err := uc.Execute(context.Background(), "valid-token")
 	assert.Equal(t, utils.ErrInternalServer, err)
@@ -257,6 +259,7 @@ func TestRefreshUsecase_CreateSessionError(t *testing.T) {
 	mockRefreshRepo.EXPECT().FindByID("jti-abc-123").Return(createValidSession(), nil)
 	mockRefreshRepo.EXPECT().Revoke("jti-abc-123").Return(nil)
 	mockRefreshRepo.EXPECT().Create(gomock.Any()).Return(errors.New("db error"))
+	mockSessionRepo.EXPECT().FindBySessionID(gomock.Any(), "jti-abc-123").Return(&entity.UserSession{SessionID: "jti-abc-123", UserID: "user-123", IsActive: true, ExpiresAt: time.Now().Add(7 * 24 * time.Hour)}, nil)
 
 	_, _, err := uc.Execute(context.Background(), "valid-token")
 	assert.Equal(t, utils.ErrInternalServer, err)
@@ -278,6 +281,9 @@ func TestRefreshUsecase_Success_WithRole(t *testing.T) {
 	mockRefreshRepo.EXPECT().FindByID("jti-abc-123").Return(createValidSession(), nil)
 	mockRefreshRepo.EXPECT().Revoke("jti-abc-123").Return(nil)
 	mockRefreshRepo.EXPECT().Create(gomock.Any()).Return(nil)
+	mockSessionRepo.EXPECT().FindBySessionID(gomock.Any(), "jti-abc-123").Return(&entity.UserSession{SessionID: "jti-abc-123", UserID: "user-123", IsActive: true, ExpiresAt: time.Now().Add(7 * 24 * time.Hour)}, nil)
+	mockSessionRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
+	mockSessionRepo.EXPECT().RevokeSession(gomock.Any(), "jti-abc-123", "user-123").Return(nil)
 
 	access, refresh, err := uc.Execute(context.Background(), "valid-token")
 	assert.NoError(t, err)
