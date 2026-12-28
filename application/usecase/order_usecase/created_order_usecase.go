@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+"sort"
 	"Goshop/application/metrics"
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
@@ -101,7 +102,15 @@ func (ouc *CreateOrderUsecase) Execute(ctx context.Context, order *entity.Order)
 
 		// 4. Traiter chaque item (décrémentation stock - Option B)
 		var totalCents int64
-		for i, item := range order.Items {
+indices := make([]int, len(order.Items))
+for i := range order.Items {
+	indices[i] = i
+}
+sort.Slice(indices, func(i, j int) bool {
+	return order.Items[indices[i]].ProductID < order.Items[indices[j]].ProductID
+})
+		for _, i := range indices {
+	item := order.Items[i]
 			itemLogger := logger.With().
 				Int("item_index", i).
 				Str("product_id", item.ProductID).
@@ -128,10 +137,19 @@ func (ouc *CreateOrderUsecase) Execute(ctx context.Context, order *entity.Order)
 			item.SubTotal_Cents = product.PriceCents * int64(item.Quantity)
 			totalCents += item.SubTotal_Cents
 
+if atomicRepo, ok := productRepo.(repository.AtomicStockProductRepository); ok {
+	newStock, err := atomicRepo.DecrementStockAtomic(txCtx, item.ProductID, item.Quantity)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decrement stock for product: %w", err)
+	}
+	product.Stock = newStock
+} else {
+
 			product.Stock -= item.Quantity
 			if _, err := productRepo.Update(txCtx, product); err != nil {
 				return nil, fmt.Errorf("failed to update stock for product: %w", err)
 			}
+}
 
 			itemLogger.Debug().
 				Str("product_name", product.Name).
