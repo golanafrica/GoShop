@@ -18,6 +18,7 @@ import (
 type CreateProductUsecase struct {
 	repo      repository.ProductRepository
 	txManager repository.TxManager
+	uow       repository.UnitOfWork
 	//logger    *setupLogging.Logger
 }
 
@@ -31,6 +32,11 @@ func NewCreateProductUsecase(
 		txManager: txManager,
 		//logger:    logger.WithComponent("create_product"),
 	}
+}
+
+func (uc *CreateProductUsecase) WithUnitOfWork(uow repository.UnitOfWork) *CreateProductUsecase {
+	uc.uow = uow
+	return uc
 }
 
 func (uc *CreateProductUsecase) Execute(ctx context.Context, input dto.CreateProductRequest) (*dto.ProductResponse, error) {
@@ -77,47 +83,6 @@ func (uc *CreateProductUsecase) Execute(ctx context.Context, input dto.CreatePro
 		Str("product_name", input.Name).
 		Msg("All validations passed")
 
-	// Début de la transaction
-	logger.Debug().
-		Str("operation", "execute").
-		Str("product_name", input.Name).
-		Msg("Beginning database transaction")
-
-	tx, err := uc.txManager.BeginTx(ctx)
-	if err != nil {
-		logger.Error().
-			Err(err).
-			Stack().
-			Str("operation", "execute").
-			Str("product_name", input.Name).
-			Msg("Failed to begin transaction")
-		return nil, utils.ErrTransactionBegin
-	}
-
-	// Rollback sécurisé (seulement si erreur)
-	defer func() {
-		if err != nil {
-			logger.Warn().
-				Str("operation", "execute").
-				Str("product_name", input.Name).
-				Msg("Rolling back transaction due to error")
-			if rollbackErr := tx.Rollback(); rollbackErr != nil && rollbackErr != sql.ErrTxDone {
-				logger.Error().
-					Err(rollbackErr).
-					Str("operation", "execute").
-					Str("product_name", input.Name).
-					Msg("Failed to rollback transaction")
-			}
-		}
-	}()
-
-	// Attacher le repository à la transaction
-	repo := uc.repo.WithTX(tx)
-	logger.Debug().
-		Str("operation", "execute").
-		Str("product_name", input.Name).
-		Msg("Repository attached to transaction")
-
 	// Création de l'entité produit
 	product := &entity.Product{
 		Name:        input.Name,
@@ -126,50 +91,120 @@ func (uc *CreateProductUsecase) Execute(ctx context.Context, input dto.CreatePro
 		Stock:       input.Stock,
 	}
 
-	// Log des données (corrigé : description_length en int)
-	logger.Debug().
-		Str("operation", "execute").
-		Str("product_name", input.Name).
-		Int("description_length", len(input.Description)).
-		Msg("Creating product in repository")
-
-	// Création du produit
-	if err = repo.Create(ctx, product); err != nil {
-		logger.Error().
-			Err(err).
-			Stack().
+	if uc.uow != nil {
+		logger.Debug().
 			Str("operation", "execute").
-			Str("product_name", product.Name).
-			Msg("Failed to create product in repository")
-		return nil, utils.ErrProductCreateFail
-	}
+			Str("product_name", input.Name).
+			Int("description_length", len(input.Description)).
+			Msg("Creating product in repository")
 
-	logger.Debug().
-		Str("operation", "execute").
-		Str("product_id", product.ID).
-		Str("product_name", product.Name).
-		Msg("Product created successfully in repository")
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			if err := uc.repo.Create(txCtx, product); err != nil {
+				logger.Error().
+					Err(err).
+					Stack().
+					Str("operation", "execute").
+					Str("product_name", product.Name).
+					Msg("Failed to create product in repository")
+				return utils.ErrProductCreateFail
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
 
-	// Commit de la transaction
-	logger.Debug().
-		Str("operation", "execute").
-		Str("product_id", product.ID).
-		Msg("Committing transaction")
-
-	if err = tx.Commit(); err != nil {
-		logger.Error().
-			Err(err).
-			Stack().
+		logger.Debug().
 			Str("operation", "execute").
 			Str("product_id", product.ID).
-			Msg("Failed to commit transaction")
-		return nil, utils.ErrTransactionCommit
-	}
+			Str("product_name", product.Name).
+			Msg("Product created successfully in repository")
+	} else {
+		// Début de la transaction
+		logger.Debug().
+			Str("operation", "execute").
+			Str("product_name", input.Name).
+			Msg("Beginning database transaction")
 
-	logger.Debug().
-		Str("operation", "execute").
-		Str("product_id", product.ID).
-		Msg("Transaction committed successfully")
+		tx, err := uc.txManager.BeginTx(ctx)
+		if err != nil {
+			logger.Error().
+				Err(err).
+				Stack().
+				Str("operation", "execute").
+				Str("product_name", input.Name).
+				Msg("Failed to begin transaction")
+			return nil, utils.ErrTransactionBegin
+		}
+
+		// Rollback sécurisé (seulement si erreur)
+		defer func() {
+			if err != nil {
+				logger.Warn().
+					Str("operation", "execute").
+					Str("product_name", input.Name).
+					Msg("Rolling back transaction due to error")
+				if rollbackErr := tx.Rollback(); rollbackErr != nil && rollbackErr != sql.ErrTxDone {
+					logger.Error().
+						Err(rollbackErr).
+						Str("operation", "execute").
+						Str("product_name", input.Name).
+						Msg("Failed to rollback transaction")
+				}
+			}
+		}()
+
+		// Attacher le repository à la transaction
+		repo := uc.repo.WithTX(tx)
+		logger.Debug().
+			Str("operation", "execute").
+			Str("product_name", input.Name).
+			Msg("Repository attached to transaction")
+
+		// Log des données (corrigé : description_length en int)
+		logger.Debug().
+			Str("operation", "execute").
+			Str("product_name", input.Name).
+			Int("description_length", len(input.Description)).
+			Msg("Creating product in repository")
+
+		// Création du produit
+		if err = repo.Create(ctx, product); err != nil {
+			logger.Error().
+				Err(err).
+				Stack().
+				Str("operation", "execute").
+				Str("product_name", product.Name).
+				Msg("Failed to create product in repository")
+			return nil, utils.ErrProductCreateFail
+		}
+
+		logger.Debug().
+			Str("operation", "execute").
+			Str("product_id", product.ID).
+			Str("product_name", product.Name).
+			Msg("Product created successfully in repository")
+
+		// Commit de la transaction
+		logger.Debug().
+			Str("operation", "execute").
+			Str("product_id", product.ID).
+			Msg("Committing transaction")
+
+		if err = tx.Commit(); err != nil {
+			logger.Error().
+				Err(err).
+				Stack().
+				Str("operation", "execute").
+				Str("product_id", product.ID).
+				Msg("Failed to commit transaction")
+			return nil, utils.ErrTransactionCommit
+		}
+
+		logger.Debug().
+			Str("operation", "execute").
+			Str("product_id", product.ID).
+			Msg("Transaction committed successfully")
+	}
 
 	// Préparation de la réponse
 	response := &dto.ProductResponse{
