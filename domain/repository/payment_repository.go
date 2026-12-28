@@ -19,6 +19,9 @@ import (
 // ErrPaymentNotFound signale une absence confirmée de paiement.
 var ErrPaymentNotFound = errors.New("payment not found")
 
+// ErrPaymentConcurrentModification signale un conflit de version (verrouillage optimiste) lors de la mise à jour d'un paiement.
+var ErrPaymentConcurrentModification = errors.New("payment was concurrently modified")
+
 // ErrRefundRequestConflict indicates an open refund, a changed balance or an idempotency conflict.
 var ErrRefundRequestConflict = errors.New("refund request conflicts with an existing or non-refundable payment")
 
