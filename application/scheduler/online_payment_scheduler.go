@@ -22,6 +22,7 @@ import (
 // OnlinePaymentScheduler collecte automatiquement les commissions
 // sur les paiements en ligne (Orange Money, Moov Money, Yenga Pay)
 type OnlinePaymentScheduler struct {
+	uow repository.UnitOfWork
 	paymentRepo   repository.PaymentRepository
 	batchRepo     repository.CommissionBatchRepository
 	rateRepo      repository.CommissionRateRepository
@@ -58,6 +59,7 @@ func NewOnlinePaymentScheduler(
 		logger:        logger.With().Str("component", "online_payment_scheduler").Logger(),
 	}
 }
+func (s *OnlinePaymentScheduler) WithUnitOfWork(uow repository.UnitOfWork) *OnlinePaymentScheduler { s.uow = uow; return s }
 
 // RunCollection exécute la collecte des commissions sur paiements en ligne
 func (s *OnlinePaymentScheduler) RunCollection(ctx context.Context) error {
@@ -203,17 +205,19 @@ func (s *OnlinePaymentScheduler) processPayment(
 	skippedNoWallet := false // 🆕 Flag pour gérer le skip silencieux
 
 	for attempt := 1; attempt <= s.maxRetries; attempt++ {
+		refType := "payment_commission"; refID := payment.ID.String(); desc := fmt.Sprintf("Online payment commission for payment %s", payment.ID.String())
 		debitReq := &walletusecase.DebitWalletRequest{
-			ShopID:          payment.ShopID.String(),
+			ReferenceType: &refType, ReferenceID: &refID, Description: &desc, ShopID:
+			payment.ShopID.String(),
 			AmountCents:     commissionCents,
 			TransactionType: entity.WalletTxCommissionDebit,
 			AllowNegative:   true, // Permet le négatif, puis freeze automatique
 		}
 
-		resp, err := s.debitUC.Execute(shopCtx, debitReq)
+		var resp *walletusecase.DebitWalletResponse; var err error; if s.uow != nil { err = s.uow.WithinTx(shopCtx, func(txCtx context.Context) error { if txErr := s.paymentRepo.UpdateCommissionStatus(txCtx, payment.ID.String(), entity.CommissionStatusCollected, commissionCents); txErr != nil { return txErr }; var dErr error; resp, dErr = s.debitUC.Execute(txCtx, debitReq); return dErr }) } else { resp, err = s.debitUC.Execute(shopCtx, debitReq) }
 		if err != nil {
 			// 🆕 AMÉLIORATION : Skipper silencieusement si le wallet n'existe pas
-			if strings.Contains(err.Error(), "merchant wallet not found") {
+			if strings.Contains(err.Error(), "commission already processed") { itemLogger.Info().Msg("Commission already processed, skipping"); item.Status = "skipped"; batch.SkippedProofs++; _ = s.batchRepo.CreateBatchItem(ctx, item); return }; if strings.Contains(err.Error(), "merchant wallet not found") {
 				itemLogger.Info().Msg("Merchant wallet not found, skipping commission collection")
 				skippedNoWallet = true
 				break
@@ -241,7 +245,7 @@ func (s *OnlinePaymentScheduler) processPayment(
 		batch.CollectedCommissionCents += commissionCents
 
 		// 5. Mettre à jour le statut de la commission dans le paiement
-		if err := s.paymentRepo.UpdateCommissionStatus(
+		if s.uow == nil { if err := s.paymentRepo.UpdateCommissionStatus(
 			ctx,
 			payment.ID.String(),
 			entity.CommissionStatusCollected,
@@ -249,7 +253,7 @@ func (s *OnlinePaymentScheduler) processPayment(
 		); err != nil {
 			itemLogger.Error().Err(err).Msg("Failed to update payment commission status")
 			// On continue, la commission est collectée mais le statut n'est pas à jour
-		}
+		}}
 
 		// 6. Si le wallet est négatif, le geler
 		if resp.IsNowNegative && s.freezeUC != nil {
