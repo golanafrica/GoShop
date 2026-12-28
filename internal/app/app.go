@@ -428,7 +428,7 @@ func (a *App) setupRouter() {
 		time.Now,
 		uuid.NewString,
 		30*24*time.Hour,
-	)
+	).WithUnitOfWork(txmanagerRepo)
 
 	createShopUsecase := shopusecase.NewCreateShopUsecase(shopRepo, shopCollabRepo)
 	listShopsUsecase := shopusecase.NewListShopsUsecase(shopRepo)
