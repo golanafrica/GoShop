@@ -15,6 +15,7 @@ import (
 type DeleteCustomerUsecase struct {
 	repo      repository.CustomerRepositoryInterface
 	txManager repository.TxManager
+	uow       repository.UnitOfWork
 	//logger    *setupLogging.Logger
 }
 
@@ -28,6 +29,11 @@ func NewDeleteCustomerUsecase(
 		txManager: txManager,
 		//logger:    logger.WithComponent("delete_customer"),
 	}
+}
+
+func (uc *DeleteCustomerUsecase) WithUnitOfWork(uow repository.UnitOfWork) *DeleteCustomerUsecase {
+	uc.uow = uow
+	return uc
 }
 
 func (uc *DeleteCustomerUsecase) Execute(ctx context.Context, id string) error {
@@ -46,6 +52,75 @@ func (uc *DeleteCustomerUsecase) Execute(ctx context.Context, id string) error {
 		Str("operation", "execute").
 		Str("customer_id", id).
 		Msg("Starting customer deletion process")
+
+	if uc.uow != nil {
+		var customerEmail, customerName string
+		uowErr := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			customer, findErr := uc.repo.FindByCustomerID(txCtx, id)
+			if findErr != nil {
+				if findErr == sql.ErrNoRows {
+					logger.Warn().
+						Err(findErr).
+						Dur("duration_before_error", time.Since(start)).
+						Str("operation", "execute").
+						Str("customer_id", id).
+						Msg("Customer not found for deletion")
+					return errors.New("customer not found")
+				}
+
+				logger.Error().
+					Err(findErr).
+					Stack().
+					Dur("duration_before_error", time.Since(start)).
+					Str("operation", "execute").
+					Str("customer_id", id).
+					Msg("Failed to check customer existence")
+				return findErr
+			}
+
+			if customer != nil {
+				customerEmail = customer.Email
+				customerName = customer.FirstName + " " + customer.LastName
+			}
+
+			deleteErr := uc.repo.DeleteCustomer(txCtx, id)
+			if deleteErr != nil {
+				if deleteErr == sql.ErrNoRows {
+					logger.Warn().
+						Err(deleteErr).
+						Dur("duration_before_error", time.Since(start)).
+						Str("operation", "execute").
+						Str("customer_id", id).
+						Msg("Customer not found during deletion")
+					return errors.New("customer not found")
+				}
+
+				logger.Error().
+					Err(deleteErr).
+					Stack().
+					Dur("duration_before_error", time.Since(start)).
+					Str("operation", "execute").
+					Str("customer_id", id).
+					Msg("Failed to delete customer from repository")
+				return deleteErr
+			}
+
+			return nil
+		})
+		if uowErr != nil {
+			return uowErr
+		}
+
+		duration := time.Since(start)
+		logger.Info().
+			Str("customer_id", id).
+			Str("customer_email", customerEmail).
+			Str("customer_name", customerName).
+			Dur("total_duration_ms", duration).
+			Msg("Customer deletion completed successfully")
+
+		return nil
+	}
 
 	// Début de la transaction
 	logger.Debug().
