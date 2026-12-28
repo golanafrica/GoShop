@@ -28,7 +28,7 @@ func TestUpdatePaymentMetadata_TenantScope(t *testing.T) {
 	require.Error(t, repo.UpdatePaymentMetadata(context.Background(), paymentID, metadata))
 
 	const query = `
-		UPDATE payments SET metadata = $1, updated_at = NOW()
+		UPDATE payments SET metadata = $1, version = version + 1, updated_at = NOW()
 		WHERE id = $2 AND shop_id = $3
 	`
 	mock.ExpectExec(query).WithArgs([]byte(`{"last_refund_amount":100}`), paymentID.String(), shopID.String()).
@@ -57,7 +57,7 @@ func TestFindStuckPayments_ScanCompleteProjection(t *testing.T) {
 		       COALESCE(commission_cents, 0),
 		       COALESCE(commission_rate_bps, 0),
 		       COALESCE(commission_status, 'pending'),
-		       commission_collected_at, created_at, updated_at
+		       commission_collected_at, created_at, updated_at, version
 		FROM payments
 		WHERE status IN ('pending', 'processing')
 	`
@@ -93,10 +93,10 @@ func TestFindStuckPayments_ScanCompleteProjection(t *testing.T) {
 				"customer_phone", "customer_email", "description", "status", "metadata",
 				"initiated_at", "completed_at", "expires_at", "reference_type", "reference_id", "webhook_external_id",
 				"provider_fees_cents", "refunded_amount_cents", "commission_cents", "commission_rate_bps",
-				"commission_status", "commission_collected_at", "created_at", "updated_at",
+				"commission_status", "commission_collected_at", "created_at", "updated_at", "version",
 			}).AddRow(id.String(), shopID.String(), orderID.String(), "yenga_pay", providerRef, int64(10000), "XOF",
 				nil, nil, nil, "pending", []byte("{}"), now, nil, nil, "order", orderID.String(), "event-42",
-				int64(111), int64(222), int64(333), int64(444), "pending", nil, now, now)
+				int64(111), int64(222), int64(333), int64(444), "pending", nil, now, now, int64(1))
 			mock.ExpectQuery(projection + tc.predicate + suffix).WithArgs(tc.minutes, 50).WillReturnRows(rows)
 
 			var payments []*entity.Payment
