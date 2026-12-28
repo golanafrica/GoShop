@@ -4,6 +4,7 @@ import (
 	authentity "Goshop/domain/auth_entity"
 	"Goshop/domain/repository"
 	authrepository "Goshop/domain/repository/auth_repository"
+	"Goshop/infrastructure/postgres"
 	"context"
 	"database/sql"
 	"fmt"
@@ -27,6 +28,9 @@ func (r *RefreshSessionPostgres) execContext(ctx context.Context, query string, 
 	if r.tx != nil {
 		return r.tx.ExecContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.ExecContext(ctx, query, args...)
+	}
 	return r.db.ExecContext(ctx, query, args...)
 }
 
@@ -34,16 +38,23 @@ func (r *RefreshSessionPostgres) queryRowContext(ctx context.Context, query stri
 	if r.tx != nil {
 		return r.tx.QueryRowContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryRowContext(ctx, query, args...)
+	}
 	return r.db.QueryRowContext(ctx, query, args...)
 }
 
 func (r *RefreshSessionPostgres) Create(session *authentity.RefreshSession) error {
+	return r.CreateContext(context.Background(), session)
+}
+
+func (r *RefreshSessionPostgres) CreateContext(ctx context.Context, session *authentity.RefreshSession) error {
 	query := `
 		INSERT INTO refresh_sessions (id, user_id, expires_at, revoked, created_at)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (id) DO UPDATE SET revoked = EXCLUDED.revoked, expires_at = EXCLUDED.expires_at
 	`
-	_, err := r.execContext(context.Background(), query, session.ID, session.UserID, session.ExpiresAt.UTC(), session.Revoked, session.CreatedAt.UTC())
+	_, err := r.execContext(ctx, query, session.ID, session.UserID, session.ExpiresAt.UTC(), session.Revoked, session.CreatedAt.UTC())
 	return err
 }
 
@@ -66,6 +77,10 @@ func (r *RefreshSessionPostgres) FindByID(id string) (*authentity.RefreshSession
 }
 
 func (r *RefreshSessionPostgres) Revoke(id string) error {
+	return r.RevokeContext(context.Background(), id)
+}
+
+func (r *RefreshSessionPostgres) RevokeContext(ctx context.Context, id string) error {
 	query := `
 		UPDATE refresh_sessions
 		SET revoked = true
@@ -73,7 +88,7 @@ func (r *RefreshSessionPostgres) Revoke(id string) error {
 		  AND revoked = false
 		  AND expires_at > NOW()
 	`
-	res, err := r.execContext(context.Background(), query, id)
+	res, err := r.execContext(ctx, query, id)
 	if err != nil {
 		return err
 	}

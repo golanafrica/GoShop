@@ -19,6 +19,7 @@ type RefreshUsecase struct {
 	repo               authrepository.RefreshSessionRepository
 	sessionRepo        repository.UserSessionRepository
 	txManager          repository.TxManager
+	uow                repository.UnitOfWork
 	validateToken      func(string) (jwt.MapClaims, error)
 	generateAccess     func(string, string) (string, error)
 	generateRefresh    func(string, string, string) (string, error)
@@ -50,6 +51,11 @@ func NewRefreshUsecase(
 		newJTI:             newJTI,
 		refreshExpiryDelta: refreshExpiry,
 	}
+}
+
+func (uc *RefreshUsecase) WithUnitOfWork(uow repository.UnitOfWork) *RefreshUsecase {
+	uc.uow = uow
+	return uc
 }
 
 func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (string, string, error) {
@@ -112,6 +118,29 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 		return "", "", utils.ErrInternalServer
 	}
 
+	expiresAt := now.Add(uc.refreshExpiryDelta)
+	newSession := &authentity.RefreshSession{
+		ID:        newJti,
+		UserID:    sub,
+		ExpiresAt: expiresAt,
+		Revoked:   false,
+		CreatedAt: now,
+	}
+
+	if uc.uow != nil {
+		if ctxRepo, ok := uc.repo.(authrepository.RefreshSessionContextRepository); ok {
+			if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+				if revokeErr := ctxRepo.RevokeContext(txCtx, jti); revokeErr != nil {
+					return revokeErr
+				}
+				return ctxRepo.CreateContext(txCtx, newSession)
+			}); err != nil {
+				return "", "", err
+			}
+			return access, refresh, nil
+		}
+	}
+
 	tx, err := uc.txManager.BeginTx(ctx)
 	if err != nil {
 		logger.Error().Err(err).Msg("Failed to begin refresh rotation transaction")
@@ -131,15 +160,6 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 		txErr = err
 		logger.Error().Err(err).Msg("Failed to revoke refresh token")
 		return "", "", utils.ErrInternalServer
-	}
-
-	expiresAt := now.Add(uc.refreshExpiryDelta)
-	newSession := &authentity.RefreshSession{
-		ID:        newJti,
-		UserID:    sub,
-		ExpiresAt: expiresAt,
-		Revoked:   false,
-		CreatedAt: now,
 	}
 
 	if err = repoTx.Create(newSession); err != nil {
