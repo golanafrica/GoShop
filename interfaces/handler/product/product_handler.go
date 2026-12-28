@@ -30,12 +30,20 @@ func NewProductHandler(
 	repo repository.ProductRepository,
 	txManager repository.TxManager,
 ) *ProductHandler {
+	createProductUC := productuscase.NewCreateProductUsecase(repo, txManager)
+	updateProductUC := productuscase.NewUpdateProductUsecase(repo, txManager)
+	deleteProductUC := productuscase.NewDeleteProductUsecase(repo, txManager)
+	if uow, ok := txManager.(repository.UnitOfWork); ok {
+		createProductUC.WithUnitOfWork(uow)
+		updateProductUC.WithUnitOfWork(uow)
+		deleteProductUC.WithUnitOfWork(uow)
+	}
 	return &ProductHandler{
-		createProductUsecase:  productuscase.NewCreateProductUsecase(repo, txManager),
+		createProductUsecase:  createProductUC,
 		listProductUsecase:    productuscase.NewListProductUsecase(repo, txManager),
 		getProductByIdUsecase: productuscase.NewGetProductByIdUsecase(repo, txManager),
-		updateProductUsecase:  productuscase.NewUpdateProductUsecase(repo, txManager),
-		deleteProductUsecase:  productuscase.NewDeleteProductUsecase(repo, txManager),
+		updateProductUsecase:  updateProductUC,
+		deleteProductUsecase:  deleteProductUC,
 	}
 }
 
