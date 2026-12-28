@@ -986,6 +986,10 @@ func (p *YengaPayProvider) ValidateWebhook(ctx context.Context, payload []byte, 
 		return nil, fmt.Errorf("invalid webhook payload: %w", err)
 	}
 
+	if strings.TrimSpace(webhookData.ProjectID) != "" && strings.TrimSpace(p.projectID) != "" && !strings.EqualFold(strings.TrimSpace(webhookData.ProjectID), strings.TrimSpace(p.projectID)) {
+		return nil, fmt.Errorf("webhook project_id mismatch")
+	}
+
 	providerRef := webhookData.TransID
 	if providerRef == "" {
 		providerRef = webhookData.PaymentIntentID
@@ -1042,6 +1046,7 @@ func (p *YengaPayProvider) ValidateWebhook(ctx context.Context, payload []byte, 
 			"paymentIntentId":   webhookData.PaymentIntentID,
 			"transId":           webhookData.TransID,
 			"transaction_id":    webhookData.TransID,
+			"project_id":        webhookData.ProjectID,
 		},
 	}, nil
 }

@@ -243,7 +243,7 @@ func TestProcessTontineWebhookUsecase_StatusSuccess_MarkDone(t *testing.T) {
 	// ensureCycleSettled (returns early because doneCount < totalCycles)
 	groupRepo.EXPECT().FindByID(gomock.Any(), testGroup.ID).Return(testGroup, nil)
 	paymentRepo.EXPECT().CountDoneByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return(2, nil)
-	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
+	err := uc.ExecuteWithAmount(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess, 50000, "XOF")
 	assert.NoError(t, err)
 }
 
@@ -311,7 +311,7 @@ func TestProcessTontineWebhookUsecase_CycleNotComplete_Waiting(t *testing.T) {
 	// ensureCycleSettled (returns early)
 	groupRepo.EXPECT().FindByID(gomock.Any(), testGroup.ID).Return(testGroup, nil)
 	paymentRepo.EXPECT().CountDoneByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return(3, nil)
-	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
+	err := uc.ExecuteWithAmount(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess, 50000, "XOF")
 	assert.NoError(t, err)
 }
 
@@ -351,7 +351,7 @@ func TestProcessTontineWebhookUsecase_CycleComplete_GenerateVoucher(t *testing.T
 
 	groupRepo.EXPECT().AdvanceCycleIfCurrent(gomock.Any(), testGroup.ID, 1).Return(true, nil)
 
-	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
+	err := uc.ExecuteWithAmount(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess, 50000, "XOF")
 	assert.NoError(t, err)
 }
 
@@ -392,7 +392,7 @@ func TestProcessTontineWebhookUsecase_LastCycle_CompleteGroup(t *testing.T) {
 
 	groupRepo.EXPECT().CompleteIfCurrentCycle(gomock.Any(), testGroup.ID, 5).Return(true, nil)
 
-	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
+	err := uc.ExecuteWithAmount(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess, 50000, "XOF")
 	assert.NoError(t, err)
 }
 
@@ -416,7 +416,7 @@ func TestProcessTontineWebhookUsecase_GroupNotActive_SkipCompletion(t *testing.T
 	paymentRepo.EXPECT().MarkDone(gomock.Any(), pendingPayment.ID, "txn-123").Return(nil)
 	// ensureCycleSettled (returns early because !group.IsActive())
 	groupRepo.EXPECT().FindByID(gomock.Any(), testGroup.ID).Return(testGroup, nil)
-	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
+	err := uc.ExecuteWithAmount(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess, 50000, "XOF")
 	assert.NoError(t, err)
 }
 
@@ -471,7 +471,7 @@ func TestProcessTontineWebhookUsecase_VoucherCollision(t *testing.T) {
 	paymentRepo.EXPECT().FindByGroupAndCycle(gomock.Any(), testGroup.ID, 1).Return([]*entity.TontinePayment{}, nil)
 	groupRepo.EXPECT().AdvanceCycleIfCurrent(gomock.Any(), testGroup.ID, 1).Return(true, nil)
 
-	err := uc.Execute(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess)
+	err := uc.ExecuteWithAmount(context.Background(), reference, "txn-123", entity.PaymentStatusSuccess, 50000, "XOF")
 	assert.NoError(t, err)
 }
 
