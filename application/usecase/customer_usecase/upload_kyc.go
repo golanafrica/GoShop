@@ -362,7 +362,7 @@ func (uc *UploadKYCDocumentUsecase) Execute(ctx context.Context, req *UploadKYCR
 	if err := uc.tokenRepo.MarkUsed(ctx, req.Token); err != nil {
 		logger.Warn().
 			Err(err).
-			Str("token", req.Token).
+			Bool("token_present", req.Token != "").
 			Msg("Impossible de marquer le token comme used (non bloquant)")
 	}
 
