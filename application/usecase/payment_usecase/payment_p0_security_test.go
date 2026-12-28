@@ -341,18 +341,11 @@ func TestCheckPaymentStatus_EscrowCreatedNotSetWhenCreateFails(t *testing.T) {
 	mockOrderRepo.EXPECT().UpdateStatus(gomock.Any(), paymentEntity.OrderID, string(entity.OrderStatusConfirmed)).Return(nil).AnyTimes()
 	mockEscrowRepo.EXPECT().FindByOrderID(gomock.Any(), paymentEntity.OrderID.String()).Return(nil, errors.New("not found"))
 	mockEscrowRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(errors.New("db insert failed"))
-	mockPaymentRepo.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, p *entity.Payment) error {
-		if p.Metadata != nil {
-			created, _ := p.Metadata["escrow_created"].(bool)
-			assert.False(t, created, "escrow_created must not be true when escrowRepo.Create fails")
-		}
-		return nil
-	}).MinTimes(1)
 
 	resp, execErr := uc.Execute(ctx, paymentEntity.ID.String())
-	assert.NoError(t, execErr)
-	assert.NotNil(t, resp)
-	assert.Equal(t, true, paymentEntity.Metadata["escrow_pending"])
+	assert.Error(t, execErr)
+	assert.Contains(t, execErr.Error(), "db insert failed")
+	assert.Nil(t, resp)
 	created, _ := paymentEntity.Metadata["escrow_created"].(bool)
 	assert.False(t, created)
 }
