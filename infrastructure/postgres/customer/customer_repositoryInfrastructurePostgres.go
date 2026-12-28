@@ -14,6 +14,7 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
+"Goshop/infrastructure/postgres"
 )
 
 type CustomerRepoInfrastructurePostgres struct {
@@ -36,6 +37,7 @@ func (cr *CustomerRepoInfrastructurePostgres) queryRowContext(ctx context.Contex
 	if cr.tx != nil {
 		return cr.tx.QueryRowContext(ctx, query, args...)
 	}
+if tx := postgres.TxFromContext(ctx); tx != nil { return tx.QueryRowContext(ctx, query, args...) }
 	return cr.db.QueryRowContext(ctx, query, args...)
 }
 
@@ -43,6 +45,7 @@ func (cr *CustomerRepoInfrastructurePostgres) queryContext(ctx context.Context, 
 	if cr.tx != nil {
 		return cr.tx.QueryContext(ctx, query, args...)
 	}
+if tx := postgres.TxFromContext(ctx); tx != nil { return tx.QueryContext(ctx, query, args...) }
 	return cr.db.QueryContext(ctx, query, args...)
 }
 
@@ -50,6 +53,7 @@ func (cr *CustomerRepoInfrastructurePostgres) execContext(ctx context.Context, q
 	if cr.tx != nil {
 		return cr.tx.ExecContext(ctx, query, args...)
 	}
+if tx := postgres.TxFromContext(ctx); tx != nil { return tx.ExecContext(ctx, query, args...) }
 	return cr.db.ExecContext(ctx, query, args...)
 }
 
