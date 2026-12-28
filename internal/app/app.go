@@ -443,7 +443,7 @@ func (a *App) setupRouter() {
 		paymentRegistry,
 		shopRepo,
 		escrowRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	checkPaymentStatusUC := paymentusecase.NewCheckPaymentStatusUsecase(
 		paymentRepo,
@@ -451,19 +451,19 @@ func (a *App) setupRouter() {
 		paymentRegistry,
 		escrowRepo,
 		rateRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	listPaymentsUC := paymentusecase.NewListPaymentsUsecase(paymentRepo)
 	refundPaymentUC := paymentusecase.NewRefundPaymentUsecase(
 		paymentRepo,
 		paymentRegistry,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
-	creditWalletUC := walletusecase.NewCreditWalletUsecase(walletRepo, walletTxnRepo, escrowRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
-	debitWalletUC := walletusecase.NewDebitWalletUsecase(walletRepo, walletTxnRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
-	freezeAccountUC := walletusecase.NewFreezeAccountUsecase(walletRepo, freezeRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
-	releaseHeldWalletUC := walletusecase.NewReleaseHeldWalletUsecase(walletRepo, walletTxnRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	creditWalletUC := walletusecase.NewCreditWalletUsecase(walletRepo, walletTxnRepo, escrowRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
+	debitWalletUC := walletusecase.NewDebitWalletUsecase(walletRepo, walletTxnRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
+	freezeAccountUC := walletusecase.NewFreezeAccountUsecase(walletRepo, freezeRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
+	releaseHeldWalletUC := walletusecase.NewReleaseHeldWalletUsecase(walletRepo, walletTxnRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
 
 	completePaymentUC := paymentusecase.NewCompletePaymentUsecase(
 		paymentRepo,
@@ -471,7 +471,7 @@ func (a *App) setupRouter() {
 		paymentRegistry,
 		shopRepo,
 		escrowRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	processTontineWebhookUC := paymentusecase.NewProcessTontineWebhookUsecase(
 		tontinePaymentRepo,
@@ -483,7 +483,7 @@ func (a *App) setupRouter() {
 		postgresCustomerRepo,
 		txmanagerRepo,
 	).WithWalletCreditor(creditWalletUC).
-		WithCommissionRateRepo(rateRepo).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+		WithCommissionRateRepo(rateRepo).WithUnitOfWork(txmanagerRepo)
 
 	processWebhookUC := paymentusecase.NewProcessWebhookUsecase(
 		paymentRepo,
@@ -496,7 +496,7 @@ func (a *App) setupRouter() {
 		nil,
 		escrowRepo,
 		postgresOrderRepo,
-	).WithCommissionRateRepo(rateRepo).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithCommissionRateRepo(rateRepo).WithUnitOfWork(txmanagerRepo)
 
 	createWithdrawalUC := withdrawalusecase.NewCreateWithdrawalUsecase(
 		withdrawalRepo,
@@ -513,27 +513,27 @@ func (a *App) setupRouter() {
 		walletRepo,
 		walletTxnRepo,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	acceptOrderUC := orderusecase.NewAcceptOrderUsecase(
 		postgresOrderRepo,
 		postgreProductRepo,
 		notifService,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	rejectOrderUC := orderusecase.NewRejectOrderUsecase(
 		postgresOrderRepo,
 		postgreProductRepo,
 		notifService,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	outForDeliveryUC := orderusecase.NewOutForDeliveryUsecase(
 		postgresOrderRepo,
 		txmanagerRepo,
 		notifService,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	deliverOrderUC := orderusecase.NewDeliverOrderUsecase(
 		postgresOrderRepo,
@@ -545,14 +545,14 @@ func (a *App) setupRouter() {
 		notifService,
 		txmanagerRepo,
 		disputeRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	cancelOrderUC := orderusecase.NewCancelOrderUsecase(
 		postgresOrderRepo,
 		postgreProductRepo,
 		notifService,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	syncOrderPaymentUC := orderusecase.NewSyncOrderPaymentUsecase(
 		postgresOrderRepo,
@@ -562,7 +562,7 @@ func (a *App) setupRouter() {
 		paymentRegistry,
 		notifService,
 		txmanagerRepo,
-	).WithCommissionRateRepo(rateRepo).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithCommissionRateRepo(rateRepo).WithUnitOfWork(txmanagerRepo)
 
 	a.Logger.Info().Msg("✅ Cash order usecases initialized (accept, reject, out_for_delivery, deliver, cancel, sync)")
 
@@ -576,14 +576,14 @@ func (a *App) setupRouter() {
 		postgresOrderRepo,
 		escrowRepo,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	submitTontineShippingUC := deliveryproofusecase.NewSubmitTontineShippingProofUsecase(
 		deliveryProofRepo,
 		tontineVoucherRepo,
 		escrowRepo,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	submitDeliveryUC := deliveryproofusecase.NewSubmitDeliveryProofUsecase(
 		deliveryProofRepo,
@@ -591,7 +591,7 @@ func (a *App) setupRouter() {
 		postgresCustomerRepo,
 		escrowRepo,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	submitTontineDeliveryUC := deliveryproofusecase.NewSubmitTontineDeliveryProofUsecase(
 		deliveryProofRepo,
@@ -599,7 +599,7 @@ func (a *App) setupRouter() {
 		postgresCustomerRepo,
 		escrowRepo,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 	a.Logger.Info().Msg("✅ v4.7.0 Delivery proof usecases initialized (shipping + delivery + tontine)")
 
 	merchantStatementUC := reportusecase.NewMerchantWalletStatementUsecase(walletRepo, walletTxnRepo)
@@ -618,13 +618,13 @@ func (a *App) setupRouter() {
 		postgresCustomerRepo,
 		customerReliabilityScoreRepo,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	joinTontineGroupUC := tontineusecase.NewJoinTontineGroupUsecase(
 		tontineGroupRepo,
 		tontineParticipantRepo,
 		postgresCustomerRepo,
-	).WithTxManager(txmanagerRepo).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithTxManager(txmanagerRepo).WithUnitOfWork(txmanagerRepo)
 
 	payCycleUC := tontineusecase.NewPayCycleUsecase(
 		tontineGroupRepo,
@@ -633,7 +633,7 @@ func (a *App) setupRouter() {
 		rateRepo,
 		txmanagerRepo,
 		paymentRegistry,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	listCustomerPaymentsUC := tontineusecase.NewListCustomerPaymentsUsecase(
 		tontinePaymentRepo,
@@ -646,7 +646,7 @@ func (a *App) setupRouter() {
 		paymentRegistry,
 		processTontineWebhookUC,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	a.Logger.Info().Msg("✅ Tontine usecases initialized (create_group, join_group, pay_cycle, list_payments, sync)")
 
@@ -654,14 +654,14 @@ func (a *App) setupRouter() {
 		tontineVoucherRepo,
 		releaseHeldWalletUC,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	uploadKYCUC := customerusecase.NewUploadKYCDocumentUsecase(
 		kycDocRepo,
 		postgresCustomerRepo,
 		txmanagerRepo,
 		uploadTokenRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	getKYCStatusUC := customerusecase.NewGetKYCStatusUsecase(
 		postgresCustomerRepo,
@@ -673,7 +673,7 @@ func (a *App) setupRouter() {
 		kycDocRepo,
 		notifService,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	listPendingKYCUC := customerusecase.NewListPendingKYCUsecase(
 		kycDocRepo,
@@ -686,7 +686,7 @@ func (a *App) setupRouter() {
 		shopRepo,
 		shopKYCDocRepo,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	reviewMerchantKYCUC := merchantkycusecase.NewReviewMerchantKYCUsecase(
 		shopRepo,
@@ -713,15 +713,15 @@ func (a *App) setupRouter() {
 
 	a.Logger.Info().Msg("✅ v4.2.0 Admin Shop usecases initialized (list, details, health, suspend, activate)")
 
-	submitClientProofUC := codusecase.NewSubmitClientProofUsecase(codProofRepo, postgresOrderRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
-	submitMerchantProofUC := codusecase.NewSubmitMerchantProofUsecase(codProofRepo, postgresOrderRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	submitClientProofUC := codusecase.NewSubmitClientProofUsecase(codProofRepo, postgresOrderRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
+	submitMerchantProofUC := codusecase.NewSubmitMerchantProofUsecase(codProofRepo, postgresOrderRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
 	collectCommissionUC := codusecase.NewCollectCommissionUsecase(
 		codProofRepo,
 		postgresOrderRepo,
 		debitWalletUC,
 		freezeAccountUC,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	a.Logger.Info().Msg("✅ v3.0.0 COD usecases initialized (submit_client, submit_merchant, collect_commission)")
 
@@ -854,7 +854,7 @@ func (a *App) setupRouter() {
 		postgresOrderRepo,
 		escrowRepo,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	resolveDisputeUC := disputeusecase.NewResolveDisputeUsecase(
 		disputeRepo,
@@ -864,7 +864,7 @@ func (a *App) setupRouter() {
 		postgresOrderRepo,
 		notifService,
 		paymentRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	adminDisputeUC := disputeusecase.NewAdminDisputeUsecase(disputeRepo)
 
@@ -892,12 +892,12 @@ func (a *App) setupRouter() {
 		postgresCustomerRepo,
 		customerReliabilityScoreRepo,
 		orderInstallmentRepo,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	getInstallmentsUC := installmentusecase.NewGetInstallmentsUsecase(orderInstallmentRepo)
 	releaseEscrowFundsUC := installmentusecase.NewReleaseEscrowFundsUsecase(
 		txmanagerRepo, postgresOrderRepo, walletRepo, rateRepo,
-	).WithTxnRepo(walletTxnRepo).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithTxnRepo(walletTxnRepo).WithUnitOfWork(txmanagerRepo)
 
 	getMerchantDashboardUC := installmentusecase.NewGetMerchantDashboardUsecase(
 		postgresOrderRepo,
@@ -962,7 +962,7 @@ func (a *App) setupRouter() {
 		creditWalletUC,
 		txmanagerRepo,
 		a.Logger.Logger,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 
 	a.Logger.Info().Msg("✅ v4.7.0 Escrow auto-release scheduler initialized with atomic transactions")
 
@@ -1001,7 +1001,7 @@ func (a *App) setupRouter() {
 		txmanagerRepo, // 🆕 PR-1 FIX : Transaction Manager pour atomicité
 		notifService,
 		a.Logger.Logger,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo)
 	a.Logger.Info().Msg("✅ P0-A Compensation pending scheduler initialized (with atomic transaction support)")
 
 	withdrawalReconcilSched := appscheduler.NewWithdrawalReconciliationScheduler(
