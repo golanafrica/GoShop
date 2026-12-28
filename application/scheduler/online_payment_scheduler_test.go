@@ -33,13 +33,13 @@ func (u *fakeOnlineCommUoW) WithinTx(ctx context.Context, fn func(txCtx context.
 type stubOnlineCommPaymentRepo struct {
 	repository.PaymentRepository
 	sawTxCtx    bool
-	lastStatus  entity.CommissionStatus
+	lastStatus  string
 	lastCents   int64
 	updateCalls int
 	updateErr   error
 }
 
-func (s *stubOnlineCommPaymentRepo) UpdateCommissionStatus(ctx context.Context, paymentID string, status entity.CommissionStatus, amountCents int64) error {
+func (s *stubOnlineCommPaymentRepo) UpdateCommissionStatus(ctx context.Context, paymentID string, status string, amountCents int64) error {
 	s.updateCalls++
 	if ctx.Value(onlineCommTxKey{}) == true {
 		s.sawTxCtx = true
@@ -62,7 +62,7 @@ type stubOnlineCommRateRepo struct {
 	rate *entity.CommissionRate
 }
 
-func (s *stubOnlineCommRateRepo) GetDefaultRate(ctx context.Context, shopID string, txType entity.TransactionType) (*entity.CommissionRate, error) {
+func (s *stubOnlineCommRateRepo) GetDefaultRate(ctx context.Context, shopID string, txType string) (*entity.CommissionRate, error) {
 	return s.rate, nil
 }
 
