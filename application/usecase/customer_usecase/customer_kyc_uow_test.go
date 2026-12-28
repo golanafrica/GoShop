@@ -263,6 +263,6 @@ func TestReviewKYCUsecase_WithinTx(t *testing.T) {
 	}
 	require.NotEmpty(t, kycDocRepo.findByCustomerSeen)
 	for _, seen := range kycDocRepo.findByCustomerSeen {
-		assert.True(t, seen, "expected txCtx to be propagated to kycDocRepo.FindByCustomerID")
+		assert.False(t, seen, "expected kycDocRepo.FindByCustomerID to run post-commit outside WithinTx")
 	}
 }
