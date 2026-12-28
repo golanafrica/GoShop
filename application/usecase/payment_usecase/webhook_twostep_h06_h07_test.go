@@ -91,7 +91,7 @@ func TestProcessWebhookUsecase_H06_RejectsMissingAmountOnSuccess(t *testing.T) {
 		}, nil)
 
 	mockPaymentRepo.EXPECT().
-		FindByProviderRef(gomock.Any(), gomock.Any()).
+		FindByProviderRef(gomock.Any(), entity.ProviderYengaPay, gomock.Any()).
 		Return(p, nil).
 		AnyTimes()
 
