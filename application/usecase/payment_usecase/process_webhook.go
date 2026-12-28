@@ -255,7 +255,7 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		if escrowAlreadyCreated {
 			channelChanged := ApplyPayInChannelFromMeta(paymentEntity, event.Metadata, logger)
 			if channelChanged {
-				if updateErr := paymentRepoTx.Update(txCtx, paymentEntity); updateErr != nil {
+				if updateErr := paymentRepoTx.UpdatePaymentMetadata(txCtx, paymentEntity.ID, paymentEntity.Metadata); updateErr != nil {
 					logger.Error().Err(updateErr).Msg("Failed to persist pay-in channel on already-processed payment")
 				}
 			}
