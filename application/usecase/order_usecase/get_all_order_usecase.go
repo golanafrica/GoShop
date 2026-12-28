@@ -15,6 +15,7 @@ import (
 type GetAllOrderUsecase struct {
 	repo      repository.OrderRepository
 	txManager repository.TxManager
+	uow       repository.UnitOfWork
 	//logger    *setupLogging.Logger
 }
 
@@ -30,6 +31,11 @@ func NewGetAllOrderUsecase(
 	}
 }
 
+func (uc *GetAllOrderUsecase) WithUnitOfWork(uow repository.UnitOfWork) *GetAllOrderUsecase {
+	uc.uow = uow
+	return uc
+}
+
 func (uc *GetAllOrderUsecase) Execute(ctx context.Context) ([]*entity.Order, error) {
 	logger := zerolog.Ctx(ctx)
 	start := time.Now()
@@ -39,89 +45,134 @@ func (uc *GetAllOrderUsecase) Execute(ctx context.Context) ([]*entity.Order, err
 		Str("operation", "execute").
 		Msg("Starting retrieval of all orders")
 
-	// 1. Début de la transaction (lecture seule)
-	logger.Debug().
-		Str("operation", "execute").
-		Msg("Beginning read-only transaction")
+	var orders []*entity.Order
 
-	tx, err := uc.txManager.BeginTx(ctx)
-	if err != nil {
-		logger.Error().
-			Err(err).
-			Stack().
-			Str("operation", "execute").
-			Msg("Failed to begin transaction")
-		return nil, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-
-	// Rollback sécurisé
-	defer func() {
-		if rollbackErr := tx.Rollback(); rollbackErr != nil && rollbackErr != sql.ErrTxDone {
-			logger.Error().
-				Err(rollbackErr).
+	if uc.uow != nil {
+		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			var err error
+			logger.Debug().
 				Str("operation", "execute").
-				Msg("Failed to rollback transaction")
+				Msg("Fetching all orders from repository")
+
+			orders, err = uc.repo.FindAll(txCtx)
+			if err != nil {
+				logger.Error().
+					Err(err).
+					Stack().
+					Dur("duration_before_error", time.Since(start)).
+					Str("operation", "execute").
+					Msg("Failed to retrieve orders from repository")
+				return fmt.Errorf("failed to fetch orders: %w", err)
+			}
+
+			logger.Debug().
+				Str("operation", "execute").
+				Int("orders_count", len(orders)).
+				Msg("Orders retrieved from repository")
+
+			// CORRECTION : Logique de traitement (analyse uniquement si des commandes existent)
+			if len(orders) > 0 {
+				// 4. Analyser les commandes (optionnel)
+				uc.analyzeOrders(txCtx, orders)
+				logger.Info().
+					Str("operation", "execute").
+					Int("orders_found", len(orders)).
+					Msg("Orders found and analyzed")
+			} else {
+				logger.Info().
+					Str("operation", "execute").
+					Msg("No orders found in the system")
+			}
+
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-	}()
-
-	// 2. Attacher le repository à la transaction
-	repo := uc.repo.WithTX(tx)
-	logger.Debug().
-		Str("operation", "execute").
-		Msg("Repository attached to transaction")
-
-	// 3. Récupérer toutes les commandes
-	logger.Debug().
-		Str("operation", "execute").
-		Msg("Fetching all orders from repository")
-
-	orders, err := repo.FindAll(ctx)
-	if err != nil {
-		logger.Error().
-			Err(err).
-			Stack().
-			Dur("duration_before_error", time.Since(start)).
-			Str("operation", "execute").
-			Msg("Failed to retrieve orders from repository")
-		return nil, fmt.Errorf("failed to fetch orders: %w", err)
-	}
-
-	logger.Debug().
-		Str("operation", "execute").
-		Int("orders_count", len(orders)).
-		Msg("Orders retrieved from repository")
-
-	// CORRECTION : Logique de traitement (analyse uniquement si des commandes existent)
-	if len(orders) > 0 {
-		// 4. Analyser les commandes (optionnel)
-		uc.analyzeOrders(ctx, orders)
-		logger.Info().
-			Str("operation", "execute").
-			Int("orders_found", len(orders)).
-			Msg("Orders found and analyzed")
 	} else {
-		logger.Info().
+		// 1. Début de la transaction (lecture seule)
+		logger.Debug().
 			Str("operation", "execute").
-			Msg("No orders found in the system")
-	}
+			Msg("Beginning read-only transaction")
 
-	// 5. Commit de la transaction (lecture seule) - CORRECTION : TOUJOURS appelé
-	logger.Debug().
-		Str("operation", "execute").
-		Msg("Committing read-only transaction")
+		tx, err := uc.txManager.BeginTx(ctx)
+		if err != nil {
+			logger.Error().
+				Err(err).
+				Stack().
+				Str("operation", "execute").
+				Msg("Failed to begin transaction")
+			return nil, fmt.Errorf("failed to begin transaction: %w", err)
+		}
 
-	if err := tx.Commit(); err != nil {
-		logger.Error().
-			Err(err).
-			Stack().
+		// Rollback sécurisé
+		defer func() {
+			if rollbackErr := tx.Rollback(); rollbackErr != nil && rollbackErr != sql.ErrTxDone {
+				logger.Error().
+					Err(rollbackErr).
+					Str("operation", "execute").
+					Msg("Failed to rollback transaction")
+			}
+		}()
+
+		// 2. Attacher le repository à la transaction
+		repo := uc.repo.WithTX(tx)
+		logger.Debug().
 			Str("operation", "execute").
-			Msg("Failed to commit transaction")
-		return nil, fmt.Errorf("failed to commit transaction: %w", err)
-	}
+			Msg("Repository attached to transaction")
 
-	logger.Debug().
-		Str("operation", "execute").
-		Msg("Transaction committed successfully")
+		// 3. Récupérer toutes les commandes
+		logger.Debug().
+			Str("operation", "execute").
+			Msg("Fetching all orders from repository")
+
+		orders, err = repo.FindAll(ctx)
+		if err != nil {
+			logger.Error().
+				Err(err).
+				Stack().
+				Dur("duration_before_error", time.Since(start)).
+				Str("operation", "execute").
+				Msg("Failed to retrieve orders from repository")
+			return nil, fmt.Errorf("failed to fetch orders: %w", err)
+		}
+
+		logger.Debug().
+			Str("operation", "execute").
+			Int("orders_count", len(orders)).
+			Msg("Orders retrieved from repository")
+
+		// CORRECTION : Logique de traitement (analyse uniquement si des commandes existent)
+		if len(orders) > 0 {
+			// 4. Analyser les commandes (optionnel)
+			uc.analyzeOrders(ctx, orders)
+			logger.Info().
+				Str("operation", "execute").
+				Int("orders_found", len(orders)).
+				Msg("Orders found and analyzed")
+		} else {
+			logger.Info().
+				Str("operation", "execute").
+				Msg("No orders found in the system")
+		}
+
+		// 5. Commit de la transaction (lecture seule) - CORRECTION : TOUJOURS appelé
+		logger.Debug().
+			Str("operation", "execute").
+			Msg("Committing read-only transaction")
+
+		if err := tx.Commit(); err != nil {
+			logger.Error().
+				Err(err).
+				Stack().
+				Str("operation", "execute").
+				Msg("Failed to commit transaction")
+			return nil, fmt.Errorf("failed to commit transaction: %w", err)
+		}
+
+		logger.Debug().
+			Str("operation", "execute").
+			Msg("Transaction committed successfully")
+	}
 
 	// 6. Log de succès (sans métriques de performance)
 	duration := time.Since(start)
