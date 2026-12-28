@@ -36,12 +36,26 @@ func NewCustomerHandler(
 	userRepo userrepository.UserRepository,
 	txManager repository.TxManager,
 ) *CustomerHandler {
+	createUC := customerusecase.NewCreateCustomerUsecase(repo, userRepo, txManager)
+	getAllUC := customerusecase.NewGetAllCustomersUsecase(repo, txManager)
+	getByIDUC := customerusecase.NewGetCustomerByIdUsecase(repo, txManager)
+	updateUC := customerusecase.NewUpdateCustomerUsecase(repo, txManager)
+	deleteUC := customerusecase.NewDeleteCustomerUsecase(repo, txManager)
+
+	if uow, ok := txManager.(repository.UnitOfWork); ok {
+		createUC.WithUnitOfWork(uow)
+		getAllUC.WithUnitOfWork(uow)
+		getByIDUC.WithUnitOfWork(uow)
+		updateUC.WithUnitOfWork(uow)
+		deleteUC.WithUnitOfWork(uow)
+	}
+
 	return &CustomerHandler{
-		createCustomerUsecase:  customerusecase.NewCreateCustomerUsecase(repo, userRepo, txManager),
-		getAllCustomersUsecase: customerusecase.NewGetAllCustomersUsecase(repo, txManager),
-		getCustomerByIdUsecase: customerusecase.NewGetCustomerByIdUsecase(repo, txManager),
-		updateCustomerUsecase:  customerusecase.NewUpdateCustomerUsecase(repo, txManager),
-		deleteCustomerUsecase:  customerusecase.NewDeleteCustomerUsecase(repo, txManager),
+		createCustomerUsecase:  createUC,
+		getAllCustomersUsecase: getAllUC,
+		getCustomerByIdUsecase: getByIDUC,
+		updateCustomerUsecase:  updateUC,
+		deleteCustomerUsecase:  deleteUC,
 	}
 }
 
@@ -68,7 +82,7 @@ func (h *CustomerHandler) CreateCustomerHandler(w http.ResponseWriter, r *http.R
 		Msg("Starting customer creation")
 
 	bodyBytes, _ := io.ReadAll(r.Body)
-	// 🛡️ SÉCURITÉ : Ne jamais logger le raw_body brut (pourrait contenir des données sensibles)
+	// 🛡 SÉCURITÉ : Ne jamais logger le raw_body brut (pourrait contenir des données sensibles)
 	r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 
 	var req dto.CustomerRequestDto
