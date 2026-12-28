@@ -18,6 +18,11 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
+type h06StubSQLResult int64
+
+func (r h06StubSQLResult) LastInsertId() (int64, error) { return 0, nil }
+func (r h06StubSQLResult) RowsAffected() (int64, error) { return int64(r), nil }
+
 type h06h07CompletableProvider struct {
 	code         entity.PaymentProvider
 	completeResp *payment.CompletePaymentResponse
@@ -59,13 +64,17 @@ func TestProcessWebhookUsecase_H06_RejectsMissingAmountOnSuccess(t *testing.T) {
 	mockPaymentRepo := mockrepo.NewMockPaymentRepository(ctrl)
 	mockRegistry := mockusecase.NewMockPaymentRegistry(ctrl)
 	mockProvider := mockusecase.NewMockProvider(ctrl)
+	mockTxManager := mockrepo.NewMockTxManager(ctrl)
+	mockTx := mockrepo.NewMockTx(ctrl)
+	mockDB := mockrepo.NewMockDBExecutor(ctrl)
+	mockShopRepo := mockrepo.NewMockShopRepository(ctrl)
 
 	uc := paymentusecase.NewProcessWebhookUsecase(
 		mockPaymentRepo,
 		mockRegistry,
-		nil,
-		nil,
-		nil,
+		mockTxManager,
+		mockDB,
+		mockShopRepo,
 		nil,
 		nil,
 		nil,
@@ -86,14 +95,42 @@ func TestProcessWebhookUsecase_H06_RejectsMissingAmountOnSuccess(t *testing.T) {
 		ValidateWebhook(gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(&payment.WebhookEvent{
 			ExternalID:  "evt-h06-001",
+			ProviderRef: "prov-h06-001",
 			Status:      entity.PaymentStatusSuccess,
 			AmountCents: 0,
 		}, nil)
+
+	mockDB.EXPECT().
+		ExecContext(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(h06StubSQLResult(1), nil).
+		AnyTimes()
 
 	mockPaymentRepo.EXPECT().
 		FindByProviderRef(gomock.Any(), entity.ProviderYengaPay, gomock.Any()).
 		Return(p, nil).
 		AnyTimes()
+
+	mockShopRepo.EXPECT().
+		FindByID(gomock.Any(), shop.ID).
+		Return(shop, nil)
+
+	mockTxManager.EXPECT().
+		BeginTx(gomock.Any()).
+		Return(mockTx, nil)
+
+	mockTx.EXPECT().
+		Rollback().
+		Return(nil).
+		AnyTimes()
+
+	mockPaymentRepo.EXPECT().
+		WithTX(mockTx).
+		Return(mockPaymentRepo).
+		AnyTimes()
+
+	mockPaymentRepo.EXPECT().
+		FindByProviderRefForUpdate(gomock.Any(), entity.ProviderYengaPay, gomock.Any()).
+		Return(p, nil)
 
 	err := uc.Execute(ctx, entity.ProviderYengaPay, []byte(`{"status":"SUCCESS"}`), "valid-sig")
 
@@ -158,6 +195,15 @@ func TestCompletePaymentUsecase_H07_PreservesProviderRefAndRecordsTransactionID(
 	mockPaymentRepo.EXPECT().
 		Update(gomock.Any(), gomock.Any()).
 		Return(nil).
+		AnyTimes()
+
+	mockOrderRepo.EXPECT().
+		FindByID(gomock.Any(), p.OrderID.String()).
+		Return(&entity.Order{
+			ID:     p.OrderID.String(),
+			ShopID: shop.ID.String(),
+			Status: string(entity.OrderStatusConfirmed),
+		}, nil).
 		AnyTimes()
 
 	mockOrderRepo.EXPECT().
