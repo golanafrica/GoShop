@@ -149,7 +149,23 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 	finalizedInTx := false
 	if completeResp.Status == "DONE" {
 		// 🛡️ PR 4 AUDIT : Marquer le succès D'ABORD.
-		if err := paymentEntity.MarkSuccess(completeResp.TransactionID); err != nil {
+		if completeResp.Amount > 0 && paymentEntity.AmountCents > 0 && int64(completeResp.Amount)*100 != paymentEntity.AmountCents {
+			return nil, fmt.Errorf("payment amount mismatch: expected %d cents, got %d cents", paymentEntity.AmountCents, int64(completeResp.Amount)*100)
+		}
+		if paymentEntity.Metadata == nil {
+			paymentEntity.Metadata = make(map[string]interface{})
+		}
+		if paymentEntity.ProviderRef != "" {
+			paymentEntity.Metadata["provider_intent_id"] = paymentEntity.ProviderRef
+		}
+		if completeResp.TransactionID != "" {
+			paymentEntity.Metadata["provider_transaction_id"] = completeResp.TransactionID
+		}
+		successRef := paymentEntity.ProviderRef
+		if successRef == "" {
+			successRef = completeResp.TransactionID
+		}
+		if err := paymentEntity.MarkSuccess(successRef); err != nil {
 			return nil, fmt.Errorf("mark payment as success: %w", err)
 		}
 		logger.Info().
