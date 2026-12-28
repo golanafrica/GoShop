@@ -7,6 +7,7 @@ import (
 
 	"Goshop/config/setupLogging"
 	authentity "Goshop/domain/auth_entity"
+	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	authrepository "Goshop/domain/repository/auth_repository"
 	"Goshop/interfaces/utils"
@@ -22,6 +23,7 @@ type RefreshUsecase struct {
 	uow                repository.UnitOfWork
 	validateToken      func(string) (jwt.MapClaims, error)
 	generateAccess     func(string, string) (string, error)
+	generateAccessWithSession func(userID, role, sessionID string) (string, error)
 	generateRefresh    func(string, string, string) (string, error)
 	now                func() time.Time
 	newJTI             func() string
@@ -55,6 +57,11 @@ func NewRefreshUsecase(
 
 func (uc *RefreshUsecase) WithUnitOfWork(uow repository.UnitOfWork) *RefreshUsecase {
 	uc.uow = uow
+	return uc
+}
+
+func (uc *RefreshUsecase) WithAccessTokenGeneratorWithSession(fn func(userID, role, sessionID string) (string, error)) *RefreshUsecase {
+	uc.generateAccessWithSession = fn
 	return uc
 }
 
@@ -104,9 +111,20 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 		return "", "", errors.New("refresh token subject mismatch")
 	}
 
+	var oldUserSession *entity.UserSession
+	if uc.sessionRepo != nil {
+		oldUserSession, err = uc.sessionRepo.FindBySessionID(ctx, jti)
+		if err != nil || !oldUserSession.IsActiveSession() {
+			return "", "", utils.ErrRefreshTokenRevoked
+		}
+		if oldUserSession.UserID != "" && oldUserSession.UserID != sub {
+			return "", "", errors.New("refresh token subject mismatch")
+		}
+	}
+
 	// 🆕 PR-B : Générer les tokens AVANT la transaction
 	newJti := uc.newJTI()
-	access, err := uc.generateAccess(sub, role)
+	var access string; if uc.generateAccessWithSession != nil { access, err = uc.generateAccessWithSession(sub, role, newJti) } else { access, err = uc.generateAccess(sub, role) }
 	if err != nil {
 		logger.Error().Err(err).Msg("Failed to generate access token")
 		return "", "", utils.ErrInternalServer
@@ -127,13 +145,27 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 		CreatedAt: now,
 	}
 
+	var newUserSession *entity.UserSession
+	if uc.sessionRepo != nil {
+		ipAddress, userAgent := "", ""
+		if oldUserSession != nil {
+			ipAddress = oldUserSession.IPAddress
+			userAgent = oldUserSession.DeviceInfo.UserAgent
+		}
+		newUserSession, err = entity.NewUserSession(sub, newJti, access, ipAddress, userAgent, entity.DefaultSessionDuration)
+		if err != nil {
+			logger.Error().Err(err).Msg("Failed to create new user session entity")
+			return "", "", utils.ErrInternalServer
+		}
+	}
+
 	if uc.uow != nil {
 		if ctxRepo, ok := uc.repo.(authrepository.RefreshSessionContextRepository); ok {
 			if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
 				if revokeErr := ctxRepo.RevokeContext(txCtx, jti); revokeErr != nil {
 					return revokeErr
 				}
-				return ctxRepo.CreateContext(txCtx, newSession)
+				if createErr := ctxRepo.CreateContext(txCtx, newSession); createErr != nil { return createErr }; if uc.sessionRepo != nil { if createErr := uc.sessionRepo.Create(txCtx, newUserSession); createErr != nil { return createErr }; if revokeErr := uc.sessionRepo.RevokeSession(txCtx, jti, sub); revokeErr != nil { return revokeErr } }; return nil
 			}); err != nil {
 				return "", "", err
 			}
@@ -166,6 +198,19 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 		txErr = err
 		logger.Error().Err(err).Msg("Failed to create new refresh session")
 		return "", "", utils.ErrInternalServer
+	}
+
+	if uc.sessionRepo != nil {
+		if err = uc.sessionRepo.Create(ctx, newUserSession); err != nil {
+			txErr = err
+			logger.Error().Err(err).Msg("Failed to create new user session")
+			return "", "", utils.ErrInternalServer
+		}
+		if err = uc.sessionRepo.RevokeSession(ctx, jti, sub); err != nil {
+			txErr = err
+			logger.Error().Err(err).Msg("Failed to revoke old user session")
+			return "", "", utils.ErrInternalServer
+		}
 	}
 
 	if err = tx.Commit(); err != nil {
