@@ -346,7 +346,7 @@ func (r *WithdrawalRepositoryPostgres) RecordCompensationAttemptIfPending(ctx co
 		  AND status = 'compensation_pending'
 	`
 
-	result, err := r.db.ExecContext(ctx, query, withdrawalID, reason)
+	result, err := r.execContext(ctx, query, withdrawalID, reason)
 	if err != nil {
 		return false, fmt.Errorf("failed to record compensation attempt: %w", err)
 	}
