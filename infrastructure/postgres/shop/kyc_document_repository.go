@@ -183,17 +183,25 @@ func (r *ShopKYCDocumentRepositoryInfrastructure) Update(ctx context.Context, do
 		    reviewed_at = $4,
 		    rejection_reason = $5,
 		    updated_at = NOW()
-		WHERE id = $1
+		WHERE id = $1 AND shop_id = $6
 	`
-	_, err := r.execContext(ctx, query,
+	res, err := r.execContext(ctx, query,
 		doc.ID,
 		doc.Status,
 		doc.ReviewedBy,
 		doc.ReviewedAt,
 		doc.RejectionReason,
+		doc.ShopID,
 	)
 	if err != nil {
 		return fmt.Errorf("update kyc document: %w", err)
+	}
+	rowsAffected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update kyc document rows affected: %w", err)
+	}
+	if rowsAffected == 0 {
+		return fmt.Errorf("kyc document not found for shop: %s", doc.ID)
 	}
 	return nil
 }
