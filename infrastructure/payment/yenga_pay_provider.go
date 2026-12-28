@@ -957,7 +957,7 @@ func (p *YengaPayProvider) ValidateWebhook(ctx context.Context, payload []byte, 
 	expectedMAC := hex.EncodeToString(mac.Sum(nil))
 
 	if !hmac.Equal([]byte(signature), []byte(expectedMAC)) {
-		logger.Warn().Str("expected", expectedMAC).Str("received", signature).Msg("Invalid webhook signature")
+		logger.Warn().Bool("has_signature", signature != "").Int("signature_len", len(signature)).Msg("Invalid webhook signature")
 		return nil, fmt.Errorf("invalid webhook signature")
 	}
 
