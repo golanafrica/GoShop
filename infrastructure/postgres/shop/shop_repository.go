@@ -550,7 +550,7 @@ func (r *ShopRepositoryInfrastructure) UpsertPaymentSettings(ctx context.Context
 			updated_at = NOW()
 	`
 
-	_, err = r.db.ExecContext(ctx, query,
+	_, err = r.execContext(ctx, query,
 		settings.ShopID,
 		settings.OrangeMoney,
 		settings.MoovMoney,
@@ -579,7 +579,7 @@ func (r *ShopRepositoryInfrastructure) IsOwner(ctx context.Context, shopID uuid.
 	var ownerID uuid.UUID
 	query := `SELECT owner_id FROM shops WHERE id = $1`
 
-	err := r.db.QueryRowContext(ctx, query, shopID).Scan(&ownerID)
+	err := r.queryRowContext(ctx, query, shopID).Scan(&ownerID)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -796,7 +796,7 @@ func (r *ShopRepositoryInfrastructure) FindAllShopsAdmin(
 	// Safe: whereClause is constructed internally using parameterized arguments ($1, $2, etc.), preventing SQL injection.
 	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM shops WHERE %s", whereClause)
 	var total int
-	err := r.db.QueryRowContext(ctx, countQuery, args...).Scan(&total)
+	err := r.queryRowContext(ctx, countQuery, args...).Scan(&total)
 	if err != nil {
 		return nil, 0, fmt.Errorf("count shops: %w", err)
 	}
@@ -1082,7 +1082,7 @@ func (r *ShopRepositoryInfrastructure) GetHealthStats(ctx context.Context) (*rep
 		FROM shops
 	`
 
-	err := r.db.QueryRowContext(ctx, query).Scan(
+	err := r.queryRowContext(ctx, query).Scan(
 		&stats.TotalShops,
 		&stats.ActiveShops,
 		&stats.InactiveShops,
@@ -1110,7 +1110,7 @@ func (r *ShopRepositoryInfrastructure) GetHealthStats(ctx context.Context) (*rep
 			COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '7 days') as last_7d
 		FROM shop_admin_actions
 	`
-	err = r.db.QueryRowContext(ctx, actionsQuery).Scan(
+	err = r.queryRowContext(ctx, actionsQuery).Scan(
 		&stats.ActionsLast24h,
 		&stats.ActionsLast7d,
 	)
