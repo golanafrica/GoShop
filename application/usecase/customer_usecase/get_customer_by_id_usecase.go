@@ -17,6 +17,7 @@ import (
 type GetCustomerByIdUsecase struct {
 	repo      repository.CustomerRepositoryInterface
 	txManager repository.TxManager
+	uow       repository.UnitOfWork
 	//logger    *setupLogging.Logger
 }
 
@@ -30,6 +31,11 @@ func NewGetCustomerByIdUsecase(
 		txManager: txManager,
 		//logger:    logger.WithComponent("get_customer_by_id"),
 	}
+}
+
+func (uc *GetCustomerByIdUsecase) WithUnitOfWork(uow repository.UnitOfWork) *GetCustomerByIdUsecase {
+	uc.uow = uow
+	return uc
 }
 
 func (uc *GetCustomerByIdUsecase) Execute(ctx context.Context, id string) (*entity.Customer, error) {
@@ -47,6 +53,58 @@ func (uc *GetCustomerByIdUsecase) Execute(ctx context.Context, id string) (*enti
 		Str("operation", "execute").
 		Str("customer_id", id).
 		Msg("Starting customer retrieval by ID")
+
+	if uc.uow != nil {
+		var customer *entity.Customer
+		err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			var err error
+			customer, err = uc.repo.FindByCustomerID(txCtx, id)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					logger.Warn().
+						Err(err).
+						Dur("duration_before_error", time.Since(start)).
+						Str("operation", "execute").
+						Str("customer_id", id).
+						Msg("Customer not found in repository")
+					return errors.New("customer not found")
+				}
+
+				logger.Error().
+					Err(err).
+					Stack().
+					Dur("duration_before_error", time.Since(start)).
+					Str("operation", "execute").
+					Str("customer_id", id).
+					Msg("Failed to retrieve customer from repository")
+				return err
+			}
+
+			logger.Debug().
+				Str("operation", "execute").
+				Str("customer_id", customer.ID).
+				Str("customer_email", customer.Email).
+				Str("customer_name", customer.FirstName+" "+customer.LastName).
+				Msg("Customer retrieved from repository")
+
+			uc.analyzeCustomer(txCtx, customer)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		duration := time.Since(start)
+		logger.Info().
+			Str("operation", "execute").
+			Str("customer_id", customer.ID).
+			Str("customer_email", customer.Email).
+			Str("customer_name", customer.FirstName+" "+customer.LastName).
+			Dur("total_duration_ms", duration).
+			Msg("Customer retrieved successfully")
+
+		return customer, nil
+	}
 
 	// ✅ AJOUT : utilise une transaction (lecture cohérente)
 	logger.Debug().

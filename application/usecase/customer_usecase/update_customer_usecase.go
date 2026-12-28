@@ -17,6 +17,7 @@ import (
 type UpdateCustomerUsecase struct {
 	repo      repository.CustomerRepositoryInterface
 	txManager repository.TxManager
+	uow       repository.UnitOfWork
 	//logger    *setupLogging.Logger
 }
 
@@ -30,6 +31,11 @@ func NewUpdateCustomerUsecase(
 		txManager: txManager,
 		//logger:    logger.WithComponent("update_customer"),
 	}
+}
+
+func (uc *UpdateCustomerUsecase) WithUnitOfWork(uow repository.UnitOfWork) *UpdateCustomerUsecase {
+	uc.uow = uow
+	return uc
 }
 
 func (uc *UpdateCustomerUsecase) Execute(ctx context.Context, customer *entity.Customer) (*entity.Customer, error) {
@@ -59,6 +65,67 @@ func (uc *UpdateCustomerUsecase) Execute(ctx context.Context, customer *entity.C
 	if err := uc.validateUpdateData(ctx, customer); err != nil {
 		// Logging déjà fait dans validateUpdateData
 		return nil, err
+	}
+
+	if uc.uow != nil {
+		var updated *entity.Customer
+		var changes []string
+		uowErr := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			existingCustomer, findErr := uc.repo.FindByCustomerID(txCtx, customer.ID)
+			if findErr != nil {
+				if errors.Is(findErr, sql.ErrNoRows) {
+					logger.Warn().
+						Err(findErr).
+						Dur("duration_before_error", time.Since(start)).
+						Str("operation", "execute").
+						Str("customer_id", customer.ID).
+						Msg("Customer not found for update")
+					return errors.New("customer not found")
+				}
+
+				logger.Error().
+					Err(findErr).
+					Stack().
+					Dur("duration_before_error", time.Since(start)).
+					Str("operation", "execute").
+					Str("customer_id", customer.ID).
+					Msg("Failed to retrieve existing customer")
+				return findErr
+			}
+
+			uc.normalizeCustomerData(txCtx, customer)
+			changes = uc.logChanges(txCtx, existingCustomer, customer)
+			updatedCustomer := uc.applyUpdates(txCtx, existingCustomer, customer, changes)
+
+			var updateErr error
+			updated, updateErr = uc.repo.UpdateCustomer(txCtx, updatedCustomer)
+			if updateErr != nil {
+				logger.Error().
+					Err(updateErr).
+					Stack().
+					Str("operation", "execute").
+					Str("customer_id", customer.ID).
+					Int("changes_applied", len(changes)).
+					Msg("Failed to update customer in repository")
+				return updateErr
+			}
+
+			return nil
+		})
+		if uowErr != nil {
+			return nil, uowErr
+		}
+
+		duration := time.Since(start)
+		logger.Info().
+			Str("customer_id", updated.ID).
+			Str("customer_email", updated.Email).
+			Str("customer_name", updated.FirstName+" "+updated.LastName).
+			Dur("total_duration_ms", duration).
+			Int("changes_applied", len(changes)).
+			Msg("Customer update completed successfully")
+
+		return updated, nil
 	}
 
 	// Début de la transaction
