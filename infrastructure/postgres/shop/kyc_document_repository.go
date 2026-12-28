@@ -7,7 +7,8 @@ import (
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
-
+	"Goshop/infrastructure/postgres"
+	
 	"github.com/google/uuid"
 )
 
@@ -31,6 +32,9 @@ func (r *ShopKYCDocumentRepositoryInfrastructure) execContext(ctx context.Contex
 	if r.tx != nil {
 		return r.tx.ExecContext(ctx, query, args...)
 	}
+if tx := postgres.TxFromContext(ctx); tx != nil {
+return tx.ExecContext(ctx, query, args...)
+}
 	return r.db.ExecContext(ctx, query, args...)
 }
 
@@ -38,12 +42,18 @@ func (r *ShopKYCDocumentRepositoryInfrastructure) queryRowContext(ctx context.Co
 	if r.tx != nil {
 		return r.tx.QueryRowContext(ctx, query, args...)
 	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryRowContext(ctx, query, args...)
+	}
 	return r.db.QueryRowContext(ctx, query, args...)
 }
 
 func (r *ShopKYCDocumentRepositoryInfrastructure) queryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
 	if r.tx != nil {
 		return r.tx.QueryContext(ctx, query, args...)
+	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryContext(ctx, query, args...)
 	}
 	return r.db.QueryContext(ctx, query, args...)
 }
@@ -216,7 +226,7 @@ func (r *ShopKYCDocumentRepositoryInfrastructure) DeleteByShopID(ctx context.Con
 func (r *ShopKYCDocumentRepositoryInfrastructure) CountByShopID(ctx context.Context, shopID uuid.UUID) (int, error) {
 	query := `SELECT COUNT(*) FROM shop_kyc_documents WHERE shop_id = $1`
 	var count int
-	err := r.db.QueryRowContext(ctx, query, shopID).Scan(&count)
+	err := r.queryRowContext(ctx, query, shopID).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("count kyc documents: %w", err)
 	}
