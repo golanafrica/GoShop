@@ -33,6 +33,7 @@ import (
 type ReviewMerchantKYCUsecase struct {
 	shopRepo repository.ShopRepository
 	kycRepo  repository.ShopKYCDocumentRepository
+	uow      repository.UnitOfWork
 }
 
 // NewReviewMerchantKYCUsecase crée une nouvelle instance
@@ -44,6 +45,12 @@ func NewReviewMerchantKYCUsecase(
 		shopRepo: shopRepo,
 		kycRepo:  kycRepo,
 	}
+}
+
+// WithUnitOfWork configure l'UnitOfWork pour rendre la revue atomique
+func (uc *ReviewMerchantKYCUsecase) WithUnitOfWork(uow repository.UnitOfWork) *ReviewMerchantKYCUsecase {
+	uc.uow = uow
+	return uc
 }
 
 // ReviewMerchantKYCRequest représente la requête de revue KYC
@@ -131,59 +138,70 @@ func (uc *ReviewMerchantKYCUsecase) Execute(
 		message = fmt.Sprintf("KYC rejeté. Raison: %s", *req.RejectionReason)
 	}
 
-	// 5. Mettre à jour le statut KYC du shop
-	if err := uc.shopRepo.UpdateKYCStatus(
-		ctx,
-		shopID,
-		newStatus,
-		req.AdminID,
-		req.RejectionReason,
-	); err != nil {
-		logger.Error().
-			Err(err).
-			Msg("❌ Erreur mise à jour statut KYC")
-		return nil, fmt.Errorf("update kyc status: %w", err)
-	}
+	// 5. & 6. Mettre à jour le statut KYC du shop et revoir les documents dans une transaction atomique
+	applyReview := func(txCtx context.Context) error {
+		if err := uc.shopRepo.UpdateKYCStatus(
+			txCtx,
+			shopID,
+			newStatus,
+			req.AdminID,
+			req.RejectionReason,
+		); err != nil {
+			logger.Error().
+				Err(err).
+				Msg("❌ Erreur mise à jour statut KYC")
+			return fmt.Errorf("update kyc status: %w", err)
+		}
 
-	// 6. Revoir les documents individuels (si fournis)
-	if len(req.DocumentReviews) > 0 {
-		for _, docReview := range req.DocumentReviews {
-			docID, err := uuid.Parse(docReview.DocumentID)
-			if err != nil {
-				logger.Warn().
-					Err(err).
-					Str("document_id", docReview.DocumentID).
-					Msg("⚠️ ID document invalide, ignoré")
-				continue
-			}
+		if len(req.DocumentReviews) > 0 {
+			for _, docReview := range req.DocumentReviews {
+				docID, err := uuid.Parse(docReview.DocumentID)
+				if err != nil {
+					return fmt.Errorf("invalid document_id %q: %w", docReview.DocumentID, err)
+				}
 
-			doc, err := uc.kycRepo.FindByID(ctx, docID)
-			if err != nil || doc == nil {
-				logger.Warn().
-					Err(err).
-					Str("document_id", docID.String()).
-					Msg("⚠️ Document non trouvé, ignoré")
-				continue
-			}
+				doc, err := uc.kycRepo.FindByID(txCtx, docID)
+				if err != nil {
+					return fmt.Errorf("kyc document not found %s: %w", docID, err)
+				}
+				if doc == nil {
+					return fmt.Errorf("kyc document not found: %s", docID)
+				}
 
-			switch docReview.Action {
-			case "approve":
-				doc.Approve(req.AdminID)
-			case "reject":
-				if docReview.RejectionReason != nil {
-					if err := doc.Reject(req.AdminID, *docReview.RejectionReason); err != nil {
-						logger.Warn().Err(err).Msg("⚠️ Erreur rejet document")
-						continue
+				if doc.ShopID != shopID {
+					return fmt.Errorf("kyc document %s does not belong to shop %s", docID, shopID)
+				}
+
+				switch docReview.Action {
+				case "approve":
+					doc.Approve(req.AdminID)
+				case "reject":
+					if docReview.RejectionReason == nil {
+						return fmt.Errorf("rejection reason required for document %s", docID)
 					}
+					if err := doc.Reject(req.AdminID, *docReview.RejectionReason); err != nil {
+						return err
+					}
+				default:
+					return fmt.Errorf("invalid document review action %q for document %s", docReview.Action, docID)
+				}
+
+				if err := uc.kycRepo.Update(txCtx, doc); err != nil {
+					return fmt.Errorf("update kyc document %s: %w", docID, err)
 				}
 			}
+		}
 
-			if err := uc.kycRepo.Update(ctx, doc); err != nil {
-				logger.Warn().
-					Err(err).
-					Str("document_id", docID.String()).
-					Msg("⚠️ Erreur mise à jour document")
-			}
+		return nil
+	}
+
+	if uc.uow != nil {
+		if err := uc.uow.WithinTx(ctx, applyReview); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := applyReview(ctx); err != nil {
+			return nil, err
 		}
 	}
 
@@ -319,7 +337,7 @@ func (uc *ListPendingMerchantKYCUsecase) Execute(
 	if err != nil {
 		logger.Warn().
 			Err(err).
-			Msg("⚠️ Erreur comptage (non bloquant)")
+			Msg("⚠ Erreur comptage (non bloquant)")
 	}
 	totalCount := counts[entity.ShopKYCStatusPending]
 
