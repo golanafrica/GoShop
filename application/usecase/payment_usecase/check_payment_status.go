@@ -23,7 +23,7 @@ type CheckPaymentStatusUsecase struct {
 	registry           PaymentRegistry
 	escrowRepo         repository.EscrowAccountRepository
 	commissionRateRepo repository.CommissionRateRepository
-	uow repository.UnitOfWork
+	uow                repository.UnitOfWork
 }
 
 // NewCheckPaymentStatusUsecase crée une nouvelle instance
@@ -126,22 +126,26 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 						if err := paymentEntity.MarkSuccess(*paymentEntity.ProviderRef); err == nil {
 							_ = ApplyPayInChannelFromStatus(paymentEntity, status, logger)
 
-							_ = uc.runInTx(ctx, func(txCtx context.Context) error {
-							if err := uc.orderRepo.UpdateStatus(txCtx, paymentEntity.OrderID, string(entity.OrderStatusConfirmed)); err != nil {
-								logger.Error().Err(err).
-									Str("order_id", paymentEntity.OrderID.String()).
-									Msg("Failed to update order status to confirmed")
-							} else {
+							if txErr := uc.runInTx(ctx, func(txCtx context.Context) error {
+								if err := uc.orderRepo.UpdateStatus(txCtx, paymentEntity.OrderID, string(entity.OrderStatusConfirmed)); err != nil {
+									logger.Error().Err(err).
+										Str("order_id", paymentEntity.OrderID.String()).
+										Msg("Failed to update order status to confirmed")
+									return fmt.Errorf("failed to update order status to confirmed: %w", err)
+								}
 								logger.Info().
 									Str("order_id", paymentEntity.OrderID.String()).
 									Str("payment_id", paymentID).
 									Msg("Order status updated to confirmed after provider success")
-							}
 
-							// Fallback escrow si webhook manquant
-							uc.ensureEscrowOnSuccess(txCtx, paymentEntity, status, logger)
+								// Fallback escrow si webhook manquant
+								if err := uc.ensureEscrowOnSuccess(txCtx, paymentEntity, status, logger); err != nil {
+									return err
+								}
 								return nil
-							})
+							}); txErr != nil {
+								return nil, fmt.Errorf("failed to finalize payment status: %w", txErr)
+							}
 						}
 					case entity.PaymentStatusFailed:
 						if err := paymentEntity.MarkFailed(status.FailureReason); err == nil {
@@ -188,9 +192,9 @@ func (uc *CheckPaymentStatusUsecase) ensureEscrowOnSuccess(
 	paymentEntity *entity.Payment,
 	status *paymentinfra.PaymentStatus,
 	logger *zerolog.Logger,
-) {
+) error {
 	if uc.escrowRepo == nil || paymentEntity.OrderID == uuid.Nil {
-		return
+		return uc.paymentRepo.Update(ctx, paymentEntity)
 	}
 
 	orderIDStr := paymentEntity.OrderID.String()
@@ -201,8 +205,9 @@ func (uc *CheckPaymentStatusUsecase) ensureEscrowOnSuccess(
 			Msg("Escrow already exists — skip fallback creation")
 		if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
 			logger.Error().Err(updateErr).Msg("Failed to update payment after success (escrow already existed)")
+			return updateErr
 		}
-		return
+		return nil
 	}
 
 	shopIDStr := paymentEntity.ShopID.String()
@@ -226,12 +231,13 @@ func (uc *CheckPaymentStatusUsecase) ensureEscrowOnSuccess(
 	if settlement.MerchantNetCents <= 0 {
 		if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
 			logger.Error().Err(updateErr).Msg("Failed to update payment with commission data in fallback")
+			return updateErr
 		}
 		logger.Warn().
 			Str("order_id", orderIDStr).
 			Int64("merchant_net_cents", settlement.MerchantNetCents).
 			Msg("Merchant net <= 0 — skip escrow creation")
-		return
+		return nil
 	}
 
 	now := time.Now().UTC()
@@ -250,18 +256,14 @@ func (uc *CheckPaymentStatusUsecase) ensureEscrowOnSuccess(
 
 	if err := uc.escrowRepo.Create(ctx, escrow); err != nil {
 		logger.Error().Err(err).Str("order_id", orderIDStr).Msg("Failed to create fallback escrow account")
-		paymentEntity.Metadata["escrow_pending"] = true
-		if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
-			logger.Error().Err(updateErr).Msg("Failed to update payment with escrow_pending flag in fallback")
-		}
-		return
+		return fmt.Errorf("failed to create fallback escrow account: %w", err)
 	}
 
 	paymentEntity.Metadata["escrow_created"] = true
 	delete(paymentEntity.Metadata, "escrow_pending")
 	if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
 		logger.Error().Err(updateErr).Msg("Failed to update payment with commission data in fallback")
-		return
+		return updateErr
 	}
 
 	logger.Info().
@@ -273,6 +275,7 @@ func (uc *CheckPaymentStatusUsecase) ensureEscrowOnSuccess(
 		Int64("merchant_net_cents", settlement.MerchantNetCents).
 		Str("order_id", orderIDStr).
 		Msg("✅ Fallback escrow created (ComputeOrderSettlement, aligned with webhook)")
+	return nil
 }
 
 func extractProviderFeesCents(status *paymentinfra.PaymentStatus) int64 {
