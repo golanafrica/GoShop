@@ -155,14 +155,14 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 		if paymentEntity.Metadata == nil {
 			paymentEntity.Metadata = make(map[string]interface{})
 		}
-		if paymentEntity.ProviderRef != "" {
-			paymentEntity.Metadata["provider_intent_id"] = paymentEntity.ProviderRef
+		if paymentEntity.ProviderRef != nil && *paymentEntity.ProviderRef != "" {
+			paymentEntity.Metadata["provider_intent_id"] = *paymentEntity.ProviderRef
 		}
 		if completeResp.TransactionID != "" {
 			paymentEntity.Metadata["provider_transaction_id"] = completeResp.TransactionID
 		}
-		successRef := paymentEntity.ProviderRef
-		if successRef == "" {
+		successRef := "" // paymentEntity.ProviderRef
+		if paymentEntity.ProviderRef != nil { successRef = *paymentEntity.ProviderRef }; if successRef == "" {
 			successRef = completeResp.TransactionID
 		}
 		if err := paymentEntity.MarkSuccess(successRef); err != nil {
