@@ -45,7 +45,7 @@ func (r *ShopKYCDocumentRepositoryInfrastructure) queryRowContext(ctx context.Co
 	if tx := postgres.TxFromContext(ctx); tx != nil {
 		return tx.QueryRowContext(ctx, query, args...)
 	}
-	return r.queryRowContext(ctx, query, args...)
+	return r.db.QueryRowContext(ctx, query, args...)
 }
 
 func (r *ShopKYCDocumentRepositoryInfrastructure) queryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
