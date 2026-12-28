@@ -7,6 +7,7 @@ import (
 
 	customerusecase "Goshop/application/usecase/customer_usecase"
 	"Goshop/domain/entity"
+	userentity "Goshop/domain/entity/user_entity"
 	"Goshop/domain/repository"
 	userrepository "Goshop/domain/repository/user_repository"
 
@@ -44,7 +45,7 @@ type stubCustomerCRUDUserRepo struct {
 	userrepository.UserRepository
 }
 
-func (s *stubCustomerCRUDUserRepo) FindUserByEmail(email string) (*entity.User, error) {
+func (s *stubCustomerCRUDUserRepo) FindUserByEmail(email string) (*userentity.UserEntity, error) {
 	return nil, sql.ErrNoRows
 }
 
