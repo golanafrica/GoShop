@@ -14,6 +14,13 @@ import (
 )
 
 // CancelOrderUsecase gère l'annulation d'une commande
+func updateOrderWithStatusGuard(ctx context.Context, repo repository.OrderRepository, order *entity.Order, expectedStatuses ...entity.OrderStatus) error {
+	if updater, ok := repo.(repository.ConditionalOrderStatusUpdater); ok && len(expectedStatuses) > 0 {
+		return updater.UpdateOrderIfStatus(ctx, order, expectedStatuses...)
+	}
+	return repo.UpdateOrder(ctx, order)
+}
+
 type CancelOrderUsecase struct {
 	orderRepo    repository.OrderRepository
 	productRepo  repository.ProductRepository
@@ -79,7 +86,7 @@ func (uc *CancelOrderUsecase) Execute(ctx context.Context, orderID string) (*ent
 				return fmt.Errorf("failed to mark cancelled: %w", err)
 			}
 
-			if err = uc.orderRepo.UpdateOrder(txCtx, order); err != nil {
+			if err = updateOrderWithStatusGuard(txCtx, uc.orderRepo, order, entity.OrderStatus(originalStatus)); err != nil {
 				return fmt.Errorf("failed to update order: %w", err)
 			}
 
@@ -144,7 +151,7 @@ func (uc *CancelOrderUsecase) Execute(ctx context.Context, orderID string) (*ent
 		}
 
 		// 8. Mettre à jour en base
-		if err = orderRepoTx.UpdateOrder(ctx, order); err != nil {
+		if err = updateOrderWithStatusGuard(ctx, orderRepoTx, order, entity.OrderStatus(originalStatus)); err != nil {
 			return nil, fmt.Errorf("failed to update order: %w", err)
 		}
 
