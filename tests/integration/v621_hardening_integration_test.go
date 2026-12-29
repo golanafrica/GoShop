@@ -183,7 +183,7 @@ func TestV621_PaymentCommissionGuardAndVersionOCC(t *testing.T) {
 		Status:           entity.PaymentStatusSuccess,
 		AmountCents:      10000,
 		Currency:         "XOF",
-		Provider:         "yengapay",
+		Provider:         "yenga_pay",
 		CommissionStatus: "pending",
 		ReferenceType:    &refType,
 		ReferenceID:      &refID,
@@ -214,7 +214,7 @@ func TestV621_PaymentCommissionGuardAndVersionOCC(t *testing.T) {
 		Status:           entity.PaymentStatusPending,
 		AmountCents:      5000,
 		Currency:         "XOF",
-		Provider:         "yengapay",
+		Provider:         "yenga_pay",
 		CommissionStatus: "pending",
 		ReferenceType:    &refType,
 		ReferenceID:      &refID,
@@ -379,7 +379,7 @@ func TestV621_UserSessionRevokeActiveAtomic(t *testing.T) {
 			device_info, ip_address, last_activity, created_at, expires_at, is_active
 		) VALUES (
 			$1, $2, $3, $4,
-			'{"browser":"test-exp"}', '127.0.0.1', NOW(), NOW(), NOW() - INTERVAL '1 hour', true
+			'{"browser":"test-exp"}', '127.0.0.1', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '1 hour', true
 		)
 	`, uuid.NewString(), fx.userID, "hash-"+uuid.NewString(), expiredSessionID)
 	require.NoError(t, err)
