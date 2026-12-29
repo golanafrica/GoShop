@@ -335,6 +335,41 @@ func (r *UserSessionRepositoryImpl) RevokeSession(ctx context.Context, sessionID
 	return nil
 }
 
+// RevokeActiveSession révoque de manière atomique une session active appartenant à l'utilisateur
+func (r *UserSessionRepositoryImpl) RevokeActiveSession(ctx context.Context, sessionID string, userID string) error {
+	if sessionID == "" || userID == "" {
+		return repository.ErrSessionInvalidData
+	}
+
+	query := `
+		UPDATE user_sessions
+		SET
+			is_active = false,
+			revoked_at = NOW(),
+			revoked_by = $2
+		WHERE session_id = $1
+			AND user_id = $2
+			AND is_active = true
+			AND revoked_at IS NULL
+			AND expires_at > NOW()
+	`
+
+	result, err := r.execContext(ctx, query, sessionID, userID)
+	if err != nil {
+		return fmt.Errorf("revoke active session: %w", err)
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to get rows affected: %w", err)
+	}
+	if rowsAffected == 0 {
+		return repository.ErrSessionNotFound
+	}
+
+	return nil
+}
+
 // RevokeAllUserSessions révoque TOUTES les sessions d'un utilisateur
 func (r *UserSessionRepositoryImpl) RevokeAllUserSessions(ctx context.Context, userID string, excludeSessionID string) error {
 	if userID == "" {

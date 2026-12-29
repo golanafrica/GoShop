@@ -3,11 +3,14 @@ package repository
 import (
 	"context"
 	"time"
-
+"errors"
+	
 	"Goshop/domain/entity"
 
 	"github.com/google/uuid"
 )
+var ErrShopNotFound = errors.New("shop not found")
+var ErrShopKYCNotPending = errors.New("shop kyc is not pending")
 
 //go:generate mockgen -destination=../../mocks/repository/mock_shop_repository.go -package=repository . ShopRepository
 //go:generate mockgen -destination=../../mocks/repository/mock_shop_kyc_document_repository.go -package=repository . ShopKYCDocumentRepository

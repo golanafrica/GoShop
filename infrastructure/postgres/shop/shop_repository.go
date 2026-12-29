@@ -672,7 +672,7 @@ func (r *ShopRepositoryInfrastructure) UpdateKYCStatus(
 			    kyc_verified_by = $4,
 			    kyc_rejection_reason = NULL,
 			    updated_at = NOW()
-			WHERE id = $1
+			WHERE id = $1 AND kyc_status = 'pending'
 		`
 		args = []interface{}{shopID, status, now, adminID}
 
@@ -683,7 +683,7 @@ func (r *ShopRepositoryInfrastructure) UpdateKYCStatus(
 			    kyc_verified_by = $3,
 			    kyc_rejection_reason = $4,
 			    updated_at = NOW()
-			WHERE id = $1
+			WHERE id = $1 AND kyc_status = 'pending'
 		`
 		args = []interface{}{shopID, status, adminID, rejectionReason}
 
@@ -710,11 +710,22 @@ func (r *ShopRepositoryInfrastructure) UpdateKYCStatus(
 		args = []interface{}{shopID, status}
 	}
 
-	_, err := r.execContext(ctx, query, args...)
+	res, err := r.execContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("update kyc status: %w", err)
 	}
 
+	rowsAffected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update kyc status rows affected: %w", err)
+	}
+	if rowsAffected == 0 {
+		if status == entity.ShopKYCStatusVerified || status == entity.ShopKYCStatusRejected {
+			return repository.ErrShopKYCNotPending
+		}
+		return repository.ErrShopNotFound
+	}
+	
 	return nil
 }
 

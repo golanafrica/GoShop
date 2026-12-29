@@ -753,7 +753,7 @@ func (p *YengaPayProvider) CheckStatus(ctx context.Context, providerRef string) 
 		return nil, &ErrPaymentInitDefinitive{HTTPStatus: resp.StatusCode, Message: string(respBody)}
 	}
 
-	logger.Info().Str("reference", providerRef).Str("raw_body", string(respBody)).Msg("Yenga CheckStatus raw response (debug canal pay-in)")
+	logger.Info().Str("reference", providerRef).Int("body_bytes", len(respBody)).Msg("Yenga CheckStatus raw response (debug canal pay-in)")
 
 	var yengaResp struct {
 		ID                  string `json:"id"`
@@ -877,7 +877,7 @@ func (p *YengaPayProvider) CheckStatus(ctx context.Context, providerRef string) 
 				body2, readErr := io.ReadAll(resp2.Body)
 				_ = resp2.Body.Close()
 				if readErr == nil && resp2.StatusCode == http.StatusOK {
-					logger.Info().Str("reference", providerRef).Str("raw_body", string(body2)).Msg("Yenga merchant-payment raw (MSISDN fallback)")
+					logger.Info().Str("reference", providerRef).Int("body_bytes", len(body2)).Msg("Yenga merchant-payment raw (MSISDN fallback)")
 
 					var payDetail struct {
 						CustomerNumber   string `json:"customerNumber"`

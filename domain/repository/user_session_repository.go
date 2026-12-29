@@ -183,3 +183,7 @@ type SessionActivity struct {
 	LastActivity time.Time `json:"last_activity"`
 	Action       string    `json:"action"` // "login", "logout", "revoke", etc.
 }
+// AtomicUserSessionRevoker allows revoking an active session atomically.
+type AtomicUserSessionRevoker interface {
+	RevokeActiveSession(ctx context.Context, sessionID string, userID string) error
+	} // end AtomicUserSessionRevoker
