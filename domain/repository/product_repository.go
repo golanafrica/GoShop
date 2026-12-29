@@ -52,3 +52,8 @@ type ProductRepository interface {
 type AtomicStockProductRepository interface {
 DecrementStockAtomic(ctx context.Context, productID string, quantity int) (int, error)
 }
+// AtomicStockRestorerRepository is an optional extension implemented by
+// ProductRepository backends supporting atomic stock increments on cancellation/expiration.
+type AtomicStockRestorerRepository interface {
+	IncrementStockAtomic(ctx context.Context, productID string, quantity int) (int, error)
+}
