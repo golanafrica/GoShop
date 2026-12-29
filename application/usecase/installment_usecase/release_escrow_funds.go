@@ -7,6 +7,7 @@ import (
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
+	"Goshop/domain/tenant"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -23,12 +24,14 @@ type ReleaseResponse struct {
 }
 
 type ReleaseEscrowFundsUsecase struct {
-	txManager          repository.TxManager
-	uow                repository.UnitOfWork
-	orderRepo          repository.OrderRepository
-	walletRepo         repository.MerchantWalletRepository
-	txnRepo            repository.WalletTransactionRepository // commission_debit + debt_sweep
-	commissionRateRepo repository.CommissionRateRepository
+	txManager             repository.TxManager
+	uow                   repository.UnitOfWork
+	orderRepo             repository.OrderRepository
+	walletRepo            repository.MerchantWalletRepository
+	txnRepo               repository.WalletTransactionRepository // commission_debit + debt_sweep
+	commissionRateRepo    repository.CommissionRateRepository
+	installmentRepo       repository.OrderInstallmentRepository
+	escrowReservationRepo repository.InstallmentEscrowReservationRepository
 }
 
 func NewReleaseEscrowFundsUsecase(
@@ -57,6 +60,52 @@ func (uc *ReleaseEscrowFundsUsecase) WithTxnRepo(r repository.WalletTransactionR
 	return uc
 }
 
+// WithInstallmentRepo injecte le repo des tranches de paiement.
+func (uc *ReleaseEscrowFundsUsecase) WithInstallmentRepo(r repository.OrderInstallmentRepository) *ReleaseEscrowFundsUsecase {
+	uc.installmentRepo = r
+	return uc
+}
+
+// WithEscrowReservationRepo injecte le repo de réservation escrow par commande.
+func (uc *ReleaseEscrowFundsUsecase) WithEscrowReservationRepo(r repository.InstallmentEscrowReservationRepository) *ReleaseEscrowFundsUsecase {
+	uc.escrowReservationRepo = r
+	return uc
+}
+
+func (uc *ReleaseEscrowFundsUsecase) validateAndClaimOrderEscrow(ctx context.Context, order *entity.Order, orderID string, shopUUID uuid.UUID, totalCents int64) error {
+	if uc.installmentRepo != nil {
+		installments, err := uc.installmentRepo.GetByOrderID(ctx, orderID)
+		if err != nil {
+			return fmt.Errorf("échec de la récupération des tranches pour la commande %s: %w", orderID, err)
+		}
+		if len(installments) == 0 {
+			return fmt.Errorf("aucune tranche trouvée pour la commande %s", orderID)
+		}
+		var paidSum int64
+		for _, inst := range installments {
+			if inst.Status != entity.InstallmentPaid {
+				return fmt.Errorf("la tranche %d de la commande %s n'est pas payée (statut: %s)", inst.TrancheNumber, orderID, inst.Status)
+			}
+			paidSum += inst.AmountCents
+		}
+		if paidSum < totalCents {
+			return fmt.Errorf("montant payé des tranches insuffisant pour la commande %s: payé %d, attendu %d", orderID, paidSum, totalCents)
+		}
+	}
+
+	if uc.escrowReservationRepo != nil {
+		orderUUID, err := uuid.Parse(orderID)
+		if err != nil {
+			return fmt.Errorf("order_id invalide: %w", err)
+		}
+		if err := uc.escrowReservationRepo.ClaimRelease(ctx, orderUUID, shopUUID, totalCents); err != nil {
+			return fmt.Errorf("échec du claim escrow pour la commande %s: %w", orderID, err)
+		}
+	}
+
+	return nil
+}
+
 // Execute libère le held installment, prélève la commission plateforme,
 // puis applique un debt sweep sur le disponible (balance - held).
 //
@@ -74,9 +123,11 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 			if err != nil {
 				return fmt.Errorf("commande introuvable: %w", err)
 			}
-			switch entity.OrderStatus(order.Status) {
-			case entity.OrderStatusCancelled, entity.OrderStatusRejected, entity.OrderStatusExpired, entity.OrderStatusDisputed:
-				return fmt.Errorf("impossible de libérer les fonds pour une commande en statut %s", order.Status)
+			if shop, err := tenant.FromContext(txCtx); err == nil && shop != nil && shop.ID.String() != order.ShopID {
+				return fmt.Errorf("accès refusé: la commande %s n'appartient pas au marchand courant", orderID)
+			}
+			if entity.OrderStatus(order.Status) != entity.OrderStatusDelivered {
+				return fmt.Errorf("impossible de libérer les fonds pour une commande en statut %s (statut requis: %s)", order.Status, entity.OrderStatusDelivered)
 			}
 			shopID := order.ShopID
 			shopUUID, err := uuid.Parse(shopID)
@@ -98,6 +149,9 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 			totalCents := order.TotalCents
 			if totalCents <= 0 {
 				return fmt.Errorf("montant commande invalide: %d", totalCents)
+			}
+			if err := uc.validateAndClaimOrderEscrow(txCtx, order, orderID, shopUUID, totalCents); err != nil {
+				return err
 			}
 			commissionCents := (totalCents * int64(commissionRateBps)) / 10000
 			if commissionCents < 0 {
@@ -254,9 +308,11 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 	if err != nil {
 		return nil, fmt.Errorf("commande introuvable: %w", err)
 	}
-	switch entity.OrderStatus(order.Status) {
-	case entity.OrderStatusCancelled, entity.OrderStatusRejected, entity.OrderStatusExpired, entity.OrderStatusDisputed:
-		return nil, fmt.Errorf("impossible de libérer les fonds pour une commande en statut %s", order.Status)
+	if shop, err := tenant.FromContext(ctx); err == nil && shop != nil && shop.ID.String() != order.ShopID {
+		return nil, fmt.Errorf("accès refusé: la commande %s n'appartient pas au marchand courant", orderID)
+	}
+	if entity.OrderStatus(order.Status) != entity.OrderStatusDelivered {
+		return nil, fmt.Errorf("impossible de libérer les fonds pour une commande en statut %s (statut requis: %s)", order.Status, entity.OrderStatusDelivered)
 	}
 	shopID := order.ShopID
 	shopUUID, err := uuid.Parse(shopID)
@@ -282,6 +338,9 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 	totalCents := order.TotalCents
 	if totalCents <= 0 {
 		return nil, fmt.Errorf("montant commande invalide: %d", totalCents)
+	}
+	if err := uc.validateAndClaimOrderEscrow(ctx, order, orderID, shopUUID, totalCents); err != nil {
+		return nil, err
 	}
 	commissionCents := (totalCents * int64(commissionRateBps)) / 10000
 	if commissionCents < 0 {

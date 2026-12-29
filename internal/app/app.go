@@ -285,7 +285,8 @@ func (a *App) setupRouter() {
 
 	installmentPlanRepo := installmentpostgres.NewInstallmentPlanRepository(a.DB)
 	orderInstallmentRepo := installmentpostgres.NewOrderInstallmentRepository(a.DB)
-
+	installmentEscrowReservationRepo := installmentpostgres.NewInstallmentEscrowReservationRepository(a.DB)
+	
 	deliveryZoneRepo := deliveryzoneinfra.NewDeliveryZoneRepository(a.DB)
 	deliveryZoneService := deliveryzoneservice.NewDeliveryZoneService(deliveryZoneRepo)
 
@@ -897,7 +898,7 @@ func (a *App) setupRouter() {
 	getInstallmentsUC := installmentusecase.NewGetInstallmentsUsecase(orderInstallmentRepo)
 	releaseEscrowFundsUC := installmentusecase.NewReleaseEscrowFundsUsecase(
 		txmanagerRepo, postgresOrderRepo, walletRepo, rateRepo,
-	).WithTxnRepo(walletTxnRepo).WithUnitOfWork(txmanagerRepo)
+	).WithTxnRepo(walletTxnRepo).WithInstallmentRepo(orderInstallmentRepo).WithEscrowReservationRepo(installmentEscrowReservationRepo).WithUnitOfWork(txmanagerRepo)
 
 	getMerchantDashboardUC := installmentusecase.NewGetMerchantDashboardUsecase(
 		postgresOrderRepo,
