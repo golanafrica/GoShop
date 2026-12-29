@@ -6,6 +6,7 @@ import (
 
 	paymentusecase "Goshop/application/usecase/payment_usecase"
 	"Goshop/domain/entity"
+	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
 	"Goshop/infrastructure/payment"
 	mockrepo "Goshop/mocks/repository"
@@ -52,6 +53,7 @@ func TestCheckPaymentStatusUsecase_C02_OrderUpdateStatusErrorFailsTx(t *testing.
 		Return(&payment.PaymentStatus{
 			ProviderRef: "TXN-123",
 			Status:      entity.PaymentStatusSuccess,
+			AmountCents: 50000,
 		}, nil)
 
 	mockOrderRepo.EXPECT().
@@ -103,6 +105,7 @@ func TestCheckPaymentStatusUsecase_C02_EscrowCreateErrorFailsTx(t *testing.T) {
 		Return(&payment.PaymentStatus{
 			ProviderRef: "TXN-123",
 			Status:      entity.PaymentStatusSuccess,
+			AmountCents: 50000,
 		}, nil)
 
 	mockOrderRepo.EXPECT().
@@ -111,7 +114,7 @@ func TestCheckPaymentStatusUsecase_C02_EscrowCreateErrorFailsTx(t *testing.T) {
 
 	mockEscrowRepo.EXPECT().
 		FindByOrderID(gomock.Any(), processingPayment.OrderID.String()).
-		Return(nil, errors.New("not found"))
+		Return(nil, repository.ErrEscrowNotFound)
 
 	mockCommissionRateRepo.EXPECT().
 		FindByShopAndType(gomock.Any(), gomock.Any(), gomock.Any()).
