@@ -72,7 +72,7 @@ func (uc *ReleaseEscrowFundsUsecase) WithEscrowReservationRepo(r repository.Inst
 	return uc
 }
 
-func (uc *ReleaseEscrowFundsUsecase) validateAndClaimOrderEscrow(ctx context.Context, order *entity.Order, orderID string, shopUUID uuid.UUID, totalCents int64) error {
+func (uc *ReleaseEscrowFundsUsecase) validateAndClaimOrderEscrow(ctx context.Context, escrowReservationRepo repository.InstallmentEscrowReservationRepository, order *entity.Order, orderID string, shopUUID uuid.UUID, totalCents int64) error {
 	if uc.installmentRepo != nil {
 		installments, err := uc.installmentRepo.GetByOrderID(ctx, orderID)
 		if err != nil {
@@ -93,12 +93,12 @@ func (uc *ReleaseEscrowFundsUsecase) validateAndClaimOrderEscrow(ctx context.Con
 		}
 	}
 
-	if uc.escrowReservationRepo != nil {
+	if escrowReservationRepo != nil {
 		orderUUID, err := uuid.Parse(orderID)
 		if err != nil {
 			return fmt.Errorf("order_id invalide: %w", err)
 		}
-		if err := uc.escrowReservationRepo.ClaimRelease(ctx, orderUUID, shopUUID, totalCents); err != nil {
+		if err := escrowReservationRepo.ClaimRelease(ctx, orderUUID, shopUUID, totalCents); err != nil {
 			return fmt.Errorf("échec du claim escrow pour la commande %s: %w", orderID, err)
 		}
 	}
@@ -150,7 +150,7 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 			if totalCents <= 0 {
 				return fmt.Errorf("montant commande invalide: %d", totalCents)
 			}
-			if err := uc.validateAndClaimOrderEscrow(txCtx, order, orderID, shopUUID, totalCents); err != nil {
+			if err := uc.validateAndClaimOrderEscrow(txCtx, uc.escrowReservationRepo, order, orderID, shopUUID, totalCents); err != nil {
 				return err
 			}
 			commissionCents := (totalCents * int64(commissionRateBps)) / 10000
@@ -339,7 +339,15 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 	if totalCents <= 0 {
 		return nil, fmt.Errorf("montant commande invalide: %d", totalCents)
 	}
-	if err := uc.validateAndClaimOrderEscrow(ctx, order, orderID, shopUUID, totalCents); err != nil {
+	escrowReservationRepoTx := uc.escrowReservationRepo
+	if uc.escrowReservationRepo != nil {
+		if withTX, ok := interface{}(uc.escrowReservationRepo).(interface {
+			WithTX(tx repository.Tx) repository.InstallmentEscrowReservationRepository
+		}); ok {
+			escrowReservationRepoTx = withTX.WithTX(tx)
+		}
+	}
+	if err := uc.validateAndClaimOrderEscrow(ctx, escrowReservationRepoTx, order, orderID, shopUUID, totalCents); err != nil {
 		return nil, err
 	}
 	commissionCents := (totalCents * int64(commissionRateBps)) / 10000
