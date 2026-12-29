@@ -409,7 +409,7 @@ func TestV621_ShopKYCTransitionAtomic(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-start
-		e := shopRepo.UpdateKYCStatus(ctx, fx.shopID, entity.ShopKYCStatusVerified, adminID, nil)
+		e := shopRepo.UpdateKYCStatus(ctx, fx.shopID, entity.ShopKYCStatusVerified, adminID.String(), nil)
 		errs[0] = e
 		if e == nil {
 			okCount.Add(1)
@@ -420,7 +420,7 @@ func TestV621_ShopKYCTransitionAtomic(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-start
-		e := shopRepo.UpdateKYCStatus(ctx, fx.shopID, entity.ShopKYCStatusRejected, adminID, &reason)
+		e := shopRepo.UpdateKYCStatus(ctx, fx.shopID, entity.ShopKYCStatusRejected, adminID.String(), &reason)
 		errs[1] = e
 		if e == nil {
 			okCount.Add(1)
