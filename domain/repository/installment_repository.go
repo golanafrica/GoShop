@@ -2,8 +2,10 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"Goshop/domain/entity"
+	"github.com/google/uuid"
 )
 
 // ============================================================
@@ -50,4 +52,20 @@ type OrderInstallmentRepository interface {
 
 	// MarkAsOverdue met à jour le statut d'une tranche vers 'overdue'.
 	MarkAsOverdue(ctx context.Context, id string) error
+}
+// ============================================================
+// INSTALLMENT ESCROW RESERVATION REPOSITORY
+// ============================================================
+
+var (
+	// ErrInstallmentEscrowAlreadyReleased est retourné lorsqu'une réservation d'escrow a déjà été libérée.
+	ErrInstallmentEscrowAlreadyReleased = errors.New("installment escrow reservation already released")
+	// ErrInstallmentEscrowInsufficientHeld est retourné lorsque le montant détenu est insuffisant ou que le shop_id ne correspond pas.
+	ErrInstallmentEscrowInsufficientHeld = errors.New("installment escrow insufficient held amount")
+)
+
+// InstallmentEscrowReservationRepository définit les opérations de persistance pour les réservations d'escrow liées aux paiements en tranches.
+type InstallmentEscrowReservationRepository interface {
+	RecordHold(ctx context.Context, orderID, shopID uuid.UUID, amountCents int64) error
+	ClaimRelease(ctx context.Context, orderID, shopID uuid.UUID, amountCents int64) error
 }
