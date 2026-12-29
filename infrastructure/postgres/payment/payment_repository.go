@@ -257,6 +257,10 @@ func (r *PaymentRepositoryPostgres) Update(ctx context.Context, payment *entity.
 		return err
 	}
 
+if payment.Version <= 0 {
+return fmt.Errorf("%w: payment version must be > 0", repository.ErrPaymentConcurrentModification)
+}
+
 	metadataJSON, err := json.Marshal(payment.Metadata)
 	if err != nil {
 		return fmt.Errorf("marshal metadata: %w", err)
@@ -282,7 +286,7 @@ func (r *PaymentRepositoryPostgres) Update(ctx context.Context, payment *entity.
 		  AND shop_id = $14
 		  AND (provider_ref IS NULL OR provider_ref = '' OR provider_ref = $1)
 		  AND status NOT IN ('refunded', 'partially_refunded')
-		  AND ($15::bigint = 0 OR version = $15::bigint)
+		  AND version = $15::bigint
 	`
 
 	result, err := r.execContext(ctx, query,

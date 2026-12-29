@@ -742,15 +742,15 @@ func (p *YengaPayProvider) CheckStatus(ctx context.Context, providerRef string) 
 			return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("failed to read response: %w", err)}
 		}
 		if resp.StatusCode != http.StatusOK {
-			logger.Error().Int("status_code", resp.StatusCode).Str("response", string(respBody)).Msg("Yenga Pay API error")
-			return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", string(respBody))}
+			logger.Error().Int("status_code", resp.StatusCode).Int("body_bytes", len(respBody)).Msg("Yenga Pay API error")
+			return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error (HTTP %d)", resp.StatusCode)}
 		}
 	default:
-		logger.Error().Int("status_code", resp.StatusCode).Str("response", string(respBody)).Msg("Yenga Pay API error")
+		logger.Error().Int("status_code", resp.StatusCode).Int("body_bytes", len(respBody)).Msg("Yenga Pay API error")
 		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {
-			return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error: %s", string(respBody))}
+			return nil, &ErrPaymentInitUnknown{HTTPStatus: resp.StatusCode, Cause: fmt.Errorf("Yenga Pay API error (HTTP %d)", resp.StatusCode)}
 		}
-		return nil, &ErrPaymentInitDefinitive{HTTPStatus: resp.StatusCode, Message: string(respBody)}
+		return nil, &ErrPaymentInitDefinitive{HTTPStatus: resp.StatusCode, Message: fmt.Sprintf("Yenga Pay API error (HTTP %d)", resp.StatusCode)}
 	}
 
 	logger.Info().Str("reference", providerRef).Int("body_bytes", len(respBody)).Msg("Yenga CheckStatus raw response (debug canal pay-in)")
@@ -986,8 +986,11 @@ func (p *YengaPayProvider) ValidateWebhook(ctx context.Context, payload []byte, 
 		return nil, fmt.Errorf("invalid webhook payload: %w", err)
 	}
 
-	if strings.TrimSpace(webhookData.ProjectID) != "" && strings.TrimSpace(p.projectID) != "" && !strings.EqualFold(strings.TrimSpace(webhookData.ProjectID), strings.TrimSpace(p.projectID)) {
-		return nil, fmt.Errorf("webhook project_id mismatch")
+	if expectedProjectID := strings.TrimSpace(p.projectID); expectedProjectID != "" {
+		receivedProjectID := strings.TrimSpace(webhookData.ProjectID)
+		if receivedProjectID == "" || !strings.EqualFold(receivedProjectID, expectedProjectID) {
+			return nil, fmt.Errorf("webhook project_id mismatch")
+		}
 	}
 
 	providerRef := webhookData.TransID

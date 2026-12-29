@@ -7,6 +7,7 @@ import (
 
 	paymentusecase "Goshop/application/usecase/payment_usecase"
 	"Goshop/domain/entity"
+	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
 	"Goshop/infrastructure/payment"
 	mockrepo "Goshop/mocks/repository"
@@ -337,9 +338,10 @@ func TestCheckPaymentStatus_EscrowCreatedNotSetWhenCreateFails(t *testing.T) {
 	mockProvider.EXPECT().CheckStatus(gomock.Any(), *paymentEntity.ProviderRef).Return(&payment.PaymentStatus{
 		ProviderRef: *paymentEntity.ProviderRef,
 		Status:      entity.PaymentStatusSuccess,
+		AmountCents: 10000,
 	}, nil)
 	mockOrderRepo.EXPECT().UpdateStatus(gomock.Any(), paymentEntity.OrderID, string(entity.OrderStatusConfirmed)).Return(nil).AnyTimes()
-	mockEscrowRepo.EXPECT().FindByOrderID(gomock.Any(), paymentEntity.OrderID.String()).Return(nil, errors.New("not found"))
+	mockEscrowRepo.EXPECT().FindByOrderID(gomock.Any(), paymentEntity.OrderID.String()).Return(nil, repository.ErrEscrowNotFound)
 	mockEscrowRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(errors.New("db insert failed"))
 
 	resp, execErr := uc.Execute(ctx, paymentEntity.ID.String())

@@ -7,6 +7,7 @@ import (
 
 	paymentusecase "Goshop/application/usecase/payment_usecase"
 	"Goshop/domain/entity"
+	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
 	"Goshop/infrastructure/payment"
 	mockrepo "Goshop/mocks/repository"
@@ -452,6 +453,7 @@ func TestCheckPaymentStatusUsecase_StatusChangedToSuccess(t *testing.T) {
 		Return(&payment.PaymentStatus{
 			ProviderRef: "TXN-123",
 			Status:      entity.PaymentStatusSuccess,
+			AmountCents: 50000,
 		}, nil)
 
 	mockPaymentRepo.EXPECT().
@@ -466,7 +468,7 @@ func TestCheckPaymentStatusUsecase_StatusChangedToSuccess(t *testing.T) {
 
 	mockEscrowRepo.EXPECT().
 		FindByOrderID(gomock.Any(), processingPayment.OrderID.String()).
-		Return(nil, errors.New("not found")).
+		Return(nil, repository.ErrEscrowNotFound).
 		AnyTimes()
 
 	// ResolveOnlineCommissionBps
@@ -585,6 +587,7 @@ func TestCheckPaymentStatusUsecase_OrderUpdateError(t *testing.T) {
 		Return(&payment.PaymentStatus{
 			ProviderRef: "TXN-123",
 			Status:      entity.PaymentStatusSuccess,
+			AmountCents: 50000,
 		}, nil)
 
 	mockPaymentRepo.EXPECT().
@@ -599,7 +602,7 @@ func TestCheckPaymentStatusUsecase_OrderUpdateError(t *testing.T) {
 
 	mockEscrowRepo.EXPECT().
 		FindByOrderID(gomock.Any(), processingPayment.OrderID.String()).
-		Return(nil, errors.New("not found")).
+		Return(nil, repository.ErrEscrowNotFound).
 		AnyTimes()
 
 	mockCommissionRateRepo.EXPECT().
