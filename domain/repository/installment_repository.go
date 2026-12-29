@@ -62,6 +62,7 @@ var (
 	ErrInstallmentEscrowAlreadyReleased = errors.New("installment escrow reservation already released")
 	// ErrInstallmentEscrowInsufficientHeld est retourné lorsque le montant détenu est insuffisant ou que le shop_id ne correspond pas.
 	ErrInstallmentEscrowInsufficientHeld = errors.New("installment escrow insufficient held amount")
+	ErrInstallmentEscrowNotFound = errors.New("installment escrow reservation not found for this order")
 )
 
 // InstallmentEscrowReservationRepository définit les opérations de persistance pour les réservations d'escrow liées aux paiements en tranches.
