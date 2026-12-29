@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+"strings"
 	"time"
 
 	installment_dto "Goshop/application/dto/installment_dto"
@@ -38,6 +39,10 @@ type GetMerchantDashboardUC interface {
 	Execute(ctx context.Context, shopID string) (*installment_dto.MerchantInstallmentDashboardResponse, []*installment_dto.InstallmentOrderSummary, error)
 }
 
+type ProcessInstallmentPaymentUC interface {
+	Execute(ctx context.Context, req installmentusecase.ProcessPaymentRequest) error
+}
+
 // ============================================================
 // HANDLER
 // ============================================================
@@ -48,6 +53,7 @@ type InstallmentHandler struct {
 	getInstallmentsUC      GetInstallmentsUC
 	releaseEscrowUC        ReleaseEscrowUC
 	getMerchantDashboardUC GetMerchantDashboardUC
+	processPaymentUC       ProcessInstallmentPaymentUC
 }
 
 func NewInstallmentHandler(
@@ -66,6 +72,11 @@ func NewInstallmentHandler(
 	}
 }
 
+func (h *InstallmentHandler) WithProcessInstallmentPaymentUC(uc ProcessInstallmentPaymentUC) *InstallmentHandler {
+	h.processPaymentUC = uc
+	return h
+}
+
 func (h *InstallmentHandler) RegisterRoutes(r chi.Router, collabRepo repository.ShopCollaboratorRepository, idempotency func(http.Handler) http.Handler) {
 	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionManageProducts), idempotency).Post("/products/{product_id}/installment-plan", middl.ErrorHandler(h.ConfigurePlan))
 	r.Get("/products/{product_id}/installment-plan", middl.ErrorHandler(h.GetPlan))
@@ -75,6 +86,7 @@ func (h *InstallmentHandler) RegisterRoutes(r chi.Router, collabRepo repository.
 
 	r.Get("/orders/{order_id}/installments", middl.ErrorHandler(h.GetInstallments))
 	r.With(middl.RequireShopOwner(), idempotency).Post("/orders/{order_id}/release-escrow", middl.ErrorHandler(h.ReleaseEscrow))
+	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionManageOrders), idempotency).Post("/orders/{order_id}/installments/pay", middl.ErrorHandler(h.PayInstallment))
 
 	// 🆕 v5.3.0 : Routes Dashboard Marchand
 	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionViewReports)).Get("/merchant/installments/dashboard", middl.ErrorHandler(h.GetMerchantDashboard))
@@ -282,6 +294,61 @@ func (h *InstallmentHandler) GetMerchantDashboard(w http.ResponseWriter, r *http
 		"success":   true,
 		"dashboard": dashboard,
 		"orders":    summaries,
+	})
+	return nil
+}
+// ============================================================
+// POST /api/orders/{order_id}/installments/pay
+// ============================================================
+func (h *InstallmentHandler) PayInstallment(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	logger := zerolog.Ctx(ctx)
+
+	if h.processPaymentUC == nil {
+		return utils.NewAppError("INSTALLMENT_PAYMENT_UNAVAILABLE", "Encaissement d'échéance indisponible", http.StatusServiceUnavailable)
+	}
+
+	orderID := chi.URLParam(r, "order_id")
+	if orderID == "" {
+		return utils.NewAppError("INVALID_ORDER_ID", "ID de commande manquant", http.StatusBadRequest)
+	}
+
+	shop, err := tenant.FromContext(ctx)
+	if err != nil || shop == nil {
+		return utils.NewAppError("UNAUTHORIZED", "Boutique non identifiée", http.StatusUnauthorized)
+	}
+
+	var body struct {
+		TrancheNum  int    `json:"tranche_num"`
+		PaymentRef  string `json:"payment_ref"`
+		AmountCents int64  `json:"amount_cents"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		logger.Error().Err(err).Msg("Invalid JSON payload for installment payment")
+		return utils.ErrInvalidPayload
+	}
+
+	paymentRef := strings.TrimSpace(body.PaymentRef)
+	if body.TrancheNum <= 0 || paymentRef == "" || body.AmountCents <= 0 {
+		return utils.NewAppError("INVALID_PAYLOAD", "tranche_num > 0, payment_ref non vide et amount_cents > 0 requis", http.StatusBadRequest)
+	}
+
+	if err := h.processPaymentUC.Execute(ctx, installmentusecase.ProcessPaymentRequest{
+		OrderID:     orderID,
+		TrancheNum:  body.TrancheNum,
+		PaymentRef:  paymentRef,
+		AmountCents: body.AmountCents,
+		ShopID:      shop.ID.String(),
+	}); err != nil {
+		logger.Error().Err(err).Str("order_id", orderID).Int("tranche_num", body.TrancheNum).Msg("Failed to process installment payment")
+		return utils.NewAppError("INSTALLMENT_PAYMENT_FAILED", err.Error(), http.StatusBadRequest)
+	}
+
+	utils.WriteJSON(w, http.StatusOK, map[string]interface{}{
+		"success":     true,
+		"order_id":    orderID,
+		"tranche_num": body.TrancheNum,
+		"payment_ref": paymentRef,
 	})
 	return nil
 }
