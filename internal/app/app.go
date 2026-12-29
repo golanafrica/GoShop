@@ -899,6 +899,9 @@ func (a *App) setupRouter() {
 	releaseEscrowFundsUC := installmentusecase.NewReleaseEscrowFundsUsecase(
 		txmanagerRepo, postgresOrderRepo, walletRepo, rateRepo,
 	).WithTxnRepo(walletTxnRepo).WithInstallmentRepo(orderInstallmentRepo).WithEscrowReservationRepo(installmentEscrowReservationRepo).WithUnitOfWork(txmanagerRepo)
+	processInstallmentPaymentUC := installmentusecase.NewProcessInstallmentPaymentUsecase(
+		txmanagerRepo, orderInstallmentRepo, walletRepo, postgresOrderRepo, notifService,
+	).WithUnitOfWork(txmanagerRepo).WithEscrowReservationRepo(installmentEscrowReservationRepo)
 
 	getMerchantDashboardUC := installmentusecase.NewGetMerchantDashboardUsecase(
 		postgresOrderRepo,
@@ -912,7 +915,7 @@ func (a *App) setupRouter() {
 		getInstallmentsUC,
 		releaseEscrowFundsUC,
 		getMerchantDashboardUC,
-	)
+	).WithProcessInstallmentPaymentUC(processInstallmentPaymentUC)
 	a.Logger.Info().Msg("✅ v5.3.0 Installment usecases & handler initialized (including merchant dashboard & reliability check)")
 
 	commissionSched := appscheduler.NewCommissionScheduler(
@@ -974,7 +977,7 @@ func (a *App) setupRouter() {
 		releaseEscrowFundsUC,
 		notifService,
 		a.Logger.Logger,
-	)
+	).WithShopRepo(shopRepo)
 	a.Logger.Info().Msg("✅ v5.2.0 Installment auto-release scheduler initialized (with notifications)")
 
 	walletGraceExpirySched := appscheduler.NewWalletGraceExpiryScheduler(
