@@ -556,6 +556,44 @@ func (r *OrderPostgresInfra) UpdateStatus(ctx context.Context, orderID uuid.UUID
 	return nil
 }
 
+// UpdateStatusIfCurrent met à jour le statut seulement si le statut courant figure dans allowedCurrentStatuses
+func (r *OrderPostgresInfra) UpdateStatusIfCurrent(ctx context.Context, orderID uuid.UUID, newStatus string, allowedCurrentStatuses ...string) error {
+	if len(allowedCurrentStatuses) == 0 {
+		return fmt.Errorf("allowedCurrentStatuses is required")
+	}
+
+	shopID, err := r.getShopID(ctx)
+	if err != nil {
+		return err
+	}
+
+	placeholders := ""
+	args := []interface{}{newStatus, orderID.String(), shopID}
+	for i, status := range allowedCurrentStatuses {
+		if i > 0 {
+			placeholders += ", "
+		}
+		placeholders += fmt.Sprintf("$%d", 4+i)
+		args = append(args, status)
+	}
+
+	query := fmt.Sprintf(`UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3 AND status IN (%s)`, placeholders)
+	result, err := r.execContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("update order status: %w", err)
+	}
+
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update order status rows affected: %w", err)
+	}
+	if rows == 0 {
+		return repository.ErrOrderStatusConflict
+	}
+
+	return nil
+}
+
 // UpdateOrder met à jour TOUS les champs de la commande (workflow cash)
 func (or *OrderPostgresInfra) UpdateOrder(ctx context.Context, order *entity.Order) error {
 	shopID, err := or.getShopID(ctx)
@@ -598,6 +636,70 @@ func (or *OrderPostgresInfra) UpdateOrder(ctx context.Context, order *entity.Ord
 	rows, _ := result.RowsAffected()
 	if rows == 0 {
 		return fmt.Errorf("order %s not found", order.ID)
+	}
+
+	return nil
+}
+
+// UpdateOrderIfStatus met à jour la commande seulement si son statut courant figure dans expectedStatuses
+func (or *OrderPostgresInfra) UpdateOrderIfStatus(ctx context.Context, order *entity.Order, expectedStatuses ...entity.OrderStatus) error {
+	if len(expectedStatuses) == 0 {
+		return fmt.Errorf("expectedStatuses is required")
+	}
+
+	shopID, err := or.getShopID(ctx)
+	if err != nil {
+		return err
+	}
+
+	placeholders := ""
+	args := []interface{}{
+		order.Status,
+		order.PaymentMethod,
+		order.AcceptedAt,
+		order.RejectedAt,
+		order.DeliveredAt,
+		order.CancelledAt,
+		order.DeliveryNotes,
+		order.AmountReceivedCents,
+		order.ReservedUntil,
+		order.ID,
+		shopID,
+	}
+	for i, status := range expectedStatuses {
+		if i > 0 {
+			placeholders += ", "
+		}
+		placeholders += fmt.Sprintf("$%d", 12+i)
+		args = append(args, status)
+	}
+
+	query := fmt.Sprintf(`
+		UPDATE orders SET
+			status = $1,
+			payment_method = $2,
+			accepted_at = $3,
+			rejected_at = $4,
+			delivered_at = $5,
+			cancelled_at = $6,
+			delivery_notes = $7,
+			amount_received_cents = $8,
+			reserved_until = $9,
+			updated_at = NOW()
+		WHERE id = $10 AND shop_id = $11 AND status IN (%s)
+	`, placeholders)
+
+	result, err := or.execContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("update order: %w", err)
+	}
+
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update order rows affected: %w", err)
+	}
+	if rows == 0 {
+		return repository.ErrOrderStatusConflict
 	}
 
 	return nil
