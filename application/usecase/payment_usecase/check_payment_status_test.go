@@ -587,6 +587,7 @@ func TestCheckPaymentStatusUsecase_OrderUpdateError(t *testing.T) {
 		Return(&payment.PaymentStatus{
 			ProviderRef: "TXN-123",
 			Status:      entity.PaymentStatusSuccess,
+			AmountCents: 50000,
 		}, nil)
 
 	mockPaymentRepo.EXPECT().
@@ -601,7 +602,7 @@ func TestCheckPaymentStatusUsecase_OrderUpdateError(t *testing.T) {
 
 	mockEscrowRepo.EXPECT().
 		FindByOrderID(gomock.Any(), processingPayment.OrderID.String()).
-		Return(nil, errors.New("not found")).
+		Return(nil, repository.ErrEscrowNotFound).
 		AnyTimes()
 
 	mockCommissionRateRepo.EXPECT().
