@@ -130,7 +130,7 @@ func TestV621_InstallmentEscrowReservation_FailClosedConcurrencyAndChecks(t *tes
 			errs[idx] = e
 			if e == nil {
 				okCount.Add(1)
-			} else if errors.Is(e, repository.ErrInstallmentEscrowNotFound) {
+			} else if errors.Is(e, repository.ErrInstallmentEscrowAlreadyReleased) {
 				notFoundCount.Add(1)
 			}
 		}(i)
@@ -139,7 +139,7 @@ func TestV621_InstallmentEscrowReservation_FailClosedConcurrencyAndChecks(t *tes
 	wg.Wait()
 
 	require.Equal(t, int64(1), okCount.Load(), "expected exactly 1 success, errs=%v", errs)
-	require.Equal(t, int64(1), notFoundCount.Load(), "expected exactly 1 ErrInstallmentEscrowNotFound, errs=%v", errs)
+	require.Equal(t, int64(1), notFoundCount.Load(), "expected exactly 1 ErrInstallmentEscrowAlreadyReleased, errs=%v", errs)
 
 	var status string
 	var releasedCents int64
@@ -183,7 +183,7 @@ func TestV621_PaymentCommissionGuardAndVersionOCC(t *testing.T) {
 		Status:           entity.PaymentStatusSuccess,
 		AmountCents:      10000,
 		Currency:         "XOF",
-		Provider:         "test",
+		Provider:         "yengapay",
 		CommissionStatus: "pending",
 		ReferenceType:    &refType,
 		ReferenceID:      &refID,
@@ -214,7 +214,7 @@ func TestV621_PaymentCommissionGuardAndVersionOCC(t *testing.T) {
 		Status:           entity.PaymentStatusPending,
 		AmountCents:      5000,
 		Currency:         "XOF",
-		Provider:         "test",
+		Provider:         "yengapay",
 		CommissionStatus: "pending",
 		ReferenceType:    &refType,
 		ReferenceID:      &refID,
@@ -324,7 +324,7 @@ func TestV621_UserSessionRevokeActiveAtomic(t *testing.T) {
 			device_info, ip_address, last_activity, created_at, expires_at, is_active
 		) VALUES (
 			$1, $2, $3, $4,
-			'v621-device', '127.0.0.1', NOW(), NOW(), NOW() + INTERVAL '1 hour', true
+			'{"browser":"test"}', '127.0.0.1', NOW(), NOW(), NOW() + INTERVAL '1 hour', true
 		)
 	`, uuid.NewString(), fx.userID, sessionTokenHash, sessionID)
 	require.NoError(t, err)
@@ -379,7 +379,7 @@ func TestV621_UserSessionRevokeActiveAtomic(t *testing.T) {
 			device_info, ip_address, last_activity, created_at, expires_at, is_active
 		) VALUES (
 			$1, $2, $3, $4,
-			'v621-device-exp', '127.0.0.1', NOW(), NOW(), NOW() - INTERVAL '1 hour', true
+			'{"browser":"test-exp"}', '127.0.0.1', NOW(), NOW(), NOW() - INTERVAL '1 hour', true
 		)
 	`, uuid.NewString(), fx.userID, "hash-"+uuid.NewString(), expiredSessionID)
 	require.NoError(t, err)
