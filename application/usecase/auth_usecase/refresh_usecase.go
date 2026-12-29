@@ -3,12 +3,15 @@ package authusecase
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"reflect"
 	"time"
 
 	"Goshop/config/setupLogging"
 	authentity "Goshop/domain/auth_entity"
 	"Goshop/domain/entity"
+	userentity "Goshop/domain/entity/user_entity"
 	"Goshop/domain/repository"
 	authrepository "Goshop/domain/repository/auth_repository"
 	"Goshop/interfaces/utils"
@@ -16,10 +19,15 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/rs/zerolog"
 )
+type RefreshUserFinder interface {
+	FindUserByID(id string) (*userentity.UserEntity, error)
+}
+
 
 type RefreshUsecase struct {
 	repo               authrepository.RefreshSessionRepository
 	sessionRepo        repository.UserSessionRepository
+	userRepo RefreshUserFinder
 	txManager          repository.TxManager
 	uow                repository.UnitOfWork
 	validateToken      func(string) (jwt.MapClaims, error)
@@ -68,6 +76,19 @@ func (uc *RefreshUsecase) WithUnitOfWork(uow repository.UnitOfWork) *RefreshUsec
 	uc.uow = uow
 	return uc
 }
+
+func (uc *RefreshUsecase) WithUserRepository(userRepo RefreshUserFinder) *RefreshUsecase {
+	uc.userRepo = userRepo
+	return uc
+}
+func (uc *RefreshUsecase) revokeOldUserSession(ctx context.Context, sessionID, userID string) error {
+	if atomicRevoker, ok := uc.sessionRepo.(repository.AtomicUserSessionRevoker); ok {
+		return atomicRevoker.RevokeActiveSession(ctx, sessionID, userID)
+	}
+	return uc.sessionRepo.RevokeSession(ctx, sessionID, userID)
+}
+
+
 
 func (uc *RefreshUsecase) WithAccessTokenGeneratorWithSession(fn func(userID, role, sessionID string) (string, error)) *RefreshUsecase {
 	uc.generateAccessWithSession = fn
@@ -131,7 +152,23 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 			return "", "", errors.New("refresh token subject mismatch")
 		}
 	}
+	if uc.userRepo != nil {
+		user, err := uc.userRepo.FindUserByID(sub)
+		if err != nil {
+			return "", "", fmt.Errorf("refresh user lookup failed: %w", err)
+		}
+		if user == nil {
+			return "", "", errors.New("user not found")
+		}
+		if err := user.CanLogin(); err != nil {
+			return "", "", fmt.Errorf("refresh user not allowed: %w", err)
+		}
+		if strings.TrimSpace(user.Role) != "" {
+			role = user.Role
+		}
+	}
 
+	
 	// 🆕 PR-B : Générer les tokens AVANT la transaction
 	newJti := uc.newJTI()
 	var access string; if uc.generateAccessWithSession != nil { access, err = uc.generateAccessWithSession(sub, role, newJti) } else { access, err = uc.generateAccess(sub, role) }
@@ -175,7 +212,7 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 				if revokeErr := ctxRepo.RevokeContext(txCtx, jti); revokeErr != nil {
 					return revokeErr
 				}
-				if createErr := ctxRepo.CreateContext(txCtx, newSession); createErr != nil { return createErr }; if sessionAware { if createErr := uc.sessionRepo.Create(txCtx, newUserSession); createErr != nil { return createErr }; if revokeErr := uc.sessionRepo.RevokeSession(txCtx, jti, sub); revokeErr != nil { return revokeErr } }; return nil
+				if createErr := ctxRepo.CreateContext(txCtx, newSession); createErr != nil { return createErr }; if sessionAware { if revokeErr := uc.revokeOldUserSession(txCtx, jti, sub); revokeErr != nil { return revokeErr }; if createErr := uc.sessionRepo.Create(txCtx, newUserSession); createErr != nil { return createErr } }; return nil
 			}); err != nil {
 				return "", "", err
 			}
@@ -211,14 +248,14 @@ func (uc *RefreshUsecase) Execute(ctx context.Context, oldRefreshToken string) (
 	}
 
 	if sessionAware {
+		if err = uc.revokeOldUserSession(ctx, jti, sub); err != nil {
+			txErr = err
+			logger.Error().Err(err).Msg("Failed to revoke old user session")
+			return "", "", utils.ErrInternalServer
+		}
 		if err = uc.sessionRepo.Create(ctx, newUserSession); err != nil {
 			txErr = err
 			logger.Error().Err(err).Msg("Failed to create new user session")
-			return "", "", utils.ErrInternalServer
-		}
-		if err = uc.sessionRepo.RevokeSession(ctx, jti, sub); err != nil {
-			txErr = err
-			logger.Error().Err(err).Msg("Failed to revoke old user session")
 			return "", "", utils.ErrInternalServer
 		}
 	}
