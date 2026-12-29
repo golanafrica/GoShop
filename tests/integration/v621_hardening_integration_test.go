@@ -70,8 +70,8 @@ func setupV621ShopFixture(t *testing.T) v621ShopFixture {
 	require.NoError(t, err)
 
 	_, err = sharedDB.Exec(`
-		INSERT INTO products (id, shop_id, name, price_cents, stock, is_active, created_at, updated_at)
-		VALUES ($1, $2, $3, 10000, 10, true, NOW(), NOW())
+		INSERT INTO products (id, shop_id, name, price_cents, stock, created_at, updated_at)
+		VALUES ($1, $2, $3, 10000, 10, NOW(), NOW())
 	`, productID, shopID, "V621 Test Product")
 	require.NoError(t, err)
 
