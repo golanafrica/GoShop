@@ -175,7 +175,7 @@ func (uc *AcceptOrderUsecase) restoreStock(ctx context.Context, productRepo repo
 	logger := zerolog.Ctx(ctx)
 	logger.Info().Str("order_id", order.ID).Int("items_count", len(order.Items)).Msg("Restoring stock for expired order")
 
-	sortedItems := make([]entity.OrderItem, len(order.Items))
+	sortedItems := make([]*entity.OrderItem, len(order.Items))
 	copy(sortedItems, order.Items)
 	sort.Slice(sortedItems, func(i, j int) bool {
 		return sortedItems[i].ProductID < sortedItems[j].ProductID
