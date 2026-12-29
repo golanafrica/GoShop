@@ -9,10 +9,15 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/service"
+	"Goshop/domain/tenant"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 )
+type InstallmentShopLister interface {
+	FindAllShopsAdmin(ctx context.Context, filters *repository.ShopAdminFilters) ([]*entity.Shop, int, error)
+}
+
 
 type InstallmentAutoReleaseScheduler struct {
 	orderRepo       repository.OrderRepository
@@ -21,6 +26,7 @@ type InstallmentAutoReleaseScheduler struct {
 	releaseEscrowUC *installmentusecase.ReleaseEscrowFundsUsecase
 	notifService    service.NotificationService
 	logger          zerolog.Logger
+	shopRepo        InstallmentShopLister
 }
 
 func NewInstallmentAutoReleaseScheduler(
@@ -40,8 +46,51 @@ func NewInstallmentAutoReleaseScheduler(
 		logger:          logger,
 	}
 }
+func (s *InstallmentAutoReleaseScheduler) WithShopRepo(shopRepo InstallmentShopLister) *InstallmentAutoReleaseScheduler {
+	s.shopRepo = shopRepo
+	return s
+}
 
 func (s *InstallmentAutoReleaseScheduler) RunAutoRelease(ctx context.Context) error {
+	if _, err := tenant.FromContext(ctx); err == nil {
+		return s.runAutoReleaseForTenant(ctx)
+	}
+	if s.shopRepo == nil {
+		return s.runAutoReleaseForTenant(ctx)
+	}
+
+	limit := 100
+	offset := 0
+	isActive := true
+	for {
+		shops, total, err := s.shopRepo.FindAllShopsAdmin(ctx, &repository.ShopAdminFilters{
+			IsActive: &isActive,
+			Limit:    limit,
+			Offset:   offset,
+		})
+		if err != nil {
+			s.logger.Error().Err(err).Int("offset", offset).Msg("Failed to list active shops for installment auto-release")
+			return err
+		}
+
+		for _, shop := range shops {
+			shopCtx := tenant.WithTenant(ctx, shop)
+			if err := s.runAutoReleaseForTenant(shopCtx); err != nil {
+				s.logger.Error().Err(err).Str("shop_id", shop.ID.String()).Msg("Installment auto-release failed for shop")
+			}
+		}
+
+		if len(shops) == 0 || offset+len(shops) >= total {
+			break
+		}
+		offset += len(shops)
+	}
+
+	return nil
+}
+
+
+func (s *InstallmentAutoReleaseScheduler) runAutoReleaseForTenant(ctx context.Context) error {
 	startTime := time.Now()
 	s.logger.Info().Time("started_at", startTime).Msg("🚀 Starting installment auto-release check")
 
