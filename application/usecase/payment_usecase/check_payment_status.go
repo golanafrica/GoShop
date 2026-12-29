@@ -2,6 +2,7 @@ package paymentusecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -123,7 +124,7 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 				if status.Status != paymentEntity.Status {
 					switch status.Status {
 					case entity.PaymentStatusSuccess:
-						if paymentEntity.AmountCents > 0 && status.AmountCents > 0 && status.AmountCents != paymentEntity.AmountCents {
+						if paymentEntity.AmountCents > 0 && (status.AmountCents <= 0 || status.AmountCents != paymentEntity.AmountCents) {
 							logger.Error().
 								Int64("expected_cents", paymentEntity.AmountCents).
 								Int64("received_cents", status.AmountCents).
@@ -162,11 +163,14 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 							}
 						}
 					}
-				} else if channelChanged || (paymentEntity.ProviderRef != nil && *paymentEntity.ProviderRef == lookupKey && lookupKey == paymentEntity.ID.String()) {
+				} else if providerRefRecovered := paymentEntity.ProviderRef != nil && *paymentEntity.ProviderRef == lookupKey && lookupKey == paymentEntity.ID.String(); channelChanged || providerRefRecovered {
 					// Déjà success : MSISDN / source viennent d'arriver → persister
 					// OU on vient de récupérer le provider_ref via merchant reference
 					if err := uc.paymentRepo.Update(ctx, paymentEntity); err != nil {
 						logger.Error().Err(err).Msg("Failed to persist pay-in channel or recovered provider_ref")
+						if providerRefRecovered {
+							return nil, fmt.Errorf("failed to persist recovered provider_ref: %w", err)
+						}
 					} else {
 						if channelChanged {
 							logger.Info().Str("payment_id", paymentID).Msg("Pay-in channel persisted on already-success payment")
@@ -216,6 +220,9 @@ func (uc *CheckPaymentStatusUsecase) ensureEscrowOnSuccess(
 			return updateErr
 		}
 		return nil
+	} else if !errors.Is(err, repository.ErrEscrowNotFound) {
+		logger.Error().Err(err).Str("order_id", orderIDStr).Msg("Failed to check existing escrow account")
+		return fmt.Errorf("failed to check existing escrow account: %w", err)
 	}
 
 	shopIDStr := paymentEntity.ShopID.String()
