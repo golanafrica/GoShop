@@ -15,7 +15,7 @@ import (
 	"Goshop/infrastructure/postgres/product"
 	"Goshop/infrastructure/postgres/shop"
 	usersession "Goshop/infrastructure/postgres/user_session"
-	"Goshop/infrastructure/tenant"
+	"Goshop/domain/tenant"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -173,18 +173,20 @@ func TestV621_InstallmentEscrowReservation_FailClosedConcurrencyAndChecks(t *tes
 func TestV621_PaymentCommissionGuardAndVersionOCC(t *testing.T) {
 	fx := setupV621ShopFixture(t)
 	paymentRepo := payment.NewPaymentRepositoryPostgres(sharedDB)
-
+	refType := "order"
+	refID := fx.orderID.String()
+	
 	p := &entity.Payment{
-		ID:               uuid.NewString(),
-		ShopID:           fx.shopID.String(),
-		OrderID:          fx.orderID.String(),
+		ID:               uuid.New(),
+		ShopID:           fx.shopID,
+		OrderID:          fx.orderID,
 		Status:           entity.PaymentStatusSuccess,
 		AmountCents:      10000,
 		Currency:         "XOF",
 		Provider:         "test",
 		CommissionStatus: "pending",
-		ReferenceType:    "order",
-		ReferenceID:      fx.orderID.String(),
+		ReferenceType:    &refType,
+		ReferenceID:      &refID,
 		Version:          1,
 	}
 	require.NoError(t, paymentRepo.Create(fx.ctx, p))
@@ -194,10 +196,10 @@ func TestV621_PaymentCommissionGuardAndVersionOCC(t *testing.T) {
 	require.Error(t, err)
 
 	// Transition pending -> collected succeeds
-	require.NoError(t, paymentRepo.UpdateCommissionStatus(fx.ctx, p.ID, "collected", 500))
+	require.NoError(t, paymentRepo.UpdateCommissionStatus(fx.ctx, p.ID.String(), "collected", 500))
 
 	// Transition collected -> failed fails and preserves 'collected'
-	require.Error(t, paymentRepo.UpdateCommissionStatus(fx.ctx, p.ID, "failed", 500))
+	require.Error(t, paymentRepo.UpdateCommissionStatus(fx.ctx, p.ID.String(), "failed", 500))
 
 	var commStatus string
 	err = sharedDB.QueryRow(`SELECT commission_status FROM payments WHERE id = $1`, p.ID).Scan(&commStatus)
@@ -206,20 +208,20 @@ func TestV621_PaymentCommissionGuardAndVersionOCC(t *testing.T) {
 
 	// Non-success payment: UpdateCommissionStatus must fail without modifying row
 	p2 := &entity.Payment{
-		ID:               uuid.NewString(),
-		ShopID:           fx.shopID.String(),
-		OrderID:          fx.orderID.String(),
+		ID:               uuid.New(),
+		ShopID:           fx.shopID,
+		OrderID:          fx.orderID,
 		Status:           entity.PaymentStatusPending,
 		AmountCents:      5000,
 		Currency:         "XOF",
 		Provider:         "test",
 		CommissionStatus: "pending",
-		ReferenceType:    "order",
-		ReferenceID:      fx.orderID.String(),
+		ReferenceType:    &refType,
+		ReferenceID:      &refID,
 		Version:          1,
 	}
 	require.NoError(t, paymentRepo.Create(fx.ctx, p2))
-	require.Error(t, paymentRepo.UpdateCommissionStatus(fx.ctx, p2.ID, "collected", 500))
+	require.Error(t, paymentRepo.UpdateCommissionStatus(fx.ctx, p2.ID.String(), "collected", 500))
 
 	err = sharedDB.QueryRow(`SELECT commission_status FROM payments WHERE id = $1`, p2.ID).Scan(&commStatus)
 	require.NoError(t, err)
