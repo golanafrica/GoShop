@@ -207,17 +207,22 @@ func TestV621_PaymentCommissionGuardAndVersionOCC(t *testing.T) {
 	require.Equal(t, "collected", commStatus)
 
 	// Non-success payment: UpdateCommissionStatus must fail without modifying row
+	orderID2 := uuid.New()
+	t.Cleanup(func() { _, _ = sharedDB.Exec("DELETE FROM payments WHERE order_id = $1", orderID2); _, _ = sharedDB.Exec("DELETE FROM orders WHERE id = $1", orderID2) })
+	_, err = sharedDB.Exec("INSERT INTO orders (id, customer_id, shop_id, total_cents, status, payment_method, created_at, updated_at) VALUES ($1, $2, $3, 5000, 'pending_confirmation', 'cash_on_delivery', NOW(), NOW())", orderID2, fx.customerID, fx.shopID)
+	require.NoError(t, err)
+	refID2 := orderID2.String()
 	p2 := &entity.Payment{
 		ID:               uuid.New(),
 		ShopID:           fx.shopID,
-		OrderID:          fx.orderID,
+		OrderID:          orderID2,
 		Status:           entity.PaymentStatusPending,
 		AmountCents:      5000,
 		Currency:         "XOF",
 		Provider:         "yenga_pay",
 		CommissionStatus: "pending",
 		ReferenceType:    &refType,
-		ReferenceID:      &refID,
+		ReferenceID:      &refID2,
 		Version:          1,
 	}
 	require.NoError(t, paymentRepo.Create(fx.ctx, p2))
