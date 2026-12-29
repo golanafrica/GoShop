@@ -191,6 +191,15 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 		walletRepoTx = withTX.WithTX(tx)
 	}
 
+	escrowReservationRepoTx := uc.escrowReservationRepo
+	if uc.escrowReservationRepo != nil {
+		if withTX, ok := interface{}(uc.escrowReservationRepo).(interface {
+			WithTX(tx repository.Tx) repository.InstallmentEscrowReservationRepository
+		}); ok {
+			escrowReservationRepoTx = withTX.WithTX(tx)
+		}
+	}
+
 	if uc.orderRepo != nil {
 		order, err := uc.orderRepo.FindByID(ctx, req.OrderID)
 		if err != nil {
@@ -248,12 +257,12 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 		return fmt.Errorf("échec de la mise à jour du portefeuille: %w", err)
 	}
 
-	if uc.escrowReservationRepo != nil {
+	if escrowReservationRepoTx != nil {
 		orderUUID, err := uuid.Parse(req.OrderID)
 		if err != nil {
 			return fmt.Errorf("order_id invalide: %w", err)
 		}
-		if err := uc.escrowReservationRepo.RecordHold(ctx, orderUUID, shopUUID, req.AmountCents); err != nil {
+		if err := escrowReservationRepoTx.RecordHold(ctx, orderUUID, shopUUID, req.AmountCents); err != nil {
 			return fmt.Errorf("échec de l'enregistrement de la réservation escrow: %w", err)
 		}
 	}

@@ -14,6 +14,7 @@ import (
 // InstallmentEscrowReservationRepository implémente repository.InstallmentEscrowReservationRepository avec PostgreSQL.
 type InstallmentEscrowReservationRepository struct {
 	db *sql.DB
+	tx repository.Tx
 }
 
 var _ repository.InstallmentEscrowReservationRepository = (*InstallmentEscrowReservationRepository)(nil)
@@ -23,7 +24,15 @@ func NewInstallmentEscrowReservationRepository(db *sql.DB) *InstallmentEscrowRes
 	return &InstallmentEscrowReservationRepository{db: db}
 }
 
+// WithTX retourne une copie du repository liée à la transaction fournie.
+func (r *InstallmentEscrowReservationRepository) WithTX(tx repository.Tx) repository.InstallmentEscrowReservationRepository {
+	return &InstallmentEscrowReservationRepository{db: r.db, tx: tx}
+}
+
 func (r *InstallmentEscrowReservationRepository) execContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if r.tx != nil {
+		return r.tx.ExecContext(ctx, query, args...)
+	}
 	if tx := postgres.TxFromContext(ctx); tx != nil {
 		return tx.ExecContext(ctx, query, args...)
 	}
@@ -31,6 +40,9 @@ func (r *InstallmentEscrowReservationRepository) execContext(ctx context.Context
 }
 
 func (r *InstallmentEscrowReservationRepository) queryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	if r.tx != nil {
+		return r.tx.QueryRowContext(ctx, query, args...)
+	}
 	if tx := postgres.TxFromContext(ctx); tx != nil {
 		return tx.QueryRowContext(ctx, query, args...)
 	}
@@ -39,6 +51,9 @@ func (r *InstallmentEscrowReservationRepository) queryRowContext(ctx context.Con
 
 // RecordHold enregistre ou incrémente le montant réservé en escrow pour une commande.
 func (r *InstallmentEscrowReservationRepository) RecordHold(ctx context.Context, orderID, shopID uuid.UUID, amountCents int64) error {
+	if amountCents <= 0 {
+		return fmt.Errorf("record installment escrow hold: amount must be positive, got %d", amountCents)
+	}
 	const query = `
 		INSERT INTO installment_escrow_reservations (order_id, shop_id, held_cents, status, created_at, updated_at)
 		VALUES ($1, $2, $3, 'held', NOW(), NOW())
@@ -64,13 +79,19 @@ func (r *InstallmentEscrowReservationRepository) RecordHold(ctx context.Context,
 
 // ClaimRelease réclame la libération de l'escrow pour une commande de manière atomique et idempotente.
 func (r *InstallmentEscrowReservationRepository) ClaimRelease(ctx context.Context, orderID, shopID uuid.UUID, amountCents int64) error {
+	if amountCents <= 0 {
+		return fmt.Errorf("claim installment escrow release: amount must be positive, got %d", amountCents)
+	}
 	const updateQuery = `
 		UPDATE installment_escrow_reservations
-		SET status = 'released', updated_at = NOW()
+		SET status = 'released',
+		    released_cents = $3,
+		    released_at = NOW(),
+		    updated_at = NOW()
 		WHERE order_id = $1
 		  AND shop_id = $2
 		  AND status = 'held'
-		  AND held_cents >= $3
+		  AND held_cents = $3
 	`
 	res, err := r.execContext(ctx, updateQuery, orderID, shopID, amountCents)
 	if err != nil {
@@ -98,31 +119,13 @@ func (r *InstallmentEscrowReservationRepository) ClaimRelease(ctx context.Contex
 		if existingStatus == "released" {
 			return repository.ErrInstallmentEscrowAlreadyReleased
 		}
-		if existingShopID != shopID || existingHeld < amountCents {
-			return repository.ErrInstallmentEscrowInsufficientHeld
+		if existingShopID != shopID || existingHeld != amountCents {
+			return fmt.Errorf("%w: order=%s held=%d required=%d", repository.ErrInstallmentEscrowInsufficientHeld, orderID, existingHeld, amountCents)
 		}
 		return repository.ErrInstallmentEscrowAlreadyReleased
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("diagnostic installment escrow reservation: %w", err)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: order=%s", repository.ErrInstallmentEscrowNotFound, orderID)
 	}
-
-	// Fallback pour les commandes pré-migration sans ligne de réservation existante
-	const fallbackQuery = `
-		INSERT INTO installment_escrow_reservations (order_id, shop_id, held_cents, status, created_at, updated_at)
-		VALUES ($1, $2, $3, 'released', NOW(), NOW())
-		ON CONFLICT (order_id) DO NOTHING
-	`
-	fallbackRes, err := r.execContext(ctx, fallbackQuery, orderID, shopID, amountCents)
-	if err != nil {
-		return fmt.Errorf("fallback claim installment escrow release: %w", err)
-	}
-	fallbackRows, err := fallbackRes.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("fallback claim installment escrow release rows affected: %w", err)
-	}
-	if fallbackRows != 1 {
-		return repository.ErrInstallmentEscrowAlreadyReleased
-	}
-	return nil
+	return fmt.Errorf("diagnostic installment escrow reservation: %w", err)
 }
