@@ -28,6 +28,13 @@ type p102ConditionalOrderRepo struct {
 	errToReturn       error
 }
 
+var _ repository.ConditionalOrderStatusUpdater = (*p102ConditionalOrderRepo)(nil)
+
+func (r *p102ConditionalOrderRepo) UpdateOrderIfStatus(_ context.Context, _ *entity.Order, _ ...entity.OrderStatus) error {
+	return nil
+}
+
+
 func (r *p102ConditionalOrderRepo) UpdateStatus(_ context.Context, _ uuid.UUID, _ string) error {
 	r.updateStatusCalls++
 	return nil
