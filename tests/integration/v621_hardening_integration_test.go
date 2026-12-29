@@ -243,7 +243,7 @@ func TestV621_PaymentCommissionGuardAndVersionOCC(t *testing.T) {
 	var versionAfter int
 	err = sharedDB.QueryRow(`SELECT version FROM payments WHERE id = $1`, p.ID).Scan(&versionAfter)
 	require.NoError(t, err)
-	require.Equal(t, loaded.Version+1, versionAfter)
+	require.EqualValues(t, loaded.Version+1, versionAfter)
 
 	err = paymentRepo.Update(fx.ctx, &copy2)
 	require.Error(t, err)
