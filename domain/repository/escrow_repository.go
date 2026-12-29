@@ -5,9 +5,12 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"Goshop/domain/entity"
 )
+
+var ErrEscrowNotFound = errors.New("escrow account not found")
 
 // ============================================================
 // ESCROW ACCOUNT REPOSITORY
