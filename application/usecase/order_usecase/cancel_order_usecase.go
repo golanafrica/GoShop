@@ -3,6 +3,7 @@ package orderusecase
 import (
 	"context"
 	"fmt"
+	"sort"
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
@@ -88,20 +89,8 @@ func (uc *CancelOrderUsecase) Execute(ctx context.Context, orderID string) (*ent
 					Str("original_status", originalStatus).
 					Msg("Restoring stock for cancelled cash order")
 
-				for _, item := range order.Items {
-					product, err := uc.productRepo.FindByID(txCtx, item.ProductID)
-					if err != nil {
-						return fmt.Errorf("failed to find product %s: %w", item.ProductID, err)
-					}
-					product.Stock += item.Quantity
-					if _, err = uc.productRepo.Update(txCtx, product); err != nil {
-						return fmt.Errorf("failed to update product %s: %w", item.ProductID, err)
-					}
-					logger.Info().
-						Str("product_id", item.ProductID).
-						Int("quantity_restored", item.Quantity).
-						Int("new_stock", product.Stock).
-						Msg("✅ Stock restored on cancellation")
+				if err := restoreCancelledOrderStock(txCtx, uc.productRepo, order.Items, logger); err != nil {
+					return err
 				}
 			} else {
 				logger.Debug().
@@ -167,20 +156,8 @@ func (uc *CancelOrderUsecase) Execute(ctx context.Context, orderID string) (*ent
 				Str("original_status", originalStatus).
 				Msg("Restoring stock for cancelled cash order")
 
-			for _, item := range order.Items {
-				product, err := productRepoTx.FindByID(ctx, item.ProductID)
-				if err != nil {
-					return nil, fmt.Errorf("failed to find product %s: %w", item.ProductID, err)
-				}
-				product.Stock += item.Quantity
-				if _, err = productRepoTx.Update(ctx, product); err != nil {
-					return nil, fmt.Errorf("failed to update product %s: %w", item.ProductID, err)
-				}
-				logger.Info().
-					Str("product_id", item.ProductID).
-					Int("quantity_restored", item.Quantity).
-					Int("new_stock", product.Stock).
-					Msg("✅ Stock restored on cancellation")
+			if err = restoreCancelledOrderStock(ctx, productRepoTx, order.Items, logger); err != nil {
+				return nil, err
 			}
 		} else {
 			logger.Debug().
@@ -203,4 +180,49 @@ func (uc *CancelOrderUsecase) Execute(ctx context.Context, orderID string) (*ent
 		Msg("Order cancelled successfully")
 
 	return order, nil
+}
+
+// restoreCancelledOrderStock restaure le stock des produits dans un ordre déterministe
+// (trié par ProductID croissant) afin d'éviter les deadlocks, en utilisant IncrementStockAtomic
+// lorsque le repository implémente repository.AtomicStockRestorerRepository.
+func restoreCancelledOrderStock(
+	ctx context.Context,
+	productRepo repository.ProductRepository,
+	items []*entity.OrderItem,
+	logger *zerolog.Logger,
+) error {
+	sortedItems := make([]*entity.OrderItem, len(items))
+	copy(sortedItems, items)
+	sort.Slice(sortedItems, func(i, j int) bool {
+		return sortedItems[i].ProductID < sortedItems[j].ProductID
+	})
+
+	restorer, hasAtomic := productRepo.(repository.AtomicStockRestorerRepository)
+	for _, item := range sortedItems {
+		var newStock int
+		var err error
+		if hasAtomic {
+			newStock, err = restorer.IncrementStockAtomic(ctx, item.ProductID, item.Quantity)
+			if err != nil {
+				return fmt.Errorf("failed to restore stock for product %s: %w", item.ProductID, err)
+			}
+		} else {
+			product, err := productRepo.FindByID(ctx, item.ProductID)
+			if err != nil {
+				return fmt.Errorf("failed to find product %s: %w", item.ProductID, err)
+			}
+			product.Stock += item.Quantity
+			if _, err = productRepo.Update(ctx, product); err != nil {
+				return fmt.Errorf("failed to update product %s: %w", item.ProductID, err)
+			}
+			newStock = product.Stock
+		}
+		logger.Info().
+			Str("product_id", item.ProductID).
+			Int("quantity_restored", item.Quantity).
+			Int("new_stock", newStock).
+			Msg("✅ Stock restored on cancellation")
+	}
+
+	return nil
 }
