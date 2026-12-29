@@ -429,7 +429,7 @@ func (a *App) setupRouter() {
 		time.Now,
 		uuid.NewString,
 		30*24*time.Hour,
-	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession)
+	).WithUnitOfWork(txmanagerRepo).WithAccessTokenGeneratorWithSession(utils.GenerateAccessTokenWithSession).WithUserRepository(postgresUserRepo)
 
 	createShopUsecase := shopusecase.NewCreateShopUsecase(shopRepo, shopCollabRepo)
 	listShopsUsecase := shopusecase.NewListShopsUsecase(shopRepo)
