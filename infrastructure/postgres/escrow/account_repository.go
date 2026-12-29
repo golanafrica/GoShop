@@ -95,7 +95,7 @@ func (r *EscrowAccountRepositoryInfrastructure) scanAccount(row *sql.Row) (*enti
 
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("escrow account not found")
+			return nil, repository.ErrEscrowNotFound
 		}
 		return nil, fmt.Errorf("failed to scan escrow account: %w", err)
 	}
@@ -513,7 +513,7 @@ func (r *EscrowAccountRepositoryInfrastructure) UpdateStatus(ctx context.Context
 
 	rows, _ := result.RowsAffected()
 	if rows == 0 {
-		return fmt.Errorf("escrow account not found")
+		return repository.ErrEscrowNotFound
 	}
 
 	return nil
