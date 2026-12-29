@@ -188,10 +188,10 @@ func (uc *CancelOrderUsecase) Execute(ctx context.Context, orderID string) (*ent
 func restoreCancelledOrderStock(
 	ctx context.Context,
 	productRepo repository.ProductRepository,
-	items []entity.OrderItem,
+	items []*entity.OrderItem,
 	logger *zerolog.Logger,
 ) error {
-	sortedItems := make([]entity.OrderItem, len(items))
+	sortedItems := make([]*entity.OrderItem, len(items))
 	copy(sortedItems, items)
 	sort.Slice(sortedItems, func(i, j int) bool {
 		return sortedItems[i].ProductID < sortedItems[j].ProductID
