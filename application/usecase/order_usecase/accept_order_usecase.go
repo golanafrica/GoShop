@@ -3,6 +3,7 @@ package orderusecase
 import (
 	"context"
 	"fmt"
+	"sort"
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
@@ -174,16 +175,33 @@ func (uc *AcceptOrderUsecase) restoreStock(ctx context.Context, productRepo repo
 	logger := zerolog.Ctx(ctx)
 	logger.Info().Str("order_id", order.ID).Int("items_count", len(order.Items)).Msg("Restoring stock for expired order")
 
-	for _, item := range order.Items {
-		product, err := productRepo.FindByID(ctx, item.ProductID)
-		if err != nil {
-			return fmt.Errorf("failed to find product %s: %w", item.ProductID, err)
+	sortedItems := make([]entity.OrderItem, len(order.Items))
+	copy(sortedItems, order.Items)
+	sort.Slice(sortedItems, func(i, j int) bool {
+		return sortedItems[i].ProductID < sortedItems[j].ProductID
+	})
+
+	restorer, hasAtomic := productRepo.(repository.AtomicStockRestorerRepository)
+	for _, item := range sortedItems {
+		var newStock int
+		var err error
+		if hasAtomic {
+			newStock, err = restorer.IncrementStockAtomic(ctx, item.ProductID, item.Quantity)
+			if err != nil {
+				return fmt.Errorf("failed to restore stock for product %s: %w", item.ProductID, err)
+			}
+		} else {
+			product, err := productRepo.FindByID(ctx, item.ProductID)
+			if err != nil {
+				return fmt.Errorf("failed to find product %s: %w", item.ProductID, err)
+			}
+			product.Stock += item.Quantity
+			if _, err = productRepo.Update(ctx, product); err != nil {
+				return fmt.Errorf("failed to update product %s: %w", item.ProductID, err)
+			}
+			newStock = product.Stock
 		}
-		product.Stock += item.Quantity
-		if _, err = productRepo.Update(ctx, product); err != nil {
-			return fmt.Errorf("failed to update product %s: %w", item.ProductID, err)
-		}
-		logger.Info().Str("product_id", item.ProductID).Int("quantity_restored", item.Quantity).Int("new_stock", product.Stock).Msg("✅ Stock restored on expiration")
+		logger.Info().Str("product_id", item.ProductID).Int("quantity_restored", item.Quantity).Int("new_stock", newStock).Msg("✅ Stock restored on expiration")
 	}
 	return nil
 }
