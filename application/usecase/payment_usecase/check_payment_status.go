@@ -123,6 +123,13 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 				if status.Status != paymentEntity.Status {
 					switch status.Status {
 					case entity.PaymentStatusSuccess:
+						if paymentEntity.AmountCents > 0 && status.AmountCents > 0 && status.AmountCents != paymentEntity.AmountCents {
+							logger.Error().
+								Int64("expected_cents", paymentEntity.AmountCents).
+								Int64("received_cents", status.AmountCents).
+								Msg("BLOCKED: provider polling amount mismatch")
+							return nil, fmt.Errorf("payment amount mismatch: expected %d cents, got %d cents", paymentEntity.AmountCents, status.AmountCents)
+						}
 						if err := paymentEntity.MarkSuccess(*paymentEntity.ProviderRef); err == nil {
 							_ = ApplyPayInChannelFromStatus(paymentEntity, status, logger)
 
@@ -151,6 +158,7 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 						if err := paymentEntity.MarkFailed(status.FailureReason); err == nil {
 							if err := uc.paymentRepo.Update(ctx, paymentEntity); err != nil {
 								logger.Error().Err(err).Msg("Failed to persist payment after provider failed")
+								return nil, fmt.Errorf("failed to persist payment status: %w", err)
 							}
 						}
 					}

@@ -149,7 +149,7 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 	finalizedInTx := false
 	if completeResp.Status == "DONE" {
 		// 🛡️ PR 4 AUDIT : Marquer le succès D'ABORD.
-		if completeResp.Amount > 0 && paymentEntity.AmountCents > 0 && int64(completeResp.Amount)*100 != paymentEntity.AmountCents {
+		if paymentEntity.AmountCents > 0 && (completeResp.Amount <= 0 || int64(completeResp.Amount)*100 != paymentEntity.AmountCents) {
 			return nil, fmt.Errorf("payment amount mismatch: expected %d cents, got %d cents", paymentEntity.AmountCents, int64(completeResp.Amount)*100)
 		}
 		if paymentEntity.Metadata == nil {

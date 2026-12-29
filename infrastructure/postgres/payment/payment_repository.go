@@ -642,7 +642,7 @@ func (r *PaymentRepositoryPostgres) UpdateCommissionStatus(
             commission_collected_at = CASE WHEN $1 = 'collected' THEN NOW() ELSE commission_collected_at END,
             version = version + 1,
             updated_at = NOW()
-        WHERE id = $3 AND ($1 <> 'collected' OR commission_status IS NULL OR commission_status = 'pending')
+        WHERE id = $3 AND status = 'success' AND (commission_status IS NULL OR commission_status = 'pending')
     `
 	res, err := r.execContext(ctx, query, status, commissionCents, paymentID)
 	if err != nil {

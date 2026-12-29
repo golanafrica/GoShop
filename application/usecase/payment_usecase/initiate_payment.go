@@ -137,7 +137,7 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 	newPayment.Metadata = make(map[string]interface{})
 	if req.Metadata != nil {
 		for k, v := range req.Metadata {
-			if k == "otp" || k == "pin" {
+			switch k { case "otp", "pin", "escrow_created", "escrow_id", "provider_intent_id", "provider_transaction_id", "pay_in_channel", "commission_status", "commission_cents", "refunded_amount_cents", "webhook_external_id":
 				continue
 			}
 			newPayment.Metadata[k] = v
