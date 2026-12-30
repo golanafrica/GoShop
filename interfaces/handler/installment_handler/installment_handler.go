@@ -3,6 +3,7 @@ package installmenthandler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -54,6 +55,7 @@ type InstallmentHandler struct {
 	releaseEscrowUC        ReleaseEscrowUC
 	getMerchantDashboardUC GetMerchantDashboardUC
 	processPaymentUC       ProcessInstallmentPaymentUC
+	initiateInstallmentPaymentUC *installmentusecase.InitiateInstallmentPaymentUsecase
 }
 
 func NewInstallmentHandler(
@@ -77,6 +79,11 @@ func (h *InstallmentHandler) WithProcessInstallmentPaymentUC(uc ProcessInstallme
 	return h
 }
 
+func (h *InstallmentHandler) WithInitiateInstallmentPaymentUC(uc *installmentusecase.InitiateInstallmentPaymentUsecase) *InstallmentHandler {
+	h.initiateInstallmentPaymentUC = uc
+	return h
+}
+
 func (h *InstallmentHandler) RegisterRoutes(r chi.Router, collabRepo repository.ShopCollaboratorRepository, idempotency func(http.Handler) http.Handler) {
 	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionManageProducts), idempotency).Post("/products/{product_id}/installment-plan", middl.ErrorHandler(h.ConfigurePlan))
 	r.Get("/products/{product_id}/installment-plan", middl.ErrorHandler(h.GetPlan))
@@ -87,7 +94,7 @@ func (h *InstallmentHandler) RegisterRoutes(r chi.Router, collabRepo repository.
 	r.Get("/orders/{order_id}/installments", middl.ErrorHandler(h.GetInstallments))
 	r.With(middl.RequireShopOwner(), idempotency).Post("/orders/{order_id}/release-escrow", middl.ErrorHandler(h.ReleaseEscrow))
 	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionManageOrders), idempotency).Post("/orders/{order_id}/installments/pay", middl.ErrorHandler(h.PayInstallment))
-
+	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionManageOrders), idempotency).Post("/orders/{order_id}/installments/initiate", middl.ErrorHandler(h.InitiateInstallmentPayment))
 	// 🆕 v5.3.0 : Routes Dashboard Marchand
 	r.With(middl.RequireShopPermission(collabRepo, middl.ShopPermissionViewReports)).Get("/merchant/installments/dashboard", middl.ErrorHandler(h.GetMerchantDashboard))
 }
@@ -357,5 +364,76 @@ func (h *InstallmentHandler) PayInstallment(w http.ResponseWriter, r *http.Reque
 		"tranche_num": body.TrancheNum,
 		"payment_ref": paymentRef,
 	})
+	return nil
+}
+// ============================================================
+// POST /api/orders/{order_id}/installments/initiate
+// ============================================================
+func (h *InstallmentHandler) InitiateInstallmentPayment(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	logger := zerolog.Ctx(ctx)
+
+	if h.initiateInstallmentPaymentUC == nil {
+		return utils.NewAppError("INSTALLMENT_INITIATE_UNAVAILABLE", "Initiation de paiement d'échéance indisponible", http.StatusServiceUnavailable)
+	}
+
+	orderID := chi.URLParam(r, "order_id")
+	if orderID == "" {
+		return utils.NewAppError("INVALID_ORDER_ID", "ID de commande manquant", http.StatusBadRequest)
+	}
+
+	shop, err := tenant.FromContext(ctx)
+	if err != nil || shop == nil {
+		return utils.NewAppError("UNAUTHORIZED", "Boutique non identifiée", http.StatusUnauthorized)
+	}
+
+	var body struct {
+		TrancheNum  int                    `json:"tranche_num"`
+		Provider    string                 `json:"provider"`
+		PhoneNumber string                 `json:"phone_number"`
+		CustomerRef string                 `json:"customer_ref"`
+		CallbackURL string                 `json:"callback_url"`
+		WebhookURL  string                 `json:"webhook_url"`
+		Metadata    map[string]interface{} `json:"metadata"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		logger.Error().Err(err).Msg("Invalid JSON payload for installment payment initiation")
+		return utils.ErrInvalidPayload
+	}
+
+	provider := strings.TrimSpace(body.Provider)
+	if body.TrancheNum <= 0 || provider == "" {
+		return utils.NewAppError("INVALID_PAYLOAD", "tranche_num > 0 et provider non vide requis", http.StatusBadRequest)
+	}
+
+	metadata := make(map[string]interface{}, len(body.Metadata)+2)
+	for k, v := range body.Metadata {
+		metadata[k] = v
+	}
+	if ref := strings.TrimSpace(body.CustomerRef); ref != "" {
+		metadata["customer_ref"] = ref
+	}
+	if wh := strings.TrimSpace(body.WebhookURL); wh != "" {
+		metadata["webhook_url"] = wh
+	}
+
+	resp, err := h.initiateInstallmentPaymentUC.Execute(ctx, installmentusecase.InitiateInstallmentPaymentRequest{
+		ShopID:      shop.ID.String(),
+		OrderID:     orderID,
+		TrancheNum:  body.TrancheNum,
+		Provider:    entity.PaymentProvider(provider),
+		PhoneNumber: strings.TrimSpace(body.PhoneNumber),
+		CallbackURL: strings.TrimSpace(body.CallbackURL),
+		Metadata:    metadata,
+	})
+	if err != nil {
+		logger.Error().Err(err).Str("order_id", orderID).Int("tranche_num", body.TrancheNum).Msg("Failed to initiate installment payment")
+		if errors.Is(err, installmentusecase.ErrInstallmentPaymentInProgress) {
+			return utils.NewAppError("INSTALLMENT_PAYMENT_IN_PROGRESS", err.Error(), http.StatusConflict)
+		}
+		return utils.NewAppError("INSTALLMENT_INITIATE_FAILED", err.Error(), http.StatusBadRequest)
+	}
+
+	utils.WriteJSON(w, http.StatusCreated, resp)
 	return nil
 }
