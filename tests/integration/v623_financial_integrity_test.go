@@ -298,7 +298,7 @@ func TestV623_InstallmentProofAndLedgerReconciliation(t *testing.T) {
 	require.Equal(t, int64(10000), totalSalesCents)
 
 	var saleCreditCount int
-	require.NoError(t, sharedDB.QueryRow(`SELECT COUNT(*) FROM wallet_transactions WHERE shop_id = $1 AND type = 'sale_credit'`, fx.shopID).Scan(&saleCreditCount))
+	require.NoError(t, sharedDB.QueryRow(`SELECT COUNT(*) FROM wallet_transactions WHERE shop_id = $1 AND transaction_type = 'sale_credit'`, fx.shopID).Scan(&saleCreditCount))
 	require.Equal(t, 2, saleCreditCount)
 
 	// Libération escrow
@@ -423,7 +423,7 @@ func TestV623_ReleaseBlockedByDisputeOrRefundInTransaction(t *testing.T) {
 			INSERT INTO disputes (
 				id, order_id, shop_id, payment_id, initiator_id, initiator_role,
 				reason, status, resolution_notes, created_at, updated_at
-			) VALUES ($1, $2, $3, $4, $5, 'customer', 'item_not_received', 'open', '', NOW(), NOW())
+			) VALUES ($1, $2, $3, $4, $5, 'customer', 'item_not_received', 'pending', '', NOW(), NOW())
 		`, uuid.New(), fx.orderID, fx.shopID, firstPaymentID, fx.customerID)
 		require.NoError(t, err)
 
