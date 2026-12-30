@@ -22,7 +22,7 @@ func validateProviderAmountAndCurrency(paymentEntity *entity.Payment, receivedAm
 
 func confirmOrderConditionally(ctx context.Context, orderRepo repository.OrderRepository, order *entity.Order) error {
 	if updater, ok := orderRepo.(repository.ConditionalOrderStatusUpdater); ok {
-		return updater.UpdateOrderIfStatus(ctx, order, string(entity.OrderStatusPending), string(entity.OrderStatusPendingConfirmation))
+		return updater.UpdateOrderIfStatus(ctx, order, entity.OrderStatusPending, entity.OrderStatusPendingConfirmation)
 	}
 	return orderRepo.UpdateOrder(ctx, order)
 }
