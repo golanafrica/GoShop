@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-"strings"
+	"strings"
 	"time"
 
 	installment_dto "Goshop/application/dto/installment_dto"
@@ -297,6 +297,7 @@ func (h *InstallmentHandler) GetMerchantDashboard(w http.ResponseWriter, r *http
 	})
 	return nil
 }
+
 // ============================================================
 // POST /api/orders/{order_id}/installments/pay
 // ============================================================
@@ -322,6 +323,9 @@ func (h *InstallmentHandler) PayInstallment(w http.ResponseWriter, r *http.Reque
 		TrancheNum  int    `json:"tranche_num"`
 		PaymentRef  string `json:"payment_ref"`
 		AmountCents int64  `json:"amount_cents"`
+		PaymentID   string `json:"payment_id"`
+		Provider    string `json:"provider"`
+		Currency    string `json:"currency"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		logger.Error().Err(err).Msg("Invalid JSON payload for installment payment")
@@ -339,6 +343,9 @@ func (h *InstallmentHandler) PayInstallment(w http.ResponseWriter, r *http.Reque
 		PaymentRef:  paymentRef,
 		AmountCents: body.AmountCents,
 		ShopID:      shop.ID.String(),
+		PaymentID:   strings.TrimSpace(body.PaymentID),
+		Provider:    strings.TrimSpace(body.Provider),
+		Currency:    strings.TrimSpace(body.Currency),
 	}); err != nil {
 		logger.Error().Err(err).Str("order_id", orderID).Int("tranche_num", body.TrancheNum).Msg("Failed to process installment payment")
 		return utils.NewAppError("INSTALLMENT_PAYMENT_FAILED", err.Error(), http.StatusBadRequest)

@@ -70,3 +70,26 @@ type InstallmentEscrowReservationRepository interface {
 	RecordHold(ctx context.Context, orderID, shopID uuid.UUID, amountCents int64) error
 	ClaimRelease(ctx context.Context, orderID, shopID uuid.UUID, amountCents int64) error
 }
+// ============================================================
+// INSTALLMENT PAYMENT ALLOCATION REPOSITORY
+// ============================================================
+
+var (
+	ErrInstallmentPaymentConflict      = errors.New("installment payment conflict: reference or amount mismatch")
+	ErrInstallmentPaymentProofRequired = errors.New("verified payment proof is required to credit installment")
+)
+
+type InstallmentPaymentAllocation struct {
+	InstallmentID uuid.UUID
+	OrderID       uuid.UUID
+	ShopID        uuid.UUID
+	PaymentID     uuid.UUID
+	Provider      string
+	ProviderRef   string
+	AmountCents   int64
+	Currency      string
+}
+
+type InstallmentPaymentAllocationRepository interface {
+	RecordAllocation(ctx context.Context, alloc InstallmentPaymentAllocation) error
+}
