@@ -906,6 +906,11 @@ func (a *App) setupRouter() {
 	processInstallmentPaymentUC := installmentusecase.NewProcessInstallmentPaymentUsecase(
 		txmanagerRepo, orderInstallmentRepo, walletRepo, postgresOrderRepo, notifService,
 	).WithUnitOfWork(txmanagerRepo).WithEscrowReservationRepo(installmentEscrowReservationRepo).WithPaymentRepo(paymentRepo).WithAllocationRepo(installmentPaymentAllocationRepo).WithRequirePaymentProof(true).WithTxnRepo(walletTxnRepo).WithRequireLedger(true)
+	initiateInstallmentPaymentUC := installmentusecase.NewInitiateInstallmentPaymentUsecase(
+		orderInstallmentRepo, postgresOrderRepo, paymentRepo, paymentRegistry, shopRepo,
+	).WithProcessInstallmentPaymentUC(processInstallmentPaymentUC)
+	processWebhookUC.WithInstallmentProcessor(processInstallmentPaymentUC)
+	checkPaymentStatusUC.WithInstallmentProcessor(processInstallmentPaymentUC)
 
 	getMerchantDashboardUC := installmentusecase.NewGetMerchantDashboardUsecase(
 		postgresOrderRepo,
@@ -919,7 +924,7 @@ func (a *App) setupRouter() {
 		getInstallmentsUC,
 		releaseEscrowFundsUC,
 		getMerchantDashboardUC,
-	).WithProcessInstallmentPaymentUC(processInstallmentPaymentUC)
+	).WithProcessInstallmentPaymentUC(processInstallmentPaymentUC).WithInitiateInstallmentPaymentUC(initiateInstallmentPaymentUC)
 	a.Logger.Info().Msg("✅ v5.3.0 Installment usecases & handler initialized (including merchant dashboard & reliability check)")
 
 	commissionSched := appscheduler.NewCommissionScheduler(
