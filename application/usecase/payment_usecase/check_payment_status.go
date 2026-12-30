@@ -135,11 +135,24 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 							_ = ApplyPayInChannelFromStatus(paymentEntity, status, logger)
 
 							if txErr := uc.runInTx(ctx, func(txCtx context.Context) error {
-								if err := uc.orderRepo.UpdateStatus(txCtx, paymentEntity.OrderID, string(entity.OrderStatusConfirmed)); err != nil {
-									logger.Error().Err(err).
+								var statusErr error
+								if updater, ok := uc.orderRepo.(repository.ConditionalOrderStatusUpdater); ok {
+									statusErr = updater.UpdateStatusIfCurrent(
+										txCtx,
+										paymentEntity.OrderID,
+										string(entity.OrderStatusConfirmed),
+										string(entity.OrderStatusPending),
+										string(entity.OrderStatusPendingConfirmation),
+										string(entity.OrderStatusConfirmed),
+									)
+								} else {
+									statusErr = uc.orderRepo.UpdateStatus(txCtx, paymentEntity.OrderID, string(entity.OrderStatusConfirmed))
+								}
+								if statusErr != nil {
+									logger.Error().Err(statusErr).
 										Str("order_id", paymentEntity.OrderID.String()).
 										Msg("Failed to update order status to confirmed")
-									return fmt.Errorf("failed to update order status to confirmed: %w", err)
+									return fmt.Errorf("failed to update order status to confirmed: %w", statusErr)
 								}
 								logger.Info().
 									Str("order_id", paymentEntity.OrderID.String()).

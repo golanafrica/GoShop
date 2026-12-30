@@ -75,27 +75,17 @@ func (uc *RejectOrderUsecase) Execute(ctx context.Context, orderID string, reaso
 				return fmt.Errorf("invalid status transition from %s", order.Status)
 			}
 
+			originalStatus := order.Status
 			if err = order.MarkRejected(); err != nil {
 				return fmt.Errorf("failed to mark rejected: %w", err)
 			}
 
-			if err = uc.orderRepo.UpdateOrder(txCtx, order); err != nil {
+			if err = updateOrderWithStatusGuard(txCtx, uc.orderRepo, order, entity.OrderStatus(originalStatus)); err != nil {
 				return fmt.Errorf("failed to update order: %w", err)
 			}
 
-			for _, item := range order.Items {
-				product, err := uc.productRepo.FindByID(txCtx, item.ProductID)
-				if err != nil {
-					return fmt.Errorf("failed to find product %s: %w", item.ProductID, err)
-				}
-				product.Stock += item.Quantity
-				if _, err = uc.productRepo.Update(txCtx, product); err != nil {
-					return fmt.Errorf("failed to update product %s: %w", item.ProductID, err)
-				}
-				logger.Debug().
-					Str("product_id", item.ProductID).
-					Int("quantity_restored", item.Quantity).
-					Msg("Stock restored")
+			if err = restoreCancelledOrderStock(txCtx, uc.productRepo, order.Items, logger); err != nil {
+				return err
 			}
 
 			return nil
@@ -136,29 +126,19 @@ func (uc *RejectOrderUsecase) Execute(ctx context.Context, orderID string, reaso
 		}
 
 		// 7. Marquer comme rejetée
+		originalStatus := order.Status
 		if err = order.MarkRejected(); err != nil {
 			return nil, fmt.Errorf("failed to mark rejected: %w", err)
 		}
 
 		// 8. Mettre à jour en base
-		if err = orderRepoTx.UpdateOrder(ctx, order); err != nil {
+		if err = updateOrderWithStatusGuard(ctx, orderRepoTx, order, entity.OrderStatus(originalStatus)); err != nil {
 			return nil, fmt.Errorf("failed to update order: %w", err)
 		}
 
-		// 9. Réincrémentation du stock (IMPORTANT)
-		for _, item := range order.Items {
-			product, err := productRepoTx.FindByID(ctx, item.ProductID)
-			if err != nil {
-				return nil, fmt.Errorf("failed to find product %s: %w", item.ProductID, err)
-			}
-			product.Stock += item.Quantity
-			if _, err = productRepoTx.Update(ctx, product); err != nil {
-				return nil, fmt.Errorf("failed to update product %s: %w", item.ProductID, err)
-			}
-			logger.Debug().
-				Str("product_id", item.ProductID).
-				Int("quantity_restored", item.Quantity).
-				Msg("Stock restored")
+		// 9. Réincrémentation atomique du stock (trié par ProductID via helper H03-R1)
+		if err = restoreCancelledOrderStock(ctx, productRepoTx, order.Items, logger); err != nil {
+			return nil, err
 		}
 
 		// 10. Commit

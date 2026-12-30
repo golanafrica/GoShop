@@ -71,10 +71,11 @@ func (uc *AcceptOrderUsecase) Execute(ctx context.Context, orderID string) (*ent
 			if order.IsExpired() {
 				logger.Warn().Str("order_id", order.ID).Time("reserved_until", *order.ReservedUntil).Msg("Order has expired, auto-expiring and restoring stock")
 
-				if err = order.MarkExpired(); err != nil {
+				originalStatus := order.Status
+			if err = order.MarkExpired(); err != nil {
 					return fmt.Errorf("failed to mark expired: %w", err)
 				}
-				if err = uc.orderRepo.UpdateOrder(txCtx, order); err != nil {
+				if err = updateOrderWithStatusGuard(txCtx, uc.orderRepo, order, entity.OrderStatus(originalStatus)); err != nil {
 					return fmt.Errorf("failed to update order: %w", err)
 				}
 				if err = uc.restoreStock(txCtx, uc.productRepo, order); err != nil {
@@ -88,11 +89,12 @@ func (uc *AcceptOrderUsecase) Execute(ctx context.Context, orderID string) (*ent
 				return fmt.Errorf("invalid status transition from %s", order.Status)
 			}
 
-			if err = order.MarkAccepted(); err != nil {
+			originalStatus := order.Status
+		if err = order.MarkAccepted(); err != nil {
 				return fmt.Errorf("failed to mark accepted: %w", err)
 			}
 
-			if err = uc.orderRepo.UpdateOrder(txCtx, order); err != nil {
+			if err = updateOrderWithStatusGuard(txCtx, uc.orderRepo, order, entity.OrderStatus(originalStatus)); err != nil {
 				return fmt.Errorf("failed to update order: %w", err)
 			}
 			return nil
@@ -129,10 +131,11 @@ func (uc *AcceptOrderUsecase) Execute(ctx context.Context, orderID string) (*ent
 		if order.IsExpired() {
 			logger.Warn().Str("order_id", order.ID).Time("reserved_until", *order.ReservedUntil).Msg("Order has expired, auto-expiring and restoring stock")
 
+			originalStatus := order.Status
 			if err = order.MarkExpired(); err != nil {
 				return nil, fmt.Errorf("failed to mark expired: %w", err)
 			}
-			if err = orderRepoTx.UpdateOrder(ctx, order); err != nil {
+			if err = updateOrderWithStatusGuard(ctx, orderRepoTx, order, entity.OrderStatus(originalStatus)); err != nil {
 				return nil, fmt.Errorf("failed to update order: %w", err)
 			}
 			if err = uc.restoreStock(ctx, productRepoTx, order); err != nil {
@@ -148,11 +151,12 @@ func (uc *AcceptOrderUsecase) Execute(ctx context.Context, orderID string) (*ent
 			return nil, fmt.Errorf("invalid status transition from %s", order.Status)
 		}
 
+		originalStatus := order.Status
 		if err = order.MarkAccepted(); err != nil {
 			return nil, fmt.Errorf("failed to mark accepted: %w", err)
 		}
 
-		if err = orderRepoTx.UpdateOrder(ctx, order); err != nil {
+		if err = updateOrderWithStatusGuard(ctx, orderRepoTx, order, entity.OrderStatus(originalStatus)); err != nil {
 			return nil, fmt.Errorf("failed to update order: %w", err)
 		}
 

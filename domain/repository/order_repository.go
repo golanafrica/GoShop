@@ -6,9 +6,12 @@ import (
 	orderdto "Goshop/application/dto/order_dto"
 	"Goshop/domain/entity"
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 )
+
+var ErrOrderStatusConflict = errors.New("order status transition conflict")
 
 type OrderRepository interface {
 	Create(ctx context.Context, order *entity.Order) (*entity.Order, error)
@@ -31,4 +34,9 @@ type OrderRepository interface {
 	FindByIDAdmin(ctx context.Context, id string) (*entity.Order, error)
 
 	WithTX(tx Tx) OrderRepository
+}
+
+type ConditionalOrderStatusUpdater interface {
+	UpdateOrderIfStatus(ctx context.Context, order *entity.Order, expectedStatuses ...entity.OrderStatus) error
+	UpdateStatusIfCurrent(ctx context.Context, orderID uuid.UUID, newStatus string, allowedCurrentStatuses ...string) error
 }
