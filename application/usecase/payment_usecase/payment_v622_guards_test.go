@@ -222,7 +222,7 @@ func TestCheckPaymentStatusUsecase_V622_PropagatesRecoveredProviderRefUpdateErro
 	existingPayment := createProcessingPayment(shop.ID, 10000)
 	existingPayment.Status = entity.PaymentStatusSuccess
 	idRef := existingPayment.ID.String()
-	existingPayment.ProviderRef = &idRef
+	existingPayment.ProviderRef = nil
 
 	mockPaymentRepo.EXPECT().
 		FindByID(gomock.Any(), existingPayment.ID).
