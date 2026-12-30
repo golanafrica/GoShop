@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	paymentdto "Goshop/application/dto/payment_dto"
@@ -99,6 +100,10 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 		if err == nil {
 			status, err := provider.CheckStatus(ctx, lookupKey)
 			if err == nil && status != nil {
+				oldProviderRef := ""
+				if paymentEntity.ProviderRef != nil {
+					oldProviderRef = strings.TrimSpace(*paymentEntity.ProviderRef)
+				}
 				// Si on a récupéré un vrai provider_ref via le lookup, on le sauvegarde
 				if paymentEntity.ProviderRef == nil || *paymentEntity.ProviderRef == "" {
 					if status.ProviderRef != "" {
@@ -118,18 +123,21 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 					}
 				}
 
+				newProviderRef := ""
+				if paymentEntity.ProviderRef != nil {
+					newProviderRef = strings.TrimSpace(*paymentEntity.ProviderRef)
+				}
+				providerRefChanged := newProviderRef != "" && newProviderRef != oldProviderRef
+
 				// Toujours tenter d'appliquer le canal (source + vrai MSISDN)
 				channelChanged := ApplyPayInChannelFromStatus(paymentEntity, status, logger)
 
 				if status.Status != paymentEntity.Status {
 					switch status.Status {
 					case entity.PaymentStatusSuccess:
-						if paymentEntity.AmountCents > 0 && (status.AmountCents <= 0 || status.AmountCents != paymentEntity.AmountCents) {
-							logger.Error().
-								Int64("expected_cents", paymentEntity.AmountCents).
-								Int64("received_cents", status.AmountCents).
-								Msg("BLOCKED: provider polling amount mismatch")
-							return nil, fmt.Errorf("payment amount mismatch: expected %d cents, got %d cents", paymentEntity.AmountCents, status.AmountCents)
+						if valErr := validateProviderAmountAndCurrency(paymentEntity, status.AmountCents, status.Metadata); valErr != nil {
+							logger.Error().Err(valErr).Msg("BLOCKED: provider polling payment validation failed")
+							return nil, fmt.Errorf("payment validation failed: %w", valErr)
 						}
 						if err := paymentEntity.MarkSuccess(*paymentEntity.ProviderRef); err == nil {
 							_ = ApplyPayInChannelFromStatus(paymentEntity, status, logger)
@@ -176,12 +184,12 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 							}
 						}
 					}
-				} else if providerRefRecovered := paymentEntity.ProviderRef != nil && *paymentEntity.ProviderRef == lookupKey && lookupKey == paymentEntity.ID.String(); channelChanged || providerRefRecovered {
+				} else if channelChanged || providerRefChanged {
 					// Déjà success : MSISDN / source viennent d'arriver → persister
 					// OU on vient de récupérer le provider_ref via merchant reference
 					if err := uc.paymentRepo.Update(ctx, paymentEntity); err != nil {
 						logger.Error().Err(err).Msg("Failed to persist pay-in channel or recovered provider_ref")
-						if providerRefRecovered {
+						if providerRefChanged {
 							return nil, fmt.Errorf("failed to persist recovered provider_ref: %w", err)
 						}
 					} else {
