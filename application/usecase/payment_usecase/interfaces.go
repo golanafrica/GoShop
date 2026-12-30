@@ -42,3 +42,7 @@ type PaymentRegistry interface {
 	// Vérifie que le provider est actif et configuré
 	GetAvailable(ctx context.Context, providerCode entity.PaymentProvider) (payment.Provider, error)
 }
+// InstallmentPaymentProcessor définit le contrat pour traiter un paiement de tranche confirmé
+type InstallmentPaymentProcessor interface {
+	ProcessConfirmedInstallmentPayment(ctx context.Context, shopID, orderID string, trancheNum int, paymentID, paymentRef string, amountCents int64) error
+}
