@@ -25,6 +25,8 @@ type ProcessInstallmentPaymentUsecase struct {
 	paymentRepo           repository.PaymentRepository
 	allocationRepo        repository.InstallmentPaymentAllocationRepository
 	requirePaymentProof   bool
+	txnRepo               repository.WalletTransactionRepository
+	requireLedger         bool
 	notifService          service.NotificationService
 }
 
@@ -71,6 +73,16 @@ func (uc *ProcessInstallmentPaymentUsecase) WithAllocationRepo(r repository.Inst
 // WithRequirePaymentProof active ou désactive l'exigence d'une preuve de paiement vérifiée.
 func (uc *ProcessInstallmentPaymentUsecase) WithRequirePaymentProof(required bool) *ProcessInstallmentPaymentUsecase {
 	uc.requirePaymentProof = required
+	return uc
+}
+
+func (uc *ProcessInstallmentPaymentUsecase) WithTxnRepo(r repository.WalletTransactionRepository) *ProcessInstallmentPaymentUsecase {
+	uc.txnRepo = r
+	return uc
+}
+
+func (uc *ProcessInstallmentPaymentUsecase) WithRequireLedger(required bool) *ProcessInstallmentPaymentUsecase {
+	uc.requireLedger = required
 	return uc
 }
 
@@ -163,6 +175,15 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 
 			if err := uc.walletRepo.Update(txCtx, wallet); err != nil {
 				return fmt.Errorf("échec de la mise à jour du portefeuille: %w", err)
+			}
+
+			if uc.requireLedger && uc.txnRepo == nil {
+				return errors.New("wallet transaction repository is required to credit installment")
+			}
+			if uc.txnRepo != nil {
+				if err := recordInstallmentPrincipalTx(txCtx, uc.txnRepo, shopUUID, req.OrderID, targetInst.ID, req.TrancheNum, req.PaymentRef, req.AmountCents, wallet.BalanceCents); err != nil {
+					return err
+				}
 			}
 
 			if uc.escrowReservationRepo != nil {
@@ -302,6 +323,15 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 		return fmt.Errorf("échec de la mise à jour du portefeuille: %w", err)
 	}
 
+	if uc.requireLedger && uc.txnRepo == nil {
+		return errors.New("wallet transaction repository is required to credit installment")
+	}
+	if uc.txnRepo != nil {
+		if err := recordInstallmentPrincipalTx(ctx, uc.txnRepo.WithTX(tx), shopUUID, req.OrderID, targetInst.ID, req.TrancheNum, req.PaymentRef, req.AmountCents, wallet.BalanceCents); err != nil {
+			return err
+		}
+	}
+
 	if escrowReservationRepoTx != nil {
 		if err := escrowReservationRepoTx.RecordHold(ctx, orderUUID, shopUUID, req.AmountCents); err != nil {
 			return fmt.Errorf("échec de l'enregistrement de la réservation escrow: %w", err)
@@ -414,6 +444,27 @@ func (uc *ProcessInstallmentPaymentUsecase) verifyAndAllocatePayment(txCtx conte
 }
 
 // 🆕 notifyMerchantAllPaid envoie une notification au marchand
+func recordInstallmentPrincipalTx(ctx context.Context, txnRepo repository.WalletTransactionRepository, shopUUID uuid.UUID, orderID, installmentID string, trancheNum int, paymentRef string, amountCents, balanceAfterCents int64) error {
+	refType := "installment_payment"
+	refID := installmentID
+	desc := fmt.Sprintf("Installment payment tranche %d order=%s ref=%s", trancheNum, orderID, strings.TrimSpace(paymentRef))
+	txn := &entity.WalletTransaction{
+		ID:                uuid.New().String(),
+		ShopID:            shopUUID,
+		TransactionType:   entity.WalletTxSaleCredit,
+		AmountCents:       amountCents,
+		BalanceAfterCents: balanceAfterCents,
+		ReferenceType:     &refType,
+		ReferenceID:       &refID,
+		Description:       &desc,
+		Status:            entity.WalletTxCompleted,
+	}
+	if err := txnRepo.Create(ctx, txn); err != nil {
+		return fmt.Errorf("échec de l'enregistrement de la transaction wallet pour la tranche %d: %w", trancheNum, err)
+	}
+	return nil
+}
+
 func (uc *ProcessInstallmentPaymentUsecase) notifyMerchantAllPaid(ctx context.Context, orderID, shopID string) {
 	if uc.notifService == nil {
 		return
