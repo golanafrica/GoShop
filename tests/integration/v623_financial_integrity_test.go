@@ -126,6 +126,10 @@ func createV623SuccessPayment(
 	p.CompletedAt = &now
 	p.ProviderRef = &providerRef
 	p.Version = 1
+	refType := "installment"
+	refID := orderID.String()
+	p.ReferenceType = &refType
+	p.ReferenceID = &refID
 	require.NoError(t, paymentRepo.Create(ctx, p))
 	return p
 }
@@ -225,7 +229,7 @@ func TestV623_InstallmentProofAndLedgerReconciliation(t *testing.T) {
 	var txnAmount, txnBalanceAfter int64
 	require.NoError(t, sharedDB.QueryRow(`SELECT COUNT(*) FROM wallet_transactions WHERE shop_id = $1`, fx.shopID).Scan(&txnCount))
 	require.Equal(t, 1, txnCount)
-	require.NoError(t, sharedDB.QueryRow(`SELECT type, amount_cents, balance_after_cents FROM wallet_transactions WHERE shop_id = $1`, fx.shopID).Scan(&txnType, &txnAmount, &txnBalanceAfter))
+	require.NoError(t, sharedDB.QueryRow(`SELECT transaction_type, amount_cents, balance_after_cents FROM wallet_transactions WHERE shop_id = $1`, fx.shopID).Scan(&txnType, &txnAmount, &txnBalanceAfter))
 	require.Equal(t, "sale_credit", txnType)
 	require.Equal(t, int64(5000), txnAmount)
 	require.Equal(t, int64(5000), txnBalanceAfter)
