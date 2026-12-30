@@ -256,8 +256,8 @@ func TestProcessWebhook_EnsureOrderConfirmed_UsesConditionalUpdater(t *testing.T
 		}
 
 		order := &entity.Order{
-			ID:     orderID,
-			ShopID: shop.ID,
+			ID:     orderID.String(),
+			ShopID: shop.ID.String(),
 			Status: string(entity.OrderStatusPending),
 		}
 
@@ -334,8 +334,8 @@ func TestProcessWebhook_EnsureOrderConfirmed_UsesConditionalUpdater(t *testing.T
 		}
 
 		order := &entity.Order{
-			ID:     orderID,
-			ShopID: shop.ID,
+			ID:     orderID.String(),
+			ShopID: shop.ID.String(),
 			Status: string(entity.OrderStatusPending),
 		}
 
