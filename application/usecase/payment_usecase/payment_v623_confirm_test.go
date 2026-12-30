@@ -210,6 +210,8 @@ func TestCheckPaymentStatus_PersistsDistinctRecoveredProviderRefAndPropagatesErr
 		assert.Contains(t, err.Error(), "failed to persist recovered provider_ref")
 	})
 }
+type fakeWebhookUOW struct{}
+func (fakeWebhookUOW) WithinTx(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
 
 // V622-04: ensureOrderConfirmed uses ConditionalOrderStatusUpdater.UpdateOrderIfStatus instead of UpdateOrder.
 func TestProcessWebhook_EnsureOrderConfirmed_UsesConditionalUpdater(t *testing.T) {
@@ -224,7 +226,8 @@ func TestProcessWebhook_EnsureOrderConfirmed_UsesConditionalUpdater(t *testing.T
 		provider := mockusecase.NewMockProvider(ctrl)
 		txManager := mockrepo.NewMockTxManager(ctrl)
 		baseOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
-
+		escrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+		
 		var capturedStatuses []entity.OrderStatus
 		updateIfStatusCalled := false
 		orderRepo := &conditionalOrderRepoMock{
@@ -237,8 +240,8 @@ func TestProcessWebhook_EnsureOrderConfirmed_UsesConditionalUpdater(t *testing.T
 		}
 
 		uc := paymentusecase.NewProcessWebhookUsecase(
-			paymentRepo, registry, txManager, db, shopRepo, nil, nil, nil, nil, orderRepo,
-		)
+			paymentRepo, registry, txManager, db, shopRepo, nil, nil, nil,escrowRepo, orderRepo,
+		).WithUnitOfWork(fakeWebhookUOW{})
 
 		shop := createTestShopPayment()
 		ctx := tenant.WithTenant(context.Background(), shop)
@@ -251,8 +254,8 @@ func TestProcessWebhook_EnsureOrderConfirmed_UsesConditionalUpdater(t *testing.T
 			OrderID:     orderID,
 			Provider:    entity.ProviderOrangeMoney,
 			ProviderRef: &provRef,
-			Status:      entity.PaymentStatusSuccess,
-			Metadata:    map[string]interface{}{"escrow_created": true},
+			Status:      entity.PaymentStatusPending,
+			AmountCents: 10000,
 		}
 
 		order := &entity.Order{
@@ -265,7 +268,7 @@ func TestProcessWebhook_EnsureOrderConfirmed_UsesConditionalUpdater(t *testing.T
 			EventType:   "payment.success",
 			ExternalID:  "ext-v622-04-ok",
 			ProviderRef: provRef,
-			Status:      entity.PaymentStatusSuccess,
+			Status:      entity.PaymentStatusSuccess, AmountCents: 10000,
 		}
 
 		registry.EXPECT().Get(entity.ProviderOrangeMoney).Return(provider, nil)
@@ -275,7 +278,10 @@ func TestProcessWebhook_EnsureOrderConfirmed_UsesConditionalUpdater(t *testing.T
 		paymentRepo.EXPECT().
 			FindByProviderRef(gomock.Any(), entity.ProviderOrangeMoney, provRef).
 			Return(paymentEntity, nil)
-
+		paymentRepo.EXPECT().FindByProviderRefForUpdate(gomock.Any(), entity.ProviderOrangeMoney, provRef).Return(paymentEntity, nil)
+				escrowRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
+				paymentRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+		
 		shopRepo.EXPECT().
 			FindByID(gomock.Any(), shop.ID).
 			Return(shop, nil)
@@ -306,7 +312,8 @@ func TestProcessWebhook_EnsureOrderConfirmed_UsesConditionalUpdater(t *testing.T
 		provider := mockusecase.NewMockProvider(ctrl)
 		txManager := mockrepo.NewMockTxManager(ctrl)
 		baseOrderRepo := mockrepo.NewMockOrderRepository(ctrl)
-
+		escrowRepo := mockrepo.NewMockEscrowAccountRepository(ctrl)
+		
 		orderRepo := &conditionalOrderRepoMock{
 			MockOrderRepository: baseOrderRepo,
 			updateOrderIfStatusFn: func(_ context.Context, _ *entity.Order, _ ...entity.OrderStatus) error {
@@ -315,8 +322,8 @@ func TestProcessWebhook_EnsureOrderConfirmed_UsesConditionalUpdater(t *testing.T
 		}
 
 		uc := paymentusecase.NewProcessWebhookUsecase(
-			paymentRepo, registry, txManager, db, shopRepo, nil, nil, nil, nil, orderRepo,
-		)
+			paymentRepo, registry, txManager, db, shopRepo, nil, nil, nil, escrowRepo, orderRepo,
+		).WithUnitOfWork(fakeWebhookUOW{})
 
 		shop := createTestShopPayment()
 		ctx := tenant.WithTenant(context.Background(), shop)
@@ -329,8 +336,8 @@ func TestProcessWebhook_EnsureOrderConfirmed_UsesConditionalUpdater(t *testing.T
 			OrderID:     orderID,
 			Provider:    entity.ProviderOrangeMoney,
 			ProviderRef: &provRef,
-			Status:      entity.PaymentStatusSuccess,
-			Metadata:    map[string]interface{}{"escrow_created": true},
+			Status:      entity.PaymentStatusPending,
+		AmountCents: 10000,
 		}
 
 		order := &entity.Order{
@@ -343,7 +350,7 @@ func TestProcessWebhook_EnsureOrderConfirmed_UsesConditionalUpdater(t *testing.T
 			EventType:   "payment.success",
 			ExternalID:  "ext-v622-04-conflict",
 			ProviderRef: provRef,
-			Status:      entity.PaymentStatusSuccess,
+			Status:      entity.PaymentStatusSuccess, AmountCents: 10000,
 		}
 
 		registry.EXPECT().Get(entity.ProviderOrangeMoney).Return(provider, nil)
@@ -353,7 +360,10 @@ func TestProcessWebhook_EnsureOrderConfirmed_UsesConditionalUpdater(t *testing.T
 		paymentRepo.EXPECT().
 			FindByProviderRef(gomock.Any(), entity.ProviderOrangeMoney, provRef).
 			Return(paymentEntity, nil)
-
+		paymentRepo.EXPECT().FindByProviderRefForUpdate(gomock.Any(), entity.ProviderOrangeMoney, provRef).Return(paymentEntity, nil)
+				escrowRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
+				paymentRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+		
 		shopRepo.EXPECT().
 			FindByID(gomock.Any(), shop.ID).
 			Return(shop, nil)
