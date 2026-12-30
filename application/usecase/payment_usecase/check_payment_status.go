@@ -228,6 +228,12 @@ func (uc *CheckPaymentStatusUsecase) ensureEscrowOnSuccess(
 		logger.Info().
 			Str("order_id", orderIDStr).
 			Msg("Escrow already exists — skip fallback creation")
+		if paymentEntity.Metadata == nil {
+			paymentEntity.Metadata = make(map[string]interface{})
+		}
+		paymentEntity.Metadata["escrow_created"] = true
+		delete(paymentEntity.Metadata, "escrow_pending")
+		paymentEntity.CommissionStatus = entity.CommissionStatusEscrowRetained
 		if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
 			logger.Error().Err(updateErr).Msg("Failed to update payment after success (escrow already existed)")
 			return updateErr

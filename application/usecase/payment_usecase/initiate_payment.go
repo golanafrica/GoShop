@@ -290,6 +290,8 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 					newPayment.Metadata = make(map[string]interface{})
 				}
 				newPayment.Metadata["escrow_created"] = true
+				newPayment.CommissionStatus = entity.CommissionStatusEscrowRetained
+				delete(newPayment.Metadata, "escrow_pending")
 				newPayment.Metadata["escrow_id"] = escrow.ID.String()
 
 				logger.Info().
