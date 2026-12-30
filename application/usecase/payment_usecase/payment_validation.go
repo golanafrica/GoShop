@@ -11,7 +11,7 @@ import (
 
 func validateProviderAmountAndCurrency(paymentEntity *entity.Payment, receivedAmountCents int64, metadata map[string]interface{}) error {
 	if paymentEntity.AmountCents > 0 && (receivedAmountCents <= 0 || receivedAmountCents != paymentEntity.AmountCents) {
-		return fmt.Errorf("amount mismatch (expected %d, got %d)", paymentEntity.AmountCents, receivedAmountCents)
+		return fmt.Errorf("payment amount mismatch (expected %d, got %d)", paymentEntity.AmountCents, receivedAmountCents)
 	}
 	curr := strings.TrimSpace(metaString(metadata, "currency"))
 	if curr != "" && !strings.EqualFold(curr, string(paymentEntity.Currency)) {
