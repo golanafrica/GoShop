@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
@@ -21,6 +22,9 @@ type ProcessInstallmentPaymentUsecase struct {
 	walletRepo            repository.MerchantWalletRepository
 	orderRepo             repository.OrderRepository
 	escrowReservationRepo repository.InstallmentEscrowReservationRepository
+	paymentRepo           repository.PaymentRepository
+	allocationRepo        repository.InstallmentPaymentAllocationRepository
+	requirePaymentProof   bool
 	notifService          service.NotificationService
 }
 
@@ -52,12 +56,33 @@ func (uc *ProcessInstallmentPaymentUsecase) WithEscrowReservationRepo(r reposito
 	return uc
 }
 
+// WithPaymentRepo injecte le repo des paiements pour la vérification de preuve.
+func (uc *ProcessInstallmentPaymentUsecase) WithPaymentRepo(r repository.PaymentRepository) *ProcessInstallmentPaymentUsecase {
+	uc.paymentRepo = r
+	return uc
+}
+
+// WithAllocationRepo injecte le repo d'allocation des paiements de tranches.
+func (uc *ProcessInstallmentPaymentUsecase) WithAllocationRepo(r repository.InstallmentPaymentAllocationRepository) *ProcessInstallmentPaymentUsecase {
+	uc.allocationRepo = r
+	return uc
+}
+
+// WithRequirePaymentProof active ou désactive l'exigence d'une preuve de paiement vérifiée.
+func (uc *ProcessInstallmentPaymentUsecase) WithRequirePaymentProof(required bool) *ProcessInstallmentPaymentUsecase {
+	uc.requirePaymentProof = required
+	return uc
+}
+
 type ProcessPaymentRequest struct {
 	OrderID     string
 	TrancheNum  int
 	PaymentRef  string
 	AmountCents int64
 	ShopID      string
+	PaymentID   string
+	Provider    string
+	Currency    string
 }
 
 func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req ProcessPaymentRequest) error {
@@ -102,13 +127,25 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 			}
 
 			if targetInst.IsPaid() {
-				log.Warn().Str("order_id", req.OrderID).Msg("Installment already paid (idempotent)")
-				alreadyPaid = true
-				return nil
+				if targetInst.AmountCents == req.AmountCents && targetInst.PaymentRef != nil && strings.TrimSpace(*targetInst.PaymentRef) == strings.TrimSpace(req.PaymentRef) {
+					log.Warn().Str("order_id", req.OrderID).Msg("Installment already paid (idempotent)")
+					alreadyPaid = true
+					return nil
+				}
+				return fmt.Errorf("%w: tranche %d already paid with different reference or amount", repository.ErrInstallmentPaymentConflict, req.TrancheNum)
 			}
 
 			if targetInst.AmountCents != req.AmountCents {
 				return fmt.Errorf("montant invalide: attendu %d, reçu %d", targetInst.AmountCents, req.AmountCents)
+			}
+
+			orderUUID, err := uuid.Parse(req.OrderID)
+			if err != nil {
+				return fmt.Errorf("order_id invalide: %w", err)
+			}
+
+			if err := uc.verifyAndAllocatePayment(txCtx, req, orderUUID, shopUUID, targetInst.ID); err != nil {
+				return err
 			}
 
 			if err := uc.installmentRepo.MarkAsPaid(txCtx, targetInst.ID, req.PaymentRef); err != nil {
@@ -129,10 +166,6 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 			}
 
 			if uc.escrowReservationRepo != nil {
-				orderUUID, err := uuid.Parse(req.OrderID)
-				if err != nil {
-					return fmt.Errorf("order_id invalide: %w", err)
-				}
 				if err := uc.escrowReservationRepo.RecordHold(txCtx, orderUUID, shopUUID, req.AmountCents); err != nil {
 					return fmt.Errorf("échec de l'enregistrement de la réservation escrow: %w", err)
 				}
@@ -232,12 +265,24 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 	}
 
 	if targetInst.IsPaid() {
-		log.Warn().Str("order_id", req.OrderID).Msg("Installment already paid (idempotent)")
-		return nil
+		if targetInst.AmountCents == req.AmountCents && targetInst.PaymentRef != nil && strings.TrimSpace(*targetInst.PaymentRef) == strings.TrimSpace(req.PaymentRef) {
+			log.Warn().Str("order_id", req.OrderID).Msg("Installment already paid (idempotent)")
+			return nil
+		}
+		return fmt.Errorf("%w: tranche %d already paid with different reference or amount", repository.ErrInstallmentPaymentConflict, req.TrancheNum)
 	}
 
 	if targetInst.AmountCents != req.AmountCents {
 		return fmt.Errorf("montant invalide: attendu %d, reçu %d", targetInst.AmountCents, req.AmountCents)
+	}
+
+	orderUUID, err := uuid.Parse(req.OrderID)
+	if err != nil {
+		return fmt.Errorf("order_id invalide: %w", err)
+	}
+
+	if err := uc.verifyAndAllocatePayment(ctx, req, orderUUID, shopUUID, targetInst.ID); err != nil {
+		return err
 	}
 
 	if err := installmentRepoTx.MarkAsPaid(ctx, targetInst.ID, req.PaymentRef); err != nil {
@@ -258,10 +303,6 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 	}
 
 	if escrowReservationRepoTx != nil {
-		orderUUID, err := uuid.Parse(req.OrderID)
-		if err != nil {
-			return fmt.Errorf("order_id invalide: %w", err)
-		}
 		if err := escrowReservationRepoTx.RecordHold(ctx, orderUUID, shopUUID, req.AmountCents); err != nil {
 			return fmt.Errorf("échec de l'enregistrement de la réservation escrow: %w", err)
 		}
@@ -287,6 +328,86 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 
 	if allPaid {
 		go uc.notifyMerchantAllPaid(context.Background(), req.OrderID, req.ShopID)
+	}
+
+	return nil
+}
+
+func (uc *ProcessInstallmentPaymentUsecase) verifyAndAllocatePayment(txCtx context.Context, req ProcessPaymentRequest, orderUUID, shopUUID uuid.UUID, installmentID string) error {
+	if !uc.requirePaymentProof && uc.paymentRepo == nil {
+		return nil
+	}
+	if uc.requirePaymentProof && (uc.paymentRepo == nil || uc.allocationRepo == nil) {
+		return repository.ErrInstallmentPaymentProofRequired
+	}
+
+	installmentUUID, err := uuid.Parse(installmentID)
+	if err != nil {
+		return fmt.Errorf("installment_id invalide: %w", err)
+	}
+
+	var payment *entity.Payment
+	paymentIDStr := strings.TrimSpace(req.PaymentID)
+	providerStr := strings.TrimSpace(req.Provider)
+	paymentRefStr := strings.TrimSpace(req.PaymentRef)
+
+	if paymentIDStr != "" {
+		paymentID, err := uuid.Parse(paymentIDStr)
+		if err != nil {
+			return fmt.Errorf("%w: invalid payment_id", repository.ErrInstallmentPaymentProofRequired)
+		}
+		payment, err = uc.paymentRepo.FindByID(txCtx, paymentID)
+		if err != nil || payment == nil {
+			return fmt.Errorf("%w: payment lookup failed", repository.ErrInstallmentPaymentProofRequired)
+		}
+	} else if providerStr != "" && paymentRefStr != "" {
+		payment, err = uc.paymentRepo.FindByProviderRefForUpdate(txCtx, entity.PaymentProvider(providerStr), paymentRefStr)
+		if err != nil || payment == nil {
+			return fmt.Errorf("%w: payment lookup failed", repository.ErrInstallmentPaymentProofRequired)
+		}
+	} else {
+		return repository.ErrInstallmentPaymentProofRequired
+	}
+
+	if payment.Status != entity.PaymentStatusSuccess {
+		return fmt.Errorf("%w: payment status is %s", repository.ErrInstallmentPaymentProofRequired, payment.Status)
+	}
+	if payment.ShopID != shopUUID {
+		return fmt.Errorf("%w: payment shop_id mismatch", repository.ErrInstallmentPaymentProofRequired)
+	}
+	if payment.OrderID != orderUUID {
+		return fmt.Errorf("%w: payment order_id mismatch", repository.ErrInstallmentPaymentProofRequired)
+	}
+	if payment.AmountCents != req.AmountCents {
+		return fmt.Errorf("%w: payment amount mismatch", repository.ErrInstallmentPaymentConflict)
+	}
+	if strings.TrimSpace(req.Currency) != "" && !strings.EqualFold(strings.TrimSpace(payment.Currency), strings.TrimSpace(req.Currency)) {
+		return fmt.Errorf("%w: payment currency mismatch", repository.ErrInstallmentPaymentConflict)
+	}
+	if payment.ProviderRef != nil && strings.TrimSpace(*payment.ProviderRef) != "" && paymentRefStr != "" {
+		if strings.TrimSpace(*payment.ProviderRef) != paymentRefStr {
+			return fmt.Errorf("%w: payment provider_ref mismatch", repository.ErrInstallmentPaymentConflict)
+		}
+	}
+
+	if uc.allocationRepo != nil {
+		ref := paymentRefStr
+		if payment.ProviderRef != nil && strings.TrimSpace(*payment.ProviderRef) != "" {
+			ref = strings.TrimSpace(*payment.ProviderRef)
+		}
+		err = uc.allocationRepo.RecordAllocation(txCtx, repository.InstallmentPaymentAllocation{
+			InstallmentID: installmentUUID,
+			OrderID:       orderUUID,
+			ShopID:        shopUUID,
+			PaymentID:     payment.ID,
+			Provider:      string(payment.Provider),
+			ProviderRef:   ref,
+			AmountCents:   payment.AmountCents,
+			Currency:      payment.Currency,
+		})
+		if err != nil {
+			return fmt.Errorf("échec de l'enregistrement de l'allocation de paiement: %w", err)
+		}
 	}
 
 	return nil
