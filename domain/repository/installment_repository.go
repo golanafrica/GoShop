@@ -93,3 +93,11 @@ type InstallmentPaymentAllocation struct {
 type InstallmentPaymentAllocationRepository interface {
 	RecordAllocation(ctx context.Context, alloc InstallmentPaymentAllocation) error
 }
+var (
+	ErrInstallmentReleaseBlockedByDispute = errors.New("escrow release blocked: active dispute exists for order")
+	ErrInstallmentReleaseBlockedByRefund  = errors.New("escrow release blocked: active or completed refund exists for order")
+)
+
+type InstallmentRefundGuard interface {
+	HasBlockingRefundForOrder(ctx context.Context, orderID uuid.UUID) (bool, error)
+}

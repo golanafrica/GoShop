@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -14,10 +15,18 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 )
+
 type InstallmentShopLister interface {
 	FindAllShopsAdmin(ctx context.Context, filters *repository.ShopAdminFilters) ([]*entity.Shop, int, error)
 }
 
+type AutoReleaseSummary struct {
+	ShopsProcessed      int
+	ShopFailures        int
+	ReleasedCount       int
+	DisputeBlockedCount int
+	FailedOrderCount    int
+}
 
 type InstallmentAutoReleaseScheduler struct {
 	orderRepo       repository.OrderRepository
@@ -52,16 +61,33 @@ func (s *InstallmentAutoReleaseScheduler) WithShopRepo(shopRepo InstallmentShopL
 }
 
 func (s *InstallmentAutoReleaseScheduler) RunAutoRelease(ctx context.Context) error {
+	_, err := s.RunAutoReleaseWithSummary(ctx)
+	return err
+}
+
+func (s *InstallmentAutoReleaseScheduler) RunAutoReleaseWithSummary(ctx context.Context) (AutoReleaseSummary, error) {
+	var summary AutoReleaseSummary
 	if _, err := tenant.FromContext(ctx); err == nil {
-		return s.runAutoReleaseForTenant(ctx)
+		err := s.runAutoReleaseForTenant(ctx, &summary)
+		summary.ShopsProcessed = 1
+		if err != nil {
+			summary.ShopFailures = 1
+		}
+		return summary, err
 	}
 	if s.shopRepo == nil {
-		return s.runAutoReleaseForTenant(ctx)
+		err := s.runAutoReleaseForTenant(ctx, &summary)
+		summary.ShopsProcessed = 1
+		if err != nil {
+			summary.ShopFailures = 1
+		}
+		return summary, err
 	}
 
 	limit := 100
 	offset := 0
 	isActive := true
+	var shopErrs []error
 	for {
 		shops, total, err := s.shopRepo.FindAllShopsAdmin(ctx, &repository.ShopAdminFilters{
 			IsActive: &isActive,
@@ -70,12 +96,15 @@ func (s *InstallmentAutoReleaseScheduler) RunAutoRelease(ctx context.Context) er
 		})
 		if err != nil {
 			s.logger.Error().Err(err).Int("offset", offset).Msg("Failed to list active shops for installment auto-release")
-			return err
+			return summary, err
 		}
 
 		for _, shop := range shops {
+			summary.ShopsProcessed++
 			shopCtx := tenant.WithTenant(ctx, shop)
-			if err := s.runAutoReleaseForTenant(shopCtx); err != nil {
+			if err := s.runAutoReleaseForTenant(shopCtx, &summary); err != nil {
+				summary.ShopFailures++
+				shopErrs = append(shopErrs, fmt.Errorf("shop %s: %w", shop.ID, err))
 				s.logger.Error().Err(err).Str("shop_id", shop.ID.String()).Msg("Installment auto-release failed for shop")
 			}
 		}
@@ -86,11 +115,18 @@ func (s *InstallmentAutoReleaseScheduler) RunAutoRelease(ctx context.Context) er
 		offset += len(shops)
 	}
 
-	return nil
+	s.logger.Info().
+		Int("shops_processed", summary.ShopsProcessed).
+		Int("shop_failures", summary.ShopFailures).
+		Int("released_count", summary.ReleasedCount).
+		Int("dispute_blocked_count", summary.DisputeBlockedCount).
+		Int("failed_order_count", summary.FailedOrderCount).
+		Msg("Installment auto-release multi-shop summary")
+
+	return summary, errors.Join(shopErrs...)
 }
 
-
-func (s *InstallmentAutoReleaseScheduler) runAutoReleaseForTenant(ctx context.Context) error {
+func (s *InstallmentAutoReleaseScheduler) runAutoReleaseForTenant(ctx context.Context, summary *AutoReleaseSummary) error {
 	startTime := time.Now()
 	s.logger.Info().Time("started_at", startTime).Msg("🚀 Starting installment auto-release check")
 
@@ -171,17 +207,26 @@ func (s *InstallmentAutoReleaseScheduler) runAutoReleaseForTenant(ctx context.Co
 			continue
 		}
 		if hasDispute {
-			s.logger.Info().Str("order_id", order.ID).Msg("⏭️ Auto-release skipped: active dispute")
+			if summary != nil {
+				summary.DisputeBlockedCount++
+			}
+			s.logger.Info().Str("order_id", order.ID).Msg("⏭ Auto-release skipped: active dispute")
 			continue
 		}
 
 		// Libérer les fonds
 		_, err = s.releaseEscrowUC.Execute(ctx, order.ID)
 		if err != nil {
+			if summary != nil {
+				summary.FailedOrderCount++
+			}
 			s.logger.Error().Err(err).Str("order_id", order.ID).Msg("Failed to auto-release")
 			continue
 		}
 
+		if summary != nil {
+			summary.ReleasedCount++
+		}
 		releasedCount++
 		s.logger.Info().Str("order_id", order.ID).Msg("✅ Installment funds auto-released")
 	}
@@ -213,9 +258,9 @@ func (s *InstallmentAutoReleaseScheduler) notifyClientReleaseSoon(ctx context.Co
 	)
 
 	req := &service.NotificationRequest{
-		Type:       "installment_release_soon",
-		OrderID:    order.ID,
-		ShopID:     order.ShopID,
+		Type:    "installment_release_soon",
+		OrderID: order.ID,
+		ShopID:  order.ShopID,
 		Data: map[string]interface{}{
 			"subject": subject,
 			"message": message,
