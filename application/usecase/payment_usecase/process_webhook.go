@@ -268,44 +268,18 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 
 		logger.Info().Str("payment_id", paymentEntity.ID.String()).Msg("Payment is terminal but escrow not created yet, proceeding with escrow creation")
 		if event.Status == entity.PaymentStatusSuccess {
-			if paymentEntity.AmountCents > 0 && (event.AmountCents <= 0 || event.AmountCents != paymentEntity.AmountCents) {
-				logger.Error().
-					Str("payment_id", paymentEntity.ID.String()).
-					Int64("expected_cents", paymentEntity.AmountCents).
-					Int64("received_cents", event.AmountCents).
-					Msg("BLOCKED: webhook amount mismatch")
-				return fmt.Errorf("%w: amount mismatch (expected %d, got %d)", ErrWebhookValidation, paymentEntity.AmountCents, event.AmountCents)
-			}
-			if curr := strings.TrimSpace(metaString(event.Metadata, "currency")); curr != "" && !strings.EqualFold(curr, string(paymentEntity.Currency)) {
-				logger.Error().
-					Str("payment_id", paymentEntity.ID.String()).
-					Str("expected_currency", string(paymentEntity.Currency)).
-					Str("received_currency", curr).
-					Msg("BLOCKED: webhook currency mismatch")
-				return fmt.Errorf("%w: currency mismatch (expected %s, got %s)", ErrWebhookValidation, paymentEntity.Currency, curr)
+			if valErr := validateProviderAmountAndCurrency(paymentEntity, event.AmountCents, event.Metadata); valErr != nil {
+				logger.Error().Err(valErr).Str("payment_id", paymentEntity.ID.String()).Msg("BLOCKED: webhook payment validation failed")
+				return fmt.Errorf("%w: %v", ErrWebhookValidation, valErr)
 			}
 		}
 		needsEscrowCreation = true
 	} else {
 		switch event.Status {
 		case entity.PaymentStatusSuccess:
-			if paymentEntity.AmountCents > 0 && (event.AmountCents <= 0 || event.AmountCents != paymentEntity.AmountCents) {
-				logger.Error().
-					Str("payment_id", paymentEntity.ID.String()).
-					Int64("expected_cents", paymentEntity.AmountCents).
-					Int64("received_cents", event.AmountCents).
-					Msg("BLOCKED: webhook amount mismatch")
-				return fmt.Errorf("%w: amount mismatch (expected %d, got %d)",
-					ErrWebhookValidation, paymentEntity.AmountCents, event.AmountCents)
-			}
-			if curr := strings.TrimSpace(metaString(event.Metadata, "currency")); curr != "" && !strings.EqualFold(curr, string(paymentEntity.Currency)) {
-				logger.Error().
-					Str("payment_id", paymentEntity.ID.String()).
-					Str("expected_currency", string(paymentEntity.Currency)).
-					Str("received_currency", curr).
-					Msg("BLOCKED: webhook currency mismatch")
-				return fmt.Errorf("%w: currency mismatch (expected %s, got %s)",
-					ErrWebhookValidation, paymentEntity.Currency, curr)
+			if valErr := validateProviderAmountAndCurrency(paymentEntity, event.AmountCents, event.Metadata); valErr != nil {
+				logger.Error().Err(valErr).Str("payment_id", paymentEntity.ID.String()).Msg("BLOCKED: webhook payment validation failed")
+				return fmt.Errorf("%w: %v", ErrWebhookValidation, valErr)
 			}
 			successRef := markSuccessProviderRef(paymentEntity, event)
 			if markErr := paymentEntity.MarkSuccess(successRef); markErr != nil {
@@ -313,24 +287,6 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 			}
 			ApplyPayInChannelFromMeta(paymentEntity, event.Metadata, logger)
 			logger.Info().Str("payment_id", paymentEntity.ID.String()).Msg("Payment marked as SUCCESS")
-			if event.Status == entity.PaymentStatusSuccess {
-			if paymentEntity.AmountCents > 0 && (event.AmountCents <= 0 || event.AmountCents != paymentEntity.AmountCents) {
-				logger.Error().
-					Str("payment_id", paymentEntity.ID.String()).
-					Int64("expected_cents", paymentEntity.AmountCents).
-					Int64("received_cents", event.AmountCents).
-					Msg("BLOCKED: webhook amount mismatch")
-				return fmt.Errorf("%w: amount mismatch (expected %d, got %d)", ErrWebhookValidation, paymentEntity.AmountCents, event.AmountCents)
-			}
-			if curr := strings.TrimSpace(metaString(event.Metadata, "currency")); curr != "" && !strings.EqualFold(curr, string(paymentEntity.Currency)) {
-				logger.Error().
-					Str("payment_id", paymentEntity.ID.String()).
-					Str("expected_currency", string(paymentEntity.Currency)).
-					Str("received_currency", curr).
-					Msg("BLOCKED: webhook currency mismatch")
-				return fmt.Errorf("%w: currency mismatch (expected %s, got %s)", ErrWebhookValidation, paymentEntity.Currency, curr)
-			}
-		}
 		needsEscrowCreation = true
 
 		case entity.PaymentStatusFailed:
@@ -680,7 +636,7 @@ func (uc *ProcessWebhookUsecase) ensureOrderConfirmed(ctx context.Context, payme
 		return fmt.Errorf("failed to mark order accepted: %w", markErr)
 	}
 
-	if updateErr := uc.orderRepo.UpdateOrder(ctx, order); updateErr != nil {
+	if updateErr := confirmOrderConditionally(ctx, uc.orderRepo, order); updateErr != nil {
 		if logger != nil {
 			logger.Error().Err(updateErr).Str("order_id", orderIDStr).Msg("ensureOrderConfirmed: failed to update order")
 		}
