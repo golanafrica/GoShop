@@ -238,6 +238,8 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 							paymentEntity.Metadata = make(map[string]interface{})
 						}
 						paymentEntity.Metadata["escrow_created"] = true
+						paymentEntity.CommissionStatus = entity.CommissionStatusEscrowRetained
+						delete(paymentEntity.Metadata, "escrow_pending")
 						if err := uc.ensureOrderConfirmed(txCtx, paymentEntity, logger); err != nil {
 							return err
 						}
