@@ -901,7 +901,7 @@ func (a *App) setupRouter() {
 	).WithTxnRepo(walletTxnRepo).WithInstallmentRepo(orderInstallmentRepo).WithEscrowReservationRepo(installmentEscrowReservationRepo).WithUnitOfWork(txmanagerRepo)
 	processInstallmentPaymentUC := installmentusecase.NewProcessInstallmentPaymentUsecase(
 		txmanagerRepo, orderInstallmentRepo, walletRepo, postgresOrderRepo, notifService,
-	).WithUnitOfWork(txmanagerRepo).WithEscrowReservationRepo(installmentEscrowReservationRepo).WithPaymentRepo(paymentRepo).WithAllocationRepo(installmentPaymentAllocationRepo).WithRequirePaymentProof(true)
+	).WithUnitOfWork(txmanagerRepo).WithEscrowReservationRepo(installmentEscrowReservationRepo).WithPaymentRepo(paymentRepo).WithAllocationRepo(installmentPaymentAllocationRepo).WithRequirePaymentProof(true).WithTxnRepo(walletTxnRepo).WithRequireLedger(true)
 
 	getMerchantDashboardUC := installmentusecase.NewGetMerchantDashboardUsecase(
 		postgresOrderRepo,
