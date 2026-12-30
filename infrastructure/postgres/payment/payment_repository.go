@@ -563,6 +563,7 @@ func (r *PaymentRepositoryPostgres) FindCompletedWithoutCommission(
           AND (commission_status IS NULL OR commission_status = 'pending')
           AND (reference_type IS NULL OR reference_type = 'order')
 		AND COALESCE(metadata->>'escrow_created', 'false') <> 'true'
+		AND COALESCE(metadata->>'escrow_pending', 'false') <> 'true'
         ORDER BY completed_at ASC
         LIMIT $1
     `
@@ -653,6 +654,7 @@ func (r *PaymentRepositoryPostgres) UpdateCommissionStatus(
             updated_at = NOW()
         WHERE id = $3 AND status = 'success' AND (commission_status IS NULL OR commission_status = 'pending')
 		AND COALESCE(metadata->>'escrow_created', 'false') <> 'true'
+		AND COALESCE(metadata->>'escrow_pending', 'false') <> 'true'
     `
 	res, err := r.execContext(ctx, query, status, commissionCents, paymentID)
 	if err != nil {
