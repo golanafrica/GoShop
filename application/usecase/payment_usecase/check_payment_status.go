@@ -185,7 +185,8 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 								return nil, fmt.Errorf("failed to finalize payment status: %w", txErr)
 							}
 							if isInstallment && uc.installmentProcessor != nil {
-								trancheNum := extractInstallmentTrancheNum(paymentEntity.Metadata)
+								trancheNum, ok := extractInstallmentTrancheNum(paymentEntity.Metadata)
+								if !ok { return nil, fmt.Errorf("missing or invalid tranche_num metadata for installment payment %s", paymentID) }
 								providerRef := ""
 								if paymentEntity.ProviderRef != nil {
 									providerRef = *paymentEntity.ProviderRef
