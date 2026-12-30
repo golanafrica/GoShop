@@ -312,7 +312,7 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 					orderToUpdate.AcceptedAt = &acceptedAt
 					orderToUpdate.UpdatedAt = acceptedAt
 
-					if err := uc.orderRepo.UpdateOrder(txCtx, orderToUpdate); err != nil {
+					if err := confirmOrderConditionally(txCtx, uc.orderRepo, orderToUpdate); err != nil {
 						return fmt.Errorf("update order status to confirmed: %w", err)
 					}
 					logger.Info().
