@@ -28,6 +28,25 @@ func NewPaymentRepositoryPostgres(db *sql.DB) repository.PaymentRepository {
 func (r *PaymentRepositoryPostgres) WithTX(tx repository.Tx) repository.PaymentRepository {
 	return &PaymentRepositoryPostgres{db: r.db, tx: tx}
 }
+func (r *PaymentRepositoryPostgres) HasBlockingRefundForOrder(ctx context.Context, orderID uuid.UUID) (bool, error) {
+    query := `
+        SELECT EXISTS (
+            SELECT 1
+            FROM payments p
+            LEFT JOIN payment_refunds pr ON pr.payment_id = p.id
+            WHERE p.order_id = $1
+              AND (
+                  COALESCE(p.refunded_amount_cents, 0) > 0
+                  OR (pr.id IS NOT NULL AND pr.status NOT IN ('failed', 'cancelled', 'rejected'))
+              )
+        )
+    `
+    var exists bool
+    if err := r.queryRowContext(ctx, query, orderID).Scan(&exists); err != nil {
+        return false, fmt.Errorf("failed to check blocking refunds for order %s: %w", orderID, err)
+    }
+    return exists, nil
+}
 
 func (r *PaymentRepositoryPostgres) queryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row {
 	if r.tx != nil {
