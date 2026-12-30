@@ -127,7 +127,7 @@ func TestV622_ConcurrentOrderCancelRestoresStockOnce(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			<-startCh
-			err := cancelUC.Execute(fx.ctx, fx.orderID.String())
+			_, err := cancelUC.Execute(fx.ctx, fx.orderID.String())
 			errs[idx] = err
 			if err == nil {
 				okCount.Add(1)
@@ -217,7 +217,8 @@ func TestV622_CommissionStatusPolicyAndEscrowExclusion(t *testing.T) {
 	refType := "order"
 	orderIDStr := fx.orderID.String()
 
-	pA := entity.NewPayment(fx.shopID, fx.orderID, entity.PaymentProvider("yenga_pay"), 10000)
+	pA, err := entity.NewPayment(fx.shopID, fx.orderID, entity.PaymentProvider("yenga_pay"), 10000)
+	require.NoError(t, err)
 	require.Equal(t, entity.CommissionStatusPending, pA.CommissionStatus)
 	pA.Status = entity.PaymentStatusSuccess
 	pA.CompletedAt = &now
@@ -238,7 +239,8 @@ func TestV622_CommissionStatusPolicyAndEscrowExclusion(t *testing.T) {
 	require.NoError(t, err)
 
 	orderID2Str := orderID2.String()
-	pB := entity.NewPayment(fx.shopID, orderID2, entity.PaymentProvider("yenga_pay"), 10000)
+	pB , err:= entity.NewPayment(fx.shopID, orderID2, entity.PaymentProvider("yenga_pay"), 10000)
+	require.NoError(t, err)
 	pB.Status = entity.PaymentStatusSuccess
 	pB.CommissionStatus = entity.CommissionStatusEscrowRetained
 	pB.CompletedAt = &now
@@ -278,7 +280,8 @@ func TestV622_StrictPaymentVersionOCCAndEscrowNotFoundSentinel(t *testing.T) {
 
 	refType := "order"
 	orderIDStr := fx.orderID.String()
-	p := entity.NewPayment(fx.shopID, fx.orderID, entity.PaymentProvider("yenga_pay"), 10000)
+	p, err := entity.NewPayment(fx.shopID, fx.orderID, entity.PaymentProvider("yenga_pay"), 10000)
+	require.NoError(t, err)
 	p.Status = entity.PaymentStatusPending
 	p.ReferenceType = &refType
 	p.ReferenceID = &orderIDStr
