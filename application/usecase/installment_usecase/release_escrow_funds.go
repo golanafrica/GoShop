@@ -32,6 +32,8 @@ type ReleaseEscrowFundsUsecase struct {
 	commissionRateRepo    repository.CommissionRateRepository
 	installmentRepo       repository.OrderInstallmentRepository
 	escrowReservationRepo repository.InstallmentEscrowReservationRepository
+	disputeRepo           repository.DisputeRepository
+	refundGuard           repository.InstallmentRefundGuard
 }
 
 func NewReleaseEscrowFundsUsecase(
@@ -72,7 +74,19 @@ func (uc *ReleaseEscrowFundsUsecase) WithEscrowReservationRepo(r repository.Inst
 	return uc
 }
 
-func (uc *ReleaseEscrowFundsUsecase) validateAndClaimOrderEscrow(ctx context.Context, escrowReservationRepo repository.InstallmentEscrowReservationRepository, order *entity.Order, orderID string, shopUUID uuid.UUID, totalCents int64) error {
+// WithDisputeRepo injecte le repo des litiges.
+func (uc *ReleaseEscrowFundsUsecase) WithDisputeRepo(r repository.DisputeRepository) *ReleaseEscrowFundsUsecase {
+	uc.disputeRepo = r
+	return uc
+}
+
+// WithRefundGuard injecte le guard de remboursement pour les libérations installment.
+func (uc *ReleaseEscrowFundsUsecase) WithRefundGuard(g repository.InstallmentRefundGuard) *ReleaseEscrowFundsUsecase {
+	uc.refundGuard = g
+	return uc
+}
+
+func (uc *ReleaseEscrowFundsUsecase) validateAndClaimOrderEscrow(ctx context.Context, escrowReservationRepo repository.InstallmentEscrowReservationRepository, disputeRepo repository.DisputeRepository, refundGuard repository.InstallmentRefundGuard, order *entity.Order, orderID string, shopUUID uuid.UUID, totalCents int64) error {
 	if uc.installmentRepo != nil {
 		installments, err := uc.installmentRepo.GetByOrderID(ctx, orderID)
 		if err != nil {
@@ -93,11 +107,36 @@ func (uc *ReleaseEscrowFundsUsecase) validateAndClaimOrderEscrow(ctx context.Con
 		}
 	}
 
-	if escrowReservationRepo != nil {
-		orderUUID, err := uuid.Parse(orderID)
+	var orderUUID uuid.UUID
+	if disputeRepo != nil || refundGuard != nil || escrowReservationRepo != nil {
+		var err error
+		orderUUID, err = uuid.Parse(orderID)
 		if err != nil {
 			return fmt.Errorf("order_id invalide: %w", err)
 		}
+	}
+
+	if disputeRepo != nil {
+		hasDispute, err := disputeRepo.ExistsByOrderID(ctx, orderUUID)
+		if err != nil {
+			return fmt.Errorf("échec de la vérification de litige pour la commande %s: %w", orderID, err)
+		}
+		if hasDispute {
+			return fmt.Errorf("%w: order=%s", repository.ErrInstallmentReleaseBlockedByDispute, orderID)
+		}
+	}
+
+	if refundGuard != nil {
+		hasRefund, err := refundGuard.HasBlockingRefundForOrder(ctx, orderUUID)
+		if err != nil {
+			return fmt.Errorf("échec de la vérification de remboursement pour la commande %s: %w", orderID, err)
+		}
+		if hasRefund {
+			return fmt.Errorf("%w: order=%s", repository.ErrInstallmentReleaseBlockedByRefund, orderID)
+		}
+	}
+
+	if escrowReservationRepo != nil {
 		if err := escrowReservationRepo.ClaimRelease(ctx, orderUUID, shopUUID, totalCents); err != nil {
 			return fmt.Errorf("échec du claim escrow pour la commande %s: %w", orderID, err)
 		}
@@ -150,7 +189,7 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 			if totalCents <= 0 {
 				return fmt.Errorf("montant commande invalide: %d", totalCents)
 			}
-			if err := uc.validateAndClaimOrderEscrow(txCtx, uc.escrowReservationRepo, order, orderID, shopUUID, totalCents); err != nil {
+			if err := uc.validateAndClaimOrderEscrow(txCtx, uc.escrowReservationRepo, uc.disputeRepo, uc.refundGuard, order, orderID, shopUUID, totalCents); err != nil {
 				return err
 			}
 			commissionCents := (totalCents * int64(commissionRateBps)) / 10000
@@ -347,7 +386,11 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 			escrowReservationRepoTx = withTX.WithTX(tx)
 		}
 	}
-	if err := uc.validateAndClaimOrderEscrow(ctx, escrowReservationRepoTx, order, orderID, shopUUID, totalCents); err != nil {
+	disputeRepoTx := uc.disputeRepo
+	if disputeRepoTx != nil {
+		disputeRepoTx = disputeRepoTx.WithTX(tx)
+	}
+	if err := uc.validateAndClaimOrderEscrow(ctx, escrowReservationRepoTx, disputeRepoTx, uc.refundGuard, order, orderID, shopUUID, totalCents); err != nil {
 		return nil, err
 	}
 	commissionCents := (totalCents * int64(commissionRateBps)) / 10000
