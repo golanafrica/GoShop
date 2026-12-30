@@ -232,14 +232,14 @@ func TestV622_CommissionStatusPolicyAndEscrowExclusion(t *testing.T) {
 		_, _ = sharedDB.Exec(`DELETE FROM payments WHERE order_id = $1`, orderID2)
 		_, _ = sharedDB.Exec(`DELETE FROM orders WHERE id = $1`, orderID2)
 	})
-	_, err := sharedDB.Exec(`
+	_, err = sharedDB.Exec(`
 		INSERT INTO orders (id, customer_id, shop_id, total_cents, status, payment_method, created_at, updated_at)
 		VALUES ($1, $2, $3, 10000, 'pending_confirmation', 'cash_on_delivery', NOW(), NOW())
 	`, orderID2, fx.customerID, fx.shopID)
 	require.NoError(t, err)
 
 	orderID2Str := orderID2.String()
-	pB , err:= entity.NewPayment(fx.shopID, orderID2, entity.PaymentProvider("yenga_pay"), 10000)
+	pB, err := entity.NewPayment(fx.shopID, orderID2, entity.PaymentProvider("yenga_pay"), 10000)
 	require.NoError(t, err)
 	pB.Status = entity.PaymentStatusSuccess
 	pB.CommissionStatus = entity.CommissionStatusEscrowRetained
@@ -289,7 +289,7 @@ func TestV622_StrictPaymentVersionOCCAndEscrowNotFoundSentinel(t *testing.T) {
 	require.NoError(t, paymentRepo.Create(fx.ctx, p))
 
 	p.Version = 0
-	err := paymentRepo.Update(fx.ctx, p)
+	err = paymentRepo.Update(fx.ctx, p)
 	require.Error(t, err)
 	require.True(t, errors.Is(err, repository.ErrPaymentConcurrentModification), "expected ErrPaymentConcurrentModification, got: %v", err)
 
