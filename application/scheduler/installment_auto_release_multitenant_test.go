@@ -64,9 +64,12 @@ func TestInstallmentAutoReleaseScheduler_MultiTenantPaginationAndIsolation(t *te
 		zerolog.Nop(),
 	).WithShopRepo(shopRepo)
 
-	err := s.RunAutoRelease(context.Background())
-	require.NoError(t, err)
+	summary, err := s.RunAutoReleaseWithSummary(context.Background())
+	require.Error(t, err)
+	require.ErrorContains(t, err, "boom shop1")
 	require.Equal(t, 1, shopRepo.calls)
+	require.GreaterOrEqual(t, summary.ShopsProcessed, 2)
+	require.Equal(t, 1, summary.ShopFailures)
 	require.Equal(t, []uuid.UUID{shop1.ID, shop2.ID}, seenShopIDs)
 }
 
