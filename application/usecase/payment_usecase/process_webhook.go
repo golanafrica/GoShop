@@ -47,7 +47,8 @@ type ProcessWebhookUsecase struct {
 	escrowRepo         repository.EscrowAccountRepository
 	orderRepo          repository.OrderRepository
 	commissionRateRepo repository.CommissionRateRepository
-	uow                repository.UnitOfWork
+	uow                repository.UnitOfWork 
+	installmentProcessor InstallmentPaymentProcessor
 }
 
 func NewProcessWebhookUsecase(
@@ -83,6 +84,10 @@ func (uc *ProcessWebhookUsecase) WithCommissionRateRepo(r repository.CommissionR
 
 func (uc *ProcessWebhookUsecase) WithUnitOfWork(uow repository.UnitOfWork) *ProcessWebhookUsecase {
 	uc.uow = uow
+	return uc
+} 
+func (uc *ProcessWebhookUsecase) WithInstallmentProcessor(p InstallmentPaymentProcessor) *ProcessWebhookUsecase {
+	uc.installmentProcessor = p
 	return uc
 }
 
@@ -331,8 +336,9 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		ApplyPayInChannelFromMeta(paymentEntity, event.Metadata, logger)
 
 		isCredit := paymentEntity.ReferenceType != nil && (*paymentEntity.ReferenceType == "credit_installment" || *paymentEntity.ReferenceType == "credit_down_payment")
-
-		if !isCredit && paymentEntity.OrderID != uuid.Nil {
+		isInstallment := paymentEntity.ReferenceType != nil && *paymentEntity.ReferenceType == "installment"
+		
+		if !isCredit  && !isInstallment&& paymentEntity.OrderID != uuid.Nil {
 			shopIDStr := paymentEntity.ShopID.String()
 			rateBps := ResolveOnlineCommissionBps(txCtx, uc.commissionRateRepo, shopIDStr, logger)
 
@@ -401,6 +407,9 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 
 				return nil
 			}
+		} else if isInstallment && paymentEntity.OrderID != uuid.Nil {
+			postCommitConfirm = true
+			postCommitPayment = paymentEntity
 		}
 	}
 
@@ -415,8 +424,22 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 		return err
 	}
 
-	if postCommitConfirm && postCommitPayment != nil {
-		if ensureErr := uc.ensureOrderConfirmed(ctx, postCommitPayment, logger); ensureErr != nil {
+	if postCommitConfirm && postCommitPayment != nil { 
+		if postCommitPayment.ReferenceType != nil && *postCommitPayment.ReferenceType == "installment" {
+			if uc.installmentProcessor != nil {
+				if trancheNum, ok := extractInstallmentTrancheNum(postCommitPayment.Metadata); ok {
+					providerRef := ""
+					if postCommitPayment.ProviderRef != nil {
+						providerRef = *postCommitPayment.ProviderRef
+					}
+					if instErr := uc.installmentProcessor.ProcessConfirmedInstallmentPayment(ctx, postCommitPayment.ShopID.String(), postCommitPayment.OrderID.String(), trancheNum, postCommitPayment.ID.String(), providerRef, postCommitPayment.AmountCents); instErr != nil {
+						return fmt.Errorf("failed to process confirmed installment payment: %w", instErr)
+					}
+				}
+			}
+			return nil
+		}
+		if ensureErr := uc.ensureOrderConfirmed( ctx, postCommitPayment, logger); ensureErr != nil {
 			return fmt.Errorf("failed to ensure order confirmed: %w", ensureErr)
 		}
 	}
@@ -615,7 +638,9 @@ func (uc *ProcessWebhookUsecase) ensureOrderConfirmed(ctx context.Context, payme
 	if uc.orderRepo == nil || paymentEntity.OrderID == uuid.Nil {
 		return nil
 	}
-
+	if paymentEntity.ReferenceType != nil && *paymentEntity.ReferenceType == "installment" {
+		return nil
+	}
 	orderIDStr := paymentEntity.OrderID.String()
 	order, err := uc.orderRepo.FindByID(ctx, orderIDStr)
 	if err != nil || order == nil {
@@ -785,4 +810,14 @@ func truncateErr(s string, max int) string {
 		return s
 	}
 	return s[:max]
+}
+func extractInstallmentTrancheNum(metadata map[string]interface{}) (int, bool) {
+	if metadata == nil { return 0, false }
+	switch v := metadata["tranche_num"].(type) {
+	case int: return v, true
+	case int64: return int(v), true
+	case int32: return int(v), true
+	case float64: return int(v), true
+	default: return 0, false
+	}
 }
