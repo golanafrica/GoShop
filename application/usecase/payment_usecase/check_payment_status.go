@@ -288,6 +288,7 @@ func (uc *CheckPaymentStatusUsecase) ensureEscrowOnSuccess(
 	}
 
 	paymentEntity.Metadata["escrow_created"] = true
+		paymentEntity.CommissionStatus = entity.CommissionStatusEscrowRetained
 	delete(paymentEntity.Metadata, "escrow_pending")
 	if updateErr := uc.paymentRepo.Update(ctx, paymentEntity); updateErr != nil {
 		logger.Error().Err(updateErr).Msg("Failed to update payment with commission data in fallback")
