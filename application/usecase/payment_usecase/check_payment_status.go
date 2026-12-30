@@ -26,6 +26,7 @@ type CheckPaymentStatusUsecase struct {
 	escrowRepo         repository.EscrowAccountRepository
 	commissionRateRepo repository.CommissionRateRepository
 	uow                repository.UnitOfWork
+installmentProcessor InstallmentPaymentProcessor
 }
 
 // NewCheckPaymentStatusUsecase crée une nouvelle instance
@@ -48,6 +49,12 @@ func NewCheckPaymentStatusUsecase(
 // WithUnitOfWork injecte le UnitOfWork pour rendre la finalisation atomique (optionnel).
 func (uc *CheckPaymentStatusUsecase) WithUnitOfWork(uow repository.UnitOfWork) *CheckPaymentStatusUsecase {
 	uc.uow = uow
+	return uc
+}
+
+// WithInstallmentProcessor injecte le processeur de règlement d'échéance (optionnel).
+func (uc *CheckPaymentStatusUsecase) WithInstallmentProcessor(p InstallmentPaymentProcessor) *CheckPaymentStatusUsecase {
+	uc.installmentProcessor = p
 	return uc
 }
 
@@ -141,8 +148,10 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 						}
 						if err := paymentEntity.MarkSuccess(*paymentEntity.ProviderRef); err == nil {
 							_ = ApplyPayInChannelFromStatus(paymentEntity, status, logger)
-
+							isInstallment := paymentEntity.ReferenceType != nil && *paymentEntity.ReferenceType == "installment"
+							isCredit := paymentEntity.ReferenceType != nil && (*paymentEntity.ReferenceType == "credit_installment" || *paymentEntity.ReferenceType == "credit_down_payment")
 							if txErr := uc.runInTx(ctx, func(txCtx context.Context) error {
+								if !isInstallment && !isCredit {
 								var statusErr error
 								if updater, ok := uc.orderRepo.(repository.ConditionalOrderStatusUpdater); ok {
 									statusErr = updater.UpdateStatusIfCurrent(
@@ -166,7 +175,7 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 									Str("order_id", paymentEntity.OrderID.String()).
 									Str("payment_id", paymentID).
 									Msg("Order status updated to confirmed after provider success")
-
+								}
 								// Fallback escrow si webhook manquant
 								if err := uc.ensureEscrowOnSuccess(txCtx, paymentEntity, status, logger); err != nil {
 									return err
@@ -174,6 +183,29 @@ func (uc *CheckPaymentStatusUsecase) Execute(ctx context.Context, paymentID stri
 								return nil
 							}); txErr != nil {
 								return nil, fmt.Errorf("failed to finalize payment status: %w", txErr)
+							}
+							if isInstallment && uc.installmentProcessor != nil {
+								trancheNum := extractInstallmentTrancheNum(paymentEntity.Metadata)
+								providerRef := ""
+								if paymentEntity.ProviderRef != nil {
+									providerRef = *paymentEntity.ProviderRef
+								}
+								if err := uc.installmentProcessor.ProcessConfirmedInstallmentPayment(
+									ctx,
+									paymentEntity.ShopID.String(),
+									paymentEntity.OrderID.String(),
+									trancheNum,
+									paymentEntity.ID.String(),
+									providerRef,
+									paymentEntity.AmountCents,
+								); err != nil {
+									logger.Error().Err(err).
+										Str("order_id", paymentEntity.OrderID.String()).
+										Str("payment_id", paymentID).
+										Int("tranche_num", trancheNum).
+										Msg("Failed to process confirmed installment payment")
+									return nil, fmt.Errorf("failed to process confirmed installment payment: %w", err)
+								}
 							}
 						}
 					case entity.PaymentStatusFailed:
@@ -227,6 +259,9 @@ func (uc *CheckPaymentStatusUsecase) ensureEscrowOnSuccess(
 	logger *zerolog.Logger,
 ) error {
 	if uc.escrowRepo == nil || paymentEntity.OrderID == uuid.Nil {
+		return uc.paymentRepo.Update(ctx, paymentEntity)
+	}
+	if paymentEntity.ReferenceType != nil && (*paymentEntity.ReferenceType == "installment" || *paymentEntity.ReferenceType == "credit_installment" || *paymentEntity.ReferenceType == "credit_down_payment") {
 		return uc.paymentRepo.Update(ctx, paymentEntity)
 	}
 
