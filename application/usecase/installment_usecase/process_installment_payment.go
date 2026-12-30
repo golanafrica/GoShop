@@ -120,7 +120,7 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 				return fmt.Errorf("portefeuille marchand introuvable: %w", err)
 			}
 
-			if err := wallet.Hold(req.AmountCents); err != nil {
+			if err := wallet.CreditAndHold(req.AmountCents); err != nil {
 				return fmt.Errorf("échec du blocage des fonds en séquestre: %w", err)
 			}
 
@@ -249,7 +249,7 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 		return fmt.Errorf("portefeuille marchand introuvable: %w", err)
 	}
 
-	if err := wallet.Hold(req.AmountCents); err != nil {
+	if err := wallet.CreditAndHold(req.AmountCents); err != nil {
 		return fmt.Errorf("échec du blocage des fonds en séquestre: %w", err)
 	}
 
