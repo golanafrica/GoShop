@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
@@ -75,6 +76,9 @@ func (r *PaymentRepositoryPostgres) Create(ctx context.Context, payment *entity.
 	metadataJSON, err := json.Marshal(payment.Metadata)
 	if err != nil {
 		return fmt.Errorf("marshal metadata: %w", err)
+	}
+	if strings.TrimSpace(payment.CommissionStatus) == "" {
+		payment.CommissionStatus = entity.CommissionStatusPending
 	}
 
 	query := `
@@ -558,6 +562,7 @@ func (r *PaymentRepositoryPostgres) FindCompletedWithoutCommission(
         WHERE status = 'success'
           AND (commission_status IS NULL OR commission_status = 'pending')
           AND (reference_type IS NULL OR reference_type = 'order')
+		AND COALESCE(metadata->>'escrow_created', 'false') <> 'true'
         ORDER BY completed_at ASC
         LIMIT $1
     `
@@ -647,6 +652,7 @@ func (r *PaymentRepositoryPostgres) UpdateCommissionStatus(
             version = version + 1,
             updated_at = NOW()
         WHERE id = $3 AND status = 'success' AND (commission_status IS NULL OR commission_status = 'pending')
+		AND COALESCE(metadata->>'escrow_created', 'false') <> 'true'
     `
 	res, err := r.execContext(ctx, query, status, commissionCents, paymentID)
 	if err != nil {

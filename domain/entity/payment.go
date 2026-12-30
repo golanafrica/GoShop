@@ -40,6 +40,8 @@ const (
 	CommissionStatusPending   = "pending"
 	CommissionStatusCollected = "collected"
 	CommissionStatusFailed    = "failed"
+	CommissionStatusEscrowRetained = "escrow_retained"
+	CommissionStatusNotApplicable  = "not_applicable"
 )
 
 // Currency représente la devise
@@ -137,6 +139,7 @@ func NewPayment(shopID, orderID uuid.UUID, provider PaymentProvider, amountCents
 		Currency:            CurrencyXOF,
 		Status:              PaymentStatusPending,
 		RefundedAmountCents: 0,
+		CommissionStatus:    CommissionStatusPending,
 		Metadata:            make(map[string]interface{}),
 		ExpiresAt:           &expiresAt,
 		CreatedAt:           now,
