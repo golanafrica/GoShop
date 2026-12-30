@@ -898,7 +898,7 @@ func (a *App) setupRouter() {
 	getInstallmentsUC := installmentusecase.NewGetInstallmentsUsecase(orderInstallmentRepo)
 	releaseEscrowFundsUC := installmentusecase.NewReleaseEscrowFundsUsecase(
 		txmanagerRepo, postgresOrderRepo, walletRepo, rateRepo,
-	).WithTxnRepo(walletTxnRepo).WithInstallmentRepo(orderInstallmentRepo).WithEscrowReservationRepo(installmentEscrowReservationRepo).WithUnitOfWork(txmanagerRepo)
+	).WithTxnRepo(walletTxnRepo).WithInstallmentRepo(orderInstallmentRepo).WithEscrowReservationRepo(installmentEscrowReservationRepo).WithUnitOfWork(txmanagerRepo).WithDisputeRepo(disputeRepo).WithRefundGuard(paymentRepo)
 	processInstallmentPaymentUC := installmentusecase.NewProcessInstallmentPaymentUsecase(
 		txmanagerRepo, orderInstallmentRepo, walletRepo, postgresOrderRepo, notifService,
 	).WithUnitOfWork(txmanagerRepo).WithEscrowReservationRepo(installmentEscrowReservationRepo).WithPaymentRepo(paymentRepo).WithAllocationRepo(installmentPaymentAllocationRepo).WithRequirePaymentProof(true).WithTxnRepo(walletTxnRepo).WithRequireLedger(true)
