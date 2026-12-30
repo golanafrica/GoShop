@@ -381,7 +381,7 @@ func (uc *ProcessInstallmentPaymentUsecase) verifyAndAllocatePayment(txCtx conte
 	if payment.AmountCents != req.AmountCents {
 		return fmt.Errorf("%w: payment amount mismatch", repository.ErrInstallmentPaymentConflict)
 	}
-	if strings.TrimSpace(req.Currency) != "" && !strings.EqualFold(strings.TrimSpace(payment.Currency), strings.TrimSpace(req.Currency)) {
+	if strings.TrimSpace(req.Currency) != "" && !strings.EqualFold(strings.TrimSpace(string(payment.Currency)), strings.TrimSpace(req.Currency)) {
 		return fmt.Errorf("%w: payment currency mismatch", repository.ErrInstallmentPaymentConflict)
 	}
 	if payment.ProviderRef != nil && strings.TrimSpace(*payment.ProviderRef) != "" && paymentRefStr != "" {
@@ -403,7 +403,7 @@ func (uc *ProcessInstallmentPaymentUsecase) verifyAndAllocatePayment(txCtx conte
 			Provider:      string(payment.Provider),
 			ProviderRef:   ref,
 			AmountCents:   payment.AmountCents,
-			Currency:      payment.Currency,
+			Currency:      string(payment.Currency),
 		})
 		if err != nil {
 			return fmt.Errorf("échec de l'enregistrement de l'allocation de paiement: %w", err)
