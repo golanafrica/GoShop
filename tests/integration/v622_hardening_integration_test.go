@@ -14,6 +14,7 @@ import (
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
+	disputeinfra "Goshop/infrastructure/postgres/dispute"
 	escrowinfra "Goshop/infrastructure/postgres/escrow"
 	"Goshop/infrastructure/postgres/installment"
 	"Goshop/infrastructure/postgres/order"
@@ -335,7 +336,8 @@ func TestV622_InstallmentPaymentEscrowHoldAndAutoReleaseMultiTenant(t *testing.T
 	txnRepo := wallet.NewWalletTransactionRepositoryInfrastructure(sharedDB)
 	installmentRepo := installment.NewOrderInstallmentRepository(sharedDB)
 	escrowReservationRepo := installment.NewInstallmentEscrowReservationRepository(sharedDB)
-
+	disputeRepo := disputeinfra.NewDisputeRepositoryPostgres(sharedDB)
+	
 	processUC := installmentusecase.NewProcessInstallmentPaymentUsecase(
 		txManager,
 		installmentRepo,
@@ -354,7 +356,7 @@ func TestV622_InstallmentPaymentEscrowHoldAndAutoReleaseMultiTenant(t *testing.T
 	sched := scheduler.NewInstallmentAutoReleaseScheduler(
 		orderRepo,
 		installmentRepo,
-		nil,
+		disputeRepo,
 		releaseUC,
 		nil,
 		zerolog.Nop(),
