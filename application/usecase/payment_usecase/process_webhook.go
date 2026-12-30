@@ -424,6 +424,7 @@ func (uc *ProcessWebhookUsecase) Execute(ctx context.Context, providerCode entit
 				}
 				paymentEntity.Metadata["escrow_created"] = true
 				paymentEntity.CommissionStatus = entity.CommissionStatusEscrowRetained
+				delete(paymentEntity.Metadata, "escrow_pending")
 				if updateErr := paymentRepoTx.Update(txCtx, paymentEntity); updateErr != nil {
 					return fmt.Errorf("failed to update payment with escrow flag: %w", updateErr)
 				}
