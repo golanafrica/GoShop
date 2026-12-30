@@ -330,7 +330,7 @@ func (uc *CompletePaymentUsecase) ensureOrderConfirmed(
 	order.AcceptedAt = &acceptedAt
 	order.UpdatedAt = acceptedAt
 
-	if err := uc.orderRepo.UpdateOrder(ctx, order); err != nil {
+	if err := confirmOrderConditionally(ctx, uc.orderRepo, order); err != nil {
 		logger.Error().Err(err).Str("order_id", orderIDStr).Msg("ensureOrderConfirmed: failed to update order")
 		return fmt.Errorf("failed to update order status: %w", err)
 	}
