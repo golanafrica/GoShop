@@ -39,6 +39,7 @@ func TestOpenDisputeReReadsEscrowUnderLock(t *testing.T) {
 			escrows.EXPECT().FindByOrderID(ctx, orderIDStr).Return(stale, nil)
 			txm.EXPECT().BeginTx(ctx).Return(tx, nil)
 			disputes.EXPECT().WithTX(tx).Return(disputes)
+			orders.EXPECT().WithTX(tx).Return(orders).AnyTimes()
 			escrows.EXPECT().WithTX(tx).Return(escrows)
 			escrows.EXPECT().FindByIDForUpdate(ctx, stale.ID.String()).Return(&locked, nil)
 			disputes.EXPECT().ExistsByOrderID(ctx, orderID).Return(false, tc.err)
