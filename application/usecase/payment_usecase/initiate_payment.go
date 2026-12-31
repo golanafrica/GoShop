@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	paymentdto "Goshop/application/dto/payment_dto"
@@ -125,6 +126,10 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 		return nil, fmt.Errorf("create payment entity: %w", err)
 	}
 
+	if newPayment.Currency != entity.CurrencyXOF && newPayment.Currency != entity.CurrencyXAF {
+		return nil, fmt.Errorf("unsupported payment currency: %s", newPayment.Currency)
+	}
+
 	newPayment.CustomerPhone = &req.PhoneNumber
 	if req.CustomerEmail != "" {
 		newPayment.CustomerEmail = &req.CustomerEmail
@@ -137,7 +142,8 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 	newPayment.Metadata = make(map[string]interface{})
 	if req.Metadata != nil {
 		for k, v := range req.Metadata {
-			switch k { case "otp", "pin", "escrow_created", "escrow_id", "provider_intent_id", "provider_transaction_id", "pay_in_channel", "commission_status", "commission_cents", "refunded_amount_cents", "webhook_external_id":
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "otp", "pin", "escrow_pending", "escrow_created", "escrow_id", "provider_intent_id", "provider_transaction_id", "pay_in_channel", "commission_status", "commission_cents", "refunded_amount_cents", "webhook_external_id", "reference_type", "reference_id", "tranche_num", "installment_id":
 				continue
 			}
 			newPayment.Metadata[k] = v
@@ -162,7 +168,7 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 	providerReq := &payment.PaymentRequest{
 		PaymentID:   newPayment.ID.String(),
 		AmountCents: totalCents,
-		Currency:    entity.CurrencyXOF,
+		Currency:    newPayment.Currency,
 		PhoneNumber: req.PhoneNumber,
 		CustomerRef: shop.OwnerID,
 		Description: req.Description,
@@ -176,6 +182,10 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 	// Fusionner les metadata de la requête (ex: flow, operator, otp)
 	if req.Metadata != nil {
 		for k, v := range req.Metadata {
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "order_id", "shop_id", "escrow_pending", "escrow_created", "escrow_id", "provider_intent_id", "provider_transaction_id", "pay_in_channel", "commission_status", "commission_cents", "refunded_amount_cents", "webhook_external_id", "reference_type", "reference_id", "tranche_num", "installment_id":
+				continue
+			}
 			providerReq.Metadata[k] = v
 		}
 	}
