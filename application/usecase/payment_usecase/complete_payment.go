@@ -17,12 +17,13 @@ import (
 )
 
 type CompletePaymentUsecase struct {
-	paymentRepo      repository.PaymentRepository
-	orderRepo        repository.OrderRepository
-	registry         PaymentRegistry
-	shopSettingsRepo ShopPaymentSettingsRepository
-	escrowRepo       repository.EscrowAccountRepository
-	uow              repository.UnitOfWork
+	paymentRepo          repository.PaymentRepository
+	orderRepo            repository.OrderRepository
+	registry             PaymentRegistry
+	shopSettingsRepo     ShopPaymentSettingsRepository
+	escrowRepo           repository.EscrowAccountRepository
+	uow                  repository.UnitOfWork
+	installmentProcessor InstallmentPaymentProcessor
 }
 
 func NewCompletePaymentUsecase(
@@ -44,6 +45,12 @@ func NewCompletePaymentUsecase(
 // WithUnitOfWork injecte le UnitOfWork pour rendre la finalisation atomique (optionnel).
 func (uc *CompletePaymentUsecase) WithUnitOfWork(uow repository.UnitOfWork) *CompletePaymentUsecase {
 	uc.uow = uow
+	return uc
+}
+
+// WithInstallmentProcessor injecte le processeur de paiements échelonnés (optionnel).
+func (uc *CompletePaymentUsecase) WithInstallmentProcessor(p InstallmentPaymentProcessor) *CompletePaymentUsecase {
+	uc.installmentProcessor = p
 	return uc
 }
 
@@ -148,7 +155,7 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 	}
 	finalizedInTx := false
 	if completeResp.Status == "DONE" {
-		// 🛡️ PR 4 AUDIT : Marquer le succès D'ABORD.
+		// 🛡 PR 4 AUDIT : Marquer le succès D'ABORD.
 		if paymentEntity.AmountCents > 0 && (completeResp.Amount <= 0 || int64(completeResp.Amount)*100 != paymentEntity.AmountCents) {
 			return nil, fmt.Errorf("payment amount mismatch: expected %d cents, got %d cents", paymentEntity.AmountCents, int64(completeResp.Amount)*100)
 		}
@@ -162,7 +169,10 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 			paymentEntity.Metadata["provider_transaction_id"] = completeResp.TransactionID
 		}
 		successRef := "" // paymentEntity.ProviderRef
-		if paymentEntity.ProviderRef != nil { successRef = *paymentEntity.ProviderRef }; if successRef == "" {
+		if paymentEntity.ProviderRef != nil {
+			successRef = *paymentEntity.ProviderRef
+		}
+		if successRef == "" {
 			successRef = completeResp.TransactionID
 		}
 		if err := paymentEntity.MarkSuccess(successRef); err != nil {
@@ -173,15 +183,43 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 			Str("transaction_id", completeResp.TransactionID).
 			Msg("Payment completed successfully")
 
-		escrowAlreadyCreated := false
-		if paymentEntity.Metadata != nil {
-			if created, ok := paymentEntity.Metadata["escrow_created"].(bool); ok && created {
-				escrowAlreadyCreated = true
+		isInstallment := paymentEntity.ReferenceType != nil && *paymentEntity.ReferenceType == "installment"
+		isCredit := paymentEntity.ReferenceType != nil && (*paymentEntity.ReferenceType == "credit_installment" || *paymentEntity.ReferenceType == "credit_down_payment")
+
+		if isInstallment {
+			paymentEntity.CommissionStatus = entity.CommissionStatusEscrowRetained
+			delete(paymentEntity.Metadata, "escrow_pending")
+			if err := uc.paymentRepo.Update(ctx, paymentEntity); err != nil {
+				return nil, fmt.Errorf("update installment payment: %w", err)
 			}
-		}
-		
-		// 🛡️ PR4 : Gestion robuste de la confirmation de commande et de l'escrow
-		if paymentEntity.OrderID != uuid.Nil {
+			finalizedInTx = true
+
+			if uc.installmentProcessor != nil {
+				trancheNum, ok := extractInstallmentTrancheNum(paymentEntity.Metadata)
+				if !ok {
+					return nil, fmt.Errorf("missing tranche_num in installment payment metadata (payment_id=%s)", paymentEntity.ID.String())
+				}
+				if err := uc.installmentProcessor.ProcessConfirmedInstallmentPayment(
+					ctx,
+					paymentEntity.ShopID.String(),
+					paymentEntity.OrderID.String(),
+					trancheNum,
+					paymentEntity.ID.String(),
+					successRef,
+					paymentEntity.AmountCents,
+				); err != nil {
+					return nil, fmt.Errorf("process confirmed installment payment: %w", err)
+				}
+			}
+		} else if paymentEntity.OrderID != uuid.Nil && !isCredit {
+			escrowAlreadyCreated := false
+			if paymentEntity.Metadata != nil {
+				if created, ok := paymentEntity.Metadata["escrow_created"].(bool); ok && created {
+					escrowAlreadyCreated = true
+				}
+			}
+
+			// 🛡 PR4 : Gestion robuste de la confirmation de commande et de l'escrow
 			if escrowAlreadyCreated {
 				// Chemin de récupération : l'escrow existe déjà, on s'assure juste que la commande est confirmée
 				logger.Info().Msg("Escrow already created — ensuring order confirmed only (recovery path)")
@@ -258,8 +296,6 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 					}
 					finalizedInTx = true
 
-					
-
 					logger.Info().
 						Int64("gross_amount", paymentEntity.AmountCents).
 						Int64("provider_fees_cents", providerFeesCents).
@@ -267,8 +303,6 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 						Int64("escrow_amount", netAmountCents).
 						Str("escrow_id", escrow.ID.String()).
 						Msg("✅ Funds successfully locked in Escrow via /complete")
-
-					
 				}
 			}
 		}
@@ -277,11 +311,11 @@ func (uc *CompletePaymentUsecase) Execute(ctx context.Context, req *paymentdto.C
 	}
 
 	// Sauvegarde finale (si tout s'est bien passé ou si on est dans le chemin escrowAlreadyCreated)
-if !finalizedInTx {
-			if err := uc.paymentRepo.Update(ctx, paymentEntity); err != nil {
-		return nil, fmt.Errorf("update payment: %w", err)
+	if !finalizedInTx {
+		if err := uc.paymentRepo.Update(ctx, paymentEntity); err != nil {
+			return nil, fmt.Errorf("update payment: %w", err)
+		}
 	}
-}
 
 	description := ""
 	if paymentEntity.Description != nil {
@@ -310,6 +344,9 @@ func (uc *CompletePaymentUsecase) ensureOrderConfirmed(
 	paymentEntity *entity.Payment,
 	logger *zerolog.Logger,
 ) error {
+	if paymentEntity.ReferenceType != nil && (*paymentEntity.ReferenceType == "installment" || *paymentEntity.ReferenceType == "credit_installment" || *paymentEntity.ReferenceType == "credit_down_payment") {
+		return nil
+	}
 	if uc.orderRepo == nil || paymentEntity.OrderID == uuid.Nil {
 		return nil
 	}
