@@ -107,6 +107,11 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 			postRelease bool
 		)
 		if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+			if locker, ok := uc.orderRepo.(repository.OrderLockingReader); ok {
+				if _, err := locker.FindByIDForUpdate(txCtx, req.OrderID); err != nil {
+					return fmt.Errorf("échec du verrouillage de la commande: %w", err)
+				}
+			}	
 			lockedEscrow, err := uc.escrowRepo.FindByIDForUpdate(txCtx, escrow.ID.String())
 			if err != nil {
 				return fmt.Errorf("lock escrow: %w", err)
@@ -189,6 +194,12 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 
 	disputeRepoTx := uc.disputeRepo.WithTX(tx)
 	escrowRepoTx := uc.escrowRepo.WithTX(tx)
+	orderRepoTx := uc.orderRepo.WithTX(tx)
+	if locker, ok := orderRepoTx.(repository.OrderLockingReader); ok {
+		if _, err := locker.FindByIDForUpdate(ctx, req.OrderID); err != nil {
+			return nil, fmt.Errorf("échec du verrouillage de la commande: %w", err)
+		}
+	}	
 	escrow, err = escrowRepoTx.FindByIDForUpdate(ctx, escrow.ID.String())
 	if err != nil {
 		return nil, fmt.Errorf("lock escrow: %w", err)
