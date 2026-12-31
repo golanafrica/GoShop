@@ -832,3 +832,81 @@ func (or *OrderPostgresInfra) FindByIDAdmin(ctx context.Context, id string) (*en
 	
 	return order, nil
 }
+
+var _ repository.OrderLockingReader = (*OrderPostgresInfra)(nil)
+
+// FindByIDForUpdate trouve une commande par ID dans le shop courant en posant un verrou FOR UPDATE sur la ligne orders.
+func (or *OrderPostgresInfra) FindByIDForUpdate(ctx context.Context, id string) (*entity.Order, error) {
+	shopID, err := or.getShopID(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	query := `
+		SELECT id, shop_id, customer_id, total_cents, status, created_at, updated_at,
+		       payment_method, accepted_at, rejected_at, delivered_at, cancelled_at,
+		       delivery_notes, amount_received_cents, reserved_until
+		FROM orders 
+		WHERE id = $1 AND shop_id = $2
+		FOR UPDATE
+	`
+
+	order := &entity.Order{}
+	err = or.queryRowContext(ctx, query, id, shopID).Scan(
+		&order.ID,
+		&order.ShopID,
+		&order.CustomerID,
+		&order.TotalCents,
+		&order.Status,
+		&order.CreatedAt,
+		&order.UpdatedAt,
+		&order.PaymentMethod,
+		&order.AcceptedAt,
+		&order.RejectedAt,
+		&order.DeliveredAt,
+		&order.CancelledAt,
+		&order.DeliveryNotes,
+		&order.AmountReceivedCents,
+		&order.ReservedUntil,
+	)
+
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, fmt.Errorf("order %s not found", id)
+		}
+		return nil, fmt.Errorf("failed to fetch order: %w", err)
+	}
+
+	// Récupérer les items de la commande
+	queryItem := `SELECT id, order_id, product_id, quantity, price_cents, subtotal_cents 
+		FROM order_items
+		WHERE order_id = $1`
+
+	rows, err := or.queryContext(ctx, queryItem, id)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch order items: %w", err)
+	}
+	defer rows.Close()
+
+	order.Items = []*entity.OrderItem{}
+	for rows.Next() {
+		item := &entity.OrderItem{}
+		err := rows.Scan(
+			&item.ID,
+			&item.OrderID,
+			&item.ProductID,
+			&item.Quantity,
+			&item.PriceCents,
+			&item.SubTotal_Cents,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan order item: %w", err)
+		}
+		order.Items = append(order.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate order items: %w", err)
+	}
+
+	return order, nil
+}
