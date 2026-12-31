@@ -586,6 +586,8 @@ func TestV624_FCFAWholeUnitRoundingAndMetadataProtection(t *testing.T) {
 
 	// Protection des métadonnées via InitiatePaymentUsecase
 	fx := setupV623ShopFixture(t, string(entity.OrderStatusPending), 10000)
+	_, err := sharedDB.Exec("INSERT INTO order_items (id, order_id, product_id, quantity, price_cents, subtotal_cents) VALUES ($1, $2, $3, 1, 10000, 10000)", uuid.New(), fx.orderID, fx.productID)
+	require.NoError(t, err)
 	orderRepo := order.NewOrderPostgresInfra(sharedDB)
 	paymentRepo := payment.NewPaymentRepositoryPostgres(sharedDB)
 	fakeProvider := newV624FakePaymentProvider(entity.PaymentProvider("yenga_pay"))
