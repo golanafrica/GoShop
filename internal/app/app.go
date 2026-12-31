@@ -460,7 +460,7 @@ func (a *App) setupRouter() {
 		paymentRepo,
 		paymentRegistry,
 		txmanagerRepo,
-	).WithUnitOfWork(txmanagerRepo)
+	).WithUnitOfWork(txmanagerRepo).WithOrderRepo(postgresOrderRepo)
 
 	creditWalletUC := walletusecase.NewCreditWalletUsecase(walletRepo, walletTxnRepo, escrowRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
 	debitWalletUC := walletusecase.NewDebitWalletUsecase(walletRepo, walletTxnRepo, txmanagerRepo).WithUnitOfWork(txmanagerRepo)
