@@ -70,7 +70,7 @@ func (f *proofAllocationRepo) RecordAllocation(_ context.Context, alloc reposito
 	return nil
 }
 
-func newProofOrderFixture(orderID, shopID string) *entity.Order {
+var proofRefTypeInstallment = "installment"; func newProofOrderFixture(orderID, shopID string) *entity.Order {
 	return &entity.Order{
 		ID:     orderID,
 		ShopID: shopID,
@@ -138,7 +138,7 @@ func TestProcessInstallmentPayment_ProofRequired_NonSuccessPayment(t *testing.T)
 		AmountCents: 5000,
 		Currency:    "XOF",
 		ProviderRef: &providerRef,
-		Status:      entity.PaymentStatusPending,
+		Provider: entity.PaymentProvider("yenga_pay"), ReferenceType: &proofRefTypeInstallment, ReferenceID: &tranche1.ID, Status: entity.PaymentStatusPending,
 	}, nil)
 
 	err := uc.Execute(context.Background(), installmentusecase.ProcessPaymentRequest{
@@ -185,7 +185,7 @@ func TestProcessInstallmentPayment_ProofRequired_AmountOrRefMismatch(t *testing.
 			AmountCents: 4000,
 			Currency:    "XOF",
 			ProviderRef: &providerRef,
-			Status:      entity.PaymentStatusSuccess,
+			Provider: entity.PaymentProvider("yenga_pay"), ReferenceType: &proofRefTypeInstallment, ReferenceID: &tranche1.ID, Status: entity.PaymentStatusSuccess,
 		}, nil)
 
 		err := uc.Execute(context.Background(), installmentusecase.ProcessPaymentRequest{
@@ -231,7 +231,7 @@ func TestProcessInstallmentPayment_ProofRequired_AmountOrRefMismatch(t *testing.
 			AmountCents: 5000,
 			Currency:    "XOF",
 			ProviderRef: &actualRef,
-			Status:      entity.PaymentStatusSuccess,
+			Provider: entity.PaymentProvider("yenga_pay"), ReferenceType: &proofRefTypeInstallment, ReferenceID: &tranche1.ID, Status: entity.PaymentStatusSuccess,
 		}, nil)
 
 		err := uc.Execute(context.Background(), installmentusecase.ProcessPaymentRequest{
@@ -284,7 +284,7 @@ func TestProcessInstallmentPayment_ProofRequired_ValidPaymentAllocatesAndCredits
 		AmountCents: 5000,
 		Currency:    "XOF",
 		ProviderRef: &providerRef,
-		Status:      entity.PaymentStatusSuccess,
+		Provider: entity.PaymentProvider("yenga_pay"), ReferenceType: &proofRefTypeInstallment, ReferenceID: &tranche1.ID, Status: entity.PaymentStatusSuccess,
 	}, nil)
 	walletRepo.EXPECT().FindByShopIDForUpdate(gomock.Any(), shopUUID).Return(wallet, nil)
 	walletRepo.EXPECT().Update(gomock.Any(), wallet).Return(nil)
@@ -341,7 +341,7 @@ func TestProcessInstallmentPayment_ProofRequired_DuplicateAllocationConflict(t *
 		AmountCents: 5000,
 		Currency:    "XOF",
 		ProviderRef: &providerRef,
-		Status:      entity.PaymentStatusSuccess,
+		Provider: entity.PaymentProvider("yenga_pay"), ReferenceType: &proofRefTypeInstallment, ReferenceID: &tranche1.ID, Status: entity.PaymentStatusSuccess,
 	}, nil)
 
 	err := uc.Execute(context.Background(), installmentusecase.ProcessPaymentRequest{

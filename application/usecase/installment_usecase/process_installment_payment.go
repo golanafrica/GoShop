@@ -139,12 +139,12 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 			}
 
 			if targetInst.IsPaid() {
-				if targetInst.AmountCents == req.AmountCents && targetInst.PaymentRef != nil && strings.TrimSpace(*targetInst.PaymentRef) == strings.TrimSpace(req.PaymentRef) {
-					log.Warn().Str("order_id", req.OrderID).Msg("Installment already paid (idempotent)")
-					alreadyPaid = true
-					return nil
+				if err := uc.verifyPaidTrancheIdempotency(txCtx, targetInst, req); err != nil {
+					return err
 				}
-				return fmt.Errorf("%w: tranche %d already paid with different reference or amount", repository.ErrInstallmentPaymentConflict, req.TrancheNum)
+				log.Warn().Str("order_id", req.OrderID).Msg("Installment already paid (idempotent)")
+				alreadyPaid = true
+				return nil
 			}
 
 			if targetInst.AmountCents != req.AmountCents {
@@ -156,7 +156,7 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 				return fmt.Errorf("order_id invalide: %w", err)
 			}
 
-			if err := uc.verifyAndAllocatePayment(txCtx, req, orderUUID, shopUUID, targetInst.ID); err != nil {
+			if err := uc.verifyAndAllocatePayment(txCtx, uc.paymentRepo, req, orderUUID, shopUUID, targetInst.ID); err != nil {
 				return err
 			}
 
@@ -286,11 +286,11 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 	}
 
 	if targetInst.IsPaid() {
-		if targetInst.AmountCents == req.AmountCents && targetInst.PaymentRef != nil && strings.TrimSpace(*targetInst.PaymentRef) == strings.TrimSpace(req.PaymentRef) {
-			log.Warn().Str("order_id", req.OrderID).Msg("Installment already paid (idempotent)")
-			return nil
+		if err := uc.verifyPaidTrancheIdempotency(ctx, targetInst, req); err != nil {
+			return err
 		}
-		return fmt.Errorf("%w: tranche %d already paid with different reference or amount", repository.ErrInstallmentPaymentConflict, req.TrancheNum)
+		log.Warn().Str("order_id", req.OrderID).Msg("Installment already paid (idempotent)")
+		return nil
 	}
 
 	if targetInst.AmountCents != req.AmountCents {
@@ -302,7 +302,12 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 		return fmt.Errorf("order_id invalide: %w", err)
 	}
 
-	if err := uc.verifyAndAllocatePayment(ctx, req, orderUUID, shopUUID, targetInst.ID); err != nil {
+	var paymentRepoTx repository.PaymentRepository
+	if uc.paymentRepo != nil {
+		paymentRepoTx = uc.paymentRepo.WithTX(tx)
+	}
+
+	if err := uc.verifyAndAllocatePayment(ctx, paymentRepoTx, req, orderUUID, shopUUID, targetInst.ID); err != nil {
 		return err
 	}
 
@@ -363,11 +368,42 @@ func (uc *ProcessInstallmentPaymentUsecase) Execute(ctx context.Context, req Pro
 	return nil
 }
 
-func (uc *ProcessInstallmentPaymentUsecase) verifyAndAllocatePayment(txCtx context.Context, req ProcessPaymentRequest, orderUUID, shopUUID uuid.UUID, installmentID string) error {
-	if !uc.requirePaymentProof && uc.paymentRepo == nil {
+func (uc *ProcessInstallmentPaymentUsecase) verifyPaidTrancheIdempotency(ctx context.Context, targetInst *entity.OrderInstallment, req ProcessPaymentRequest) error {
+	if targetInst.AmountCents != req.AmountCents || targetInst.PaymentRef == nil || strings.TrimSpace(*targetInst.PaymentRef) != strings.TrimSpace(req.PaymentRef) {
+		return fmt.Errorf("%w: tranche %d already paid with different reference or amount", repository.ErrInstallmentPaymentConflict, req.TrancheNum)
+	}
+	if reader, ok := uc.allocationRepo.(repository.InstallmentPaymentAllocationReader); ok {
+		instUUID, err := uuid.Parse(targetInst.ID)
+		if err != nil {
+			return fmt.Errorf("installment_id invalide: %w", err)
+		}
+		alloc, err := reader.GetByInstallmentID(ctx, instUUID)
+		if err != nil {
+			return fmt.Errorf("échec de la vérification de l'allocation existante: %w", err)
+		}
+		if alloc != nil {
+			if alloc.AmountCents != req.AmountCents {
+				return fmt.Errorf("%w: tranche %d allocation amount mismatch", repository.ErrInstallmentPaymentConflict, req.TrancheNum)
+			}
+			if paymentIDStr := strings.TrimSpace(req.PaymentID); paymentIDStr != "" && alloc.PaymentID.String() != paymentIDStr {
+				return fmt.Errorf("%w: tranche %d allocation payment_id mismatch", repository.ErrInstallmentPaymentConflict, req.TrancheNum)
+			}
+			if providerStr := strings.TrimSpace(req.Provider); providerStr != "" && !strings.EqualFold(strings.TrimSpace(alloc.Provider), providerStr) {
+				return fmt.Errorf("%w: tranche %d allocation provider mismatch", repository.ErrInstallmentPaymentConflict, req.TrancheNum)
+			}
+			if paymentRefStr := strings.TrimSpace(req.PaymentRef); paymentRefStr != "" && strings.TrimSpace(alloc.ProviderRef) != paymentRefStr {
+				return fmt.Errorf("%w: tranche %d allocation provider_ref mismatch", repository.ErrInstallmentPaymentConflict, req.TrancheNum)
+			}
+		}
+	}
+	return nil
+}
+
+func (uc *ProcessInstallmentPaymentUsecase) verifyAndAllocatePayment(txCtx context.Context, paymentRepo repository.PaymentRepository, req ProcessPaymentRequest, orderUUID, shopUUID uuid.UUID, installmentID string) error {
+	if !uc.requirePaymentProof && paymentRepo == nil {
 		return nil
 	}
-	if uc.requirePaymentProof && (uc.paymentRepo == nil || uc.allocationRepo == nil) {
+	if uc.requirePaymentProof && (paymentRepo == nil || uc.allocationRepo == nil) {
 		return repository.ErrInstallmentPaymentProofRequired
 	}
 
@@ -386,12 +422,16 @@ func (uc *ProcessInstallmentPaymentUsecase) verifyAndAllocatePayment(txCtx conte
 		if err != nil {
 			return fmt.Errorf("%w: invalid payment_id", repository.ErrInstallmentPaymentProofRequired)
 		}
-		payment, err = uc.paymentRepo.FindByID(txCtx, paymentID)
+		if lockingReader, ok := paymentRepo.(repository.PaymentLockingReader); ok {
+			payment, err = lockingReader.FindByIDForUpdate(txCtx, paymentID)
+		} else {
+			payment, err = paymentRepo.FindByID(txCtx, paymentID)
+		}
 		if err != nil || payment == nil {
 			return fmt.Errorf("%w: payment lookup failed", repository.ErrInstallmentPaymentProofRequired)
 		}
 	} else if providerStr != "" && paymentRefStr != "" {
-		payment, err = uc.paymentRepo.FindByProviderRefForUpdate(txCtx, entity.PaymentProvider(providerStr), paymentRefStr)
+		payment, err = paymentRepo.FindByProviderRefForUpdate(txCtx, entity.PaymentProvider(providerStr), paymentRefStr)
 		if err != nil || payment == nil {
 			return fmt.Errorf("%w: payment lookup failed", repository.ErrInstallmentPaymentProofRequired)
 		}
@@ -399,6 +439,16 @@ func (uc *ProcessInstallmentPaymentUsecase) verifyAndAllocatePayment(txCtx conte
 		return repository.ErrInstallmentPaymentProofRequired
 	}
 
+	switch strings.ToLower(strings.TrimSpace(string(payment.Provider))) {
+	case "", "cash", "cod", "manual":
+		return fmt.Errorf("%w: non-platform payment provider %q is not accepted", repository.ErrInstallmentPaymentProofRequired, payment.Provider)
+	}
+	if payment.ReferenceType == nil || strings.TrimSpace(*payment.ReferenceType) != "installment" {
+		return fmt.Errorf("%w: payment reference_type must be installment", repository.ErrInstallmentPaymentProofRequired)
+	}
+	if payment.ReferenceID == nil || strings.TrimSpace(*payment.ReferenceID) != installmentID {
+		return fmt.Errorf("%w: payment reference_id mismatch", repository.ErrInstallmentPaymentConflict)
+	}
 	if payment.Status != entity.PaymentStatusSuccess {
 		return fmt.Errorf("%w: payment status is %s", repository.ErrInstallmentPaymentProofRequired, payment.Status)
 	}

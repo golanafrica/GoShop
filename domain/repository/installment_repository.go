@@ -101,3 +101,8 @@ var (
 type InstallmentRefundGuard interface {
 	HasBlockingRefundForOrder(ctx context.Context, orderID uuid.UUID) (bool, error)
 }
+
+// InstallmentPaymentAllocationReader définit une interface optionnelle pour lire l'allocation de paiement d'une tranche.
+type InstallmentPaymentAllocationReader interface {
+	GetByInstallmentID(ctx context.Context, installmentID uuid.UUID) (*InstallmentPaymentAllocation, error)
+}

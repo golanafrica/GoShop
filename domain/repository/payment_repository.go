@@ -95,3 +95,8 @@ type PaymentFilters struct {
 	Limit    int
 	Offset   int
 }
+
+// PaymentLockingReader définit une interface optionnelle pour verrouiller un paiement par son ID.
+type PaymentLockingReader interface {
+	FindByIDForUpdate(ctx context.Context, id uuid.UUID) (*entity.Payment, error)
+}
