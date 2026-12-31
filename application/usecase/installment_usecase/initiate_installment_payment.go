@@ -206,6 +206,12 @@ func (uc *InitiateInstallmentPaymentUsecase) Execute(ctx context.Context, req In
 	newPayment.Metadata["installment_id"] = targetInst.ID
 
 	if err := uc.paymentRepo.Create(ctx, newPayment); err != nil {
+		errStr := err.Error()
+		if strings.Contains(errStr, "23505") ||
+			strings.Contains(errStr, "uq_payments_one_active_installment") ||
+			strings.Contains(strings.ToLower(errStr), "duplicate key") {
+			return nil, fmt.Errorf("%w: active payment already exists for tranche %d", ErrInstallmentPaymentInProgress, targetInst.TrancheNumber)
+		}
 		return nil, fmt.Errorf("save payment: %w", err)
 	}
 
@@ -230,6 +236,18 @@ func (uc *InitiateInstallmentPaymentUsecase) Execute(ctx context.Context, req In
 
 	providerResp, err := provider.InitiatePayment(ctx, providerReq)
 	if err != nil {
+		var initUnknown *payment.ErrPaymentInitUnknown
+		if errors.As(err, &initUnknown) ||
+			errors.Is(err, context.DeadlineExceeded) ||
+			errors.Is(err, context.Canceled) {
+			if newPayment.Metadata == nil {
+				newPayment.Metadata = make(map[string]interface{})
+			}
+			newPayment.Metadata["reconciliation_required"] = true
+			newPayment.Metadata["last_init_error"] = err.Error()
+			_ = uc.paymentRepo.Update(ctx, newPayment)
+			return nil, fmt.Errorf("installment payment initiation outcome uncertain (reconciliation required): %w", err)
+		}
 		_ = newPayment.MarkFailed(err.Error())
 		_ = uc.paymentRepo.Update(ctx, newPayment)
 		return nil, fmt.Errorf("initiate installment payment with provider: %w", err)
