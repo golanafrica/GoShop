@@ -911,6 +911,7 @@ func (a *App) setupRouter() {
 	).WithProcessInstallmentPaymentUC(processInstallmentPaymentUC)
 	processWebhookUC.WithInstallmentProcessor(processInstallmentPaymentUC)
 	checkPaymentStatusUC.WithInstallmentProcessor(processInstallmentPaymentUC)
+	completePaymentUC.WithInstallmentProcessor(processInstallmentPaymentUC)
 
 	getMerchantDashboardUC := installmentusecase.NewGetMerchantDashboardUsecase(
 		postgresOrderRepo,
