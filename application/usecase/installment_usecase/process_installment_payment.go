@@ -520,3 +520,16 @@ func (uc *ProcessInstallmentPaymentUsecase) notifyMerchantAllPaid(ctx context.Co
 			Msg("📧 Merchant notification sent successfully: all installments paid")
 	}
 }
+
+// ProcessConfirmedInstallmentPayment adapte Execute à l'interface paymentusecase.InstallmentPaymentProcessor.
+func (uc *ProcessInstallmentPaymentUsecase) ProcessConfirmedInstallmentPayment(ctx context.Context, shopID, orderID string, trancheNum int, paymentID, paymentRef string, amountCents int64) error {
+	return uc.Execute(ctx, ProcessPaymentRequest{
+		ShopID:      shopID,
+		OrderID:     orderID,
+		TrancheNum:  trancheNum,
+		PaymentID:   paymentID,
+		PaymentRef:  paymentRef,
+		AmountCents: amountCents,
+	})
+}
+
