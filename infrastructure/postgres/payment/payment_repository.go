@@ -1404,3 +1404,24 @@ func (r *PaymentRepositoryPostgres) GetWebhookRetryCount(
 	}
 	return count, nil
 }
+
+func (r *PaymentRepositoryPostgres) FindByIDForUpdate(ctx context.Context, id uuid.UUID) (*entity.Payment, error) {
+	shopID, err := r.getShopID(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	query := `
+		SELECT id, shop_id, order_id, provider, provider_ref,
+		       amount_cents, currency, customer_phone, customer_email,
+		       description, status, metadata, initiated_at, completed_at,
+		       expires_at, reference_type, reference_id, webhook_external_id, provider_fees_cents,
+		       refunded_amount_cents, commission_cents, commission_rate_bps, commission_status, commission_collected_at,
+		       created_at, updated_at, version
+		FROM payments
+		WHERE id = $1 AND shop_id = $2
+		FOR UPDATE
+	`
+
+	return r.scanPayment(r.queryRowContext(ctx, query, id, shopID))
+}
