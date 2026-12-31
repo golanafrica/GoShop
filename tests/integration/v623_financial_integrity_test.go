@@ -116,7 +116,7 @@ func createV623SuccessPayment(
 	ctx context.Context,
 	shopID, orderID uuid.UUID,
 	amountCents int64,
-	providerRef string,
+	providerRef string, trancheNum int,
 ) *entity.Payment {
 	t.Helper()
 	now := time.Now()
@@ -127,7 +127,7 @@ func createV623SuccessPayment(
 	p.ProviderRef = &providerRef
 	p.Version = 1
 	refType := "installment"
-	refID := orderID.String()
+	var refID string; require.NoError(t, sharedDB.QueryRow("SELECT id FROM order_installments WHERE order_id = $1 AND tranche_number = $2", orderID, trancheNum).Scan(&refID))
 	p.ReferenceType = &refType
 	p.ReferenceID = &refID
 	require.NoError(t, paymentRepo.Create(ctx, p))
@@ -208,7 +208,7 @@ func TestV623_InstallmentProofAndLedgerReconciliation(t *testing.T) {
 
 	// Paiement tranche 1 avec preuve vérifiée
 	ref1 := "YP-V623-T1-" + uuid.NewString()
-	p1 := createV623SuccessPayment(t, paymentRepo, fx.ctx, fx.shopID, fx.orderID, 5000, ref1)
+	p1 := createV623SuccessPayment(t, paymentRepo, fx.ctx, fx.shopID, fx.orderID, 5000, ref1, 1)
 
 	err = processUC.Execute(fx.ctx, installmentusecase.ProcessPaymentRequest{
 		OrderID:     fx.orderID.String(),
@@ -280,7 +280,7 @@ func TestV623_InstallmentProofAndLedgerReconciliation(t *testing.T) {
 
 	// Paiement tranche 2 avec preuve vérifiée
 	ref2 := "YP-V623-T2-" + uuid.NewString()
-	p2 := createV623SuccessPayment(t, paymentRepo, fx.ctx, fx.shopID, fx.orderID, 5000, ref2)
+	p2 := createV623SuccessPayment(t, paymentRepo, fx.ctx, fx.shopID, fx.orderID, 5000, ref2, 2)
 
 	err = processUC.Execute(fx.ctx, installmentusecase.ProcessPaymentRequest{
 		OrderID:     fx.orderID.String(),
@@ -405,7 +405,7 @@ func TestV623_ReleaseBlockedByDisputeOrRefundInTransaction(t *testing.T) {
 		var firstPaymentID uuid.UUID
 		for tranche := 1; tranche <= 2; tranche++ {
 			ref := "YP-V623-DISP-" + uuid.NewString()
-			p := createV623SuccessPayment(t, paymentRepo, fx.ctx, fx.shopID, fx.orderID, 5000, ref)
+			p := createV623SuccessPayment(t, paymentRepo, fx.ctx, fx.shopID, fx.orderID, 5000, ref, tranche)
 			if tranche == 1 {
 				firstPaymentID = p.ID
 			}
@@ -485,7 +485,7 @@ func TestV623_ReleaseBlockedByDisputeOrRefundInTransaction(t *testing.T) {
 		var firstPaymentID uuid.UUID
 		for tranche := 1; tranche <= 2; tranche++ {
 			ref := "YP-V623-REF-" + uuid.NewString()
-			p := createV623SuccessPayment(t, paymentRepo, fx.ctx, fx.shopID, fx.orderID, 5000, ref)
+			p := createV623SuccessPayment(t, paymentRepo, fx.ctx, fx.shopID, fx.orderID, 5000, ref, tranche)
 			if tranche == 1 {
 				firstPaymentID = p.ID
 			}
@@ -571,7 +571,7 @@ func TestV623_MultiTenantTwoShopsIndependentBalancesAndIsolation(t *testing.T) {
 
 	for tranche := 1; tranche <= 2; tranche++ {
 		refA := "YP-V623-MT-A-" + uuid.NewString()
-		pA := createV623SuccessPayment(t, paymentRepo, fxA.ctx, fxA.shopID, fxA.orderID, 5000, refA)
+		pA := createV623SuccessPayment(t, paymentRepo, fxA.ctx, fxA.shopID, fxA.orderID, 5000, refA, tranche)
 		require.NoError(t, processUC.Execute(fxA.ctx, installmentusecase.ProcessPaymentRequest{
 			OrderID:     fxA.orderID.String(),
 			TrancheNum:  tranche,
@@ -582,7 +582,7 @@ func TestV623_MultiTenantTwoShopsIndependentBalancesAndIsolation(t *testing.T) {
 		}))
 
 		refB := "YP-V623-MT-B-" + uuid.NewString()
-		pB := createV623SuccessPayment(t, paymentRepo, fxB.ctx, fxB.shopID, fxB.orderID, 10000, refB)
+		pB := createV623SuccessPayment(t, paymentRepo, fxB.ctx, fxB.shopID, fxB.orderID, 10000, refB, tranche)
 		require.NoError(t, processUC.Execute(fxB.ctx, installmentusecase.ProcessPaymentRequest{
 			OrderID:     fxB.orderID.String(),
 			TrancheNum:  tranche,
