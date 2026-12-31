@@ -120,7 +120,7 @@ func TestCompletePaymentUsecase_V625_InstallmentRouting_Success(t *testing.T) {
 		CompletePayment(gomock.Any(), providerRef, "ORANGE", "+22670123456", "123456").
 		Return(&payment.CompletePaymentResponse{
 			Status:        "DONE",
-			Amount:        int(amountCents / 100),
+			Amount:        amountCents / 100,
 			TransactionID: "tx_v625_001",
 		}, nil)
 
@@ -139,7 +139,7 @@ func TestCompletePaymentUsecase_V625_InstallmentRouting_Success(t *testing.T) {
 	// Zéro appel à escrowRepo.Create et zéro confirmation directe de commande
 	mockEscrowRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Times(0)
 	mockOrderRepo.EXPECT().FindByID(gomock.Any(), gomock.Any()).Times(0)
-	mockOrderRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Times(0)
+	mockOrderRepo.EXPECT().UpdateOrder(gomock.Any(), gomock.Any()).Times(0)
 
 	resp, err := uc.Execute(ctx, createValidCompleteRequest(pay.ID.String()))
 	require.NoError(t, err)
