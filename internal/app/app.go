@@ -980,6 +980,7 @@ func (a *App) setupRouter() {
 
 	a.Logger.Info().Msg("✅ v4.7.0 Escrow auto-release scheduler initialized with atomic transactions")
 
+	reconcileInstallmentPaymentsUC := installmentusecase.NewReconcileInstallmentPaymentsUsecase(installmentPaymentAllocationRepo, orderInstallmentRepo, processInstallmentPaymentUC)
 	installmentAutoReleaseSched := appscheduler.NewInstallmentAutoReleaseScheduler(
 		postgresOrderRepo,
 		orderInstallmentRepo,
@@ -987,7 +988,7 @@ func (a *App) setupRouter() {
 		releaseEscrowFundsUC,
 		notifService,
 		a.Logger.Logger,
-	).WithShopRepo(shopRepo)
+	).WithShopRepo(shopRepo).WithPaymentReconciler(reconcileInstallmentPaymentsUC)
 	a.Logger.Info().Msg("✅ v5.2.0 Installment auto-release scheduler initialized (with notifications)")
 
 	walletGraceExpirySched := appscheduler.NewWalletGraceExpiryScheduler(
