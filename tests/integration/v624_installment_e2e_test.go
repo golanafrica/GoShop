@@ -399,7 +399,9 @@ func TestV624_ProofQualificationAndAllocationIdempotencyPostgres(t *testing.T) {
 		Provider:    "cash",
 	})
 	require.Error(t, err)
-
+	_, err = sharedDB.Exec(`UPDATE payments SET status = 'failed' WHERE id = $1`, pCash.ID)
+	require.NoError(t, err)
+	
 	// 4. Succès sur preuve valide pour la tranche 1
 	refValid := "YP-V624-VALID-T1-" + uuid.NewString()
 	pValid := createV623SuccessPayment(t, paymentRepo, fx.ctx, fx.shopID, fx.orderID, 5000, refValid, 1)
