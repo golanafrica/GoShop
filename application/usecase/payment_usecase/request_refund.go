@@ -66,6 +66,13 @@ func (uc *RefundPaymentUsecase) executeRefundRequest(ctx context.Context, req *p
 			if p == nil || p.ShopID != shop.ID {
 				return repository.ErrPaymentNotFound
 			}
+			if uc.orderRepo != nil && p.OrderID != uuid.Nil {
+				if locker, ok := uc.orderRepo.(repository.OrderLockingReader); ok {
+					if _, err := locker.FindByIDForUpdate(txCtx, p.OrderID.String()); err != nil {
+						return err
+					}
+				}
+			}
 
 			replay := func(existing *entity.PaymentRefund) error {
 				if existing == nil || existing.Status != entity.PaymentRefundRequested ||
@@ -171,6 +178,14 @@ func (uc *RefundPaymentUsecase) executeRefundRequest(ctx context.Context, req *p
 	}
 	if p == nil || p.ShopID != shop.ID {
 		return nil, repository.ErrPaymentNotFound
+	}
+	if uc.orderRepo != nil && p.OrderID != uuid.Nil {
+		orderRepoTx := uc.orderRepo.WithTX(tx)
+		if locker, ok := orderRepoTx.(repository.OrderLockingReader); ok {
+			if _, err := locker.FindByIDForUpdate(ctx, p.OrderID.String()); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	replay := func(existing *entity.PaymentRefund) (*paymentdto.PaymentResponse, error) {

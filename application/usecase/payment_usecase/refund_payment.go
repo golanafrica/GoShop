@@ -18,6 +18,7 @@ type RefundPaymentUsecase struct {
 	registry    PaymentRegistry
 	txManager   repository.TxManager
 	uow repository.UnitOfWork
+	orderRepo repository.OrderRepository
 }
 
 // NewRefundPaymentUsecase crée une nouvelle instance
@@ -36,6 +37,11 @@ func NewRefundPaymentUsecase(
 func (uc *RefundPaymentUsecase) WithUnitOfWork(uow repository.UnitOfWork) *RefundPaymentUsecase {
 	uc.uow = uow
 		return uc
+}
+
+func (uc *RefundPaymentUsecase) WithOrderRepo(orderRepo repository.OrderRepository) *RefundPaymentUsecase {
+	uc.orderRepo = orderRepo
+	return uc
 }
 
 // reverseRejectedRefund may only be called when no cash-out was submitted or

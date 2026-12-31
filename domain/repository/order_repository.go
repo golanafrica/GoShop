@@ -40,3 +40,7 @@ type ConditionalOrderStatusUpdater interface {
 	UpdateOrderIfStatus(ctx context.Context, order *entity.Order, expectedStatuses ...entity.OrderStatus) error
 	UpdateStatusIfCurrent(ctx context.Context, orderID uuid.UUID, newStatus string, allowedCurrentStatuses ...string) error
 }
+
+type OrderLockingReader interface {
+	FindByIDForUpdate(ctx context.Context, id string) (*entity.Order, error)
+}

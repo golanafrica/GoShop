@@ -331,6 +331,7 @@ func TestReleaseEscrowFunds_RejectsInvalidOrderStatus(t *testing.T) {
 			)
 
 			txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+			orderRepo.EXPECT().WithTX(mockTx).Return(orderRepo).AnyTimes()
 			orderRepo.EXPECT().FindByID(gomock.Any(), orderID).Return(&entity.Order{
 				ID:         orderID,
 				ShopID:     shopID,
@@ -371,6 +372,7 @@ func TestReleaseEscrowFunds_FailClosedOnDuplicateLedgerKey(t *testing.T) {
 	}
 
 	txManager.EXPECT().BeginTx(gomock.Any()).Return(mockTx, nil)
+	orderRepo.EXPECT().WithTX(mockTx).Return(orderRepo).AnyTimes()
 	walletRepo.EXPECT().WithTX(mockTx).Return(walletRepo)
 	txnRepo.EXPECT().WithTX(mockTx).Return(txnRepo)
 	orderRepo.EXPECT().FindByID(gomock.Any(), orderID).Return(&entity.Order{
