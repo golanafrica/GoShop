@@ -36,6 +36,7 @@ type InstallmentAutoReleaseScheduler struct {
 	notifService    service.NotificationService
 	logger          zerolog.Logger
 	shopRepo        InstallmentShopLister
+	paymentReconciler *installmentusecase.ReconcileInstallmentPaymentsUsecase
 }
 
 func NewInstallmentAutoReleaseScheduler(
@@ -60,6 +61,11 @@ func (s *InstallmentAutoReleaseScheduler) WithShopRepo(shopRepo InstallmentShopL
 	return s
 }
 
+func (s *InstallmentAutoReleaseScheduler) WithPaymentReconciler(r *installmentusecase.ReconcileInstallmentPaymentsUsecase) *InstallmentAutoReleaseScheduler {
+		s.paymentReconciler = r
+	return s
+}
+
 func (s *InstallmentAutoReleaseScheduler) RunAutoRelease(ctx context.Context) error {
 	_, err := s.RunAutoReleaseWithSummary(ctx)
 	return err
@@ -67,12 +73,30 @@ func (s *InstallmentAutoReleaseScheduler) RunAutoRelease(ctx context.Context) er
 
 func (s *InstallmentAutoReleaseScheduler) RunAutoReleaseWithSummary(ctx context.Context) (AutoReleaseSummary, error) {
 	var summary AutoReleaseSummary
+	var reconcileErrs []error
+if s.paymentReconciler != nil {
+	recSummary, recErr := s.paymentReconciler.Execute(ctx, 50)
+if recErr != nil {
+	s.logger.Error().Err(recErr).Msg("Installment payment reconciliation failed")
+	reconcileErrs = append(reconcileErrs, fmt.Errorf("payment reconciliation: %w", recErr))
+} else if recSummary != nil {
+	s.logger.Info().
+		Int("checked", recSummary.Checked).
+		Int("reconciled", recSummary.Reconciled).
+		Int("failed", recSummary.Failed).
+		Msg("Installment payment reconciliation completed")
+	if len(recSummary.Errors) > 0 {
+		reconcileErrs = append(reconcileErrs, recSummary.Errors...)
+	}
+}
+}
 	if _, err := tenant.FromContext(ctx); err == nil {
 		err := s.runAutoReleaseForTenant(ctx, &summary)
 		summary.ShopsProcessed = 1
 		if err != nil {
 			summary.ShopFailures = 1
 		}
+		err = errors.Join(append(reconcileErrs, err)...)
 		return summary, err
 	}
 	if s.shopRepo == nil {
@@ -81,6 +105,7 @@ func (s *InstallmentAutoReleaseScheduler) RunAutoReleaseWithSummary(ctx context.
 		if err != nil {
 			summary.ShopFailures = 1
 		}
+		err = errors.Join(append(reconcileErrs, err)...)
 		return summary, err
 	}
 
@@ -88,6 +113,7 @@ func (s *InstallmentAutoReleaseScheduler) RunAutoReleaseWithSummary(ctx context.
 	offset := 0
 	isActive := true
 	var shopErrs []error
+	shopErrs = append(shopErrs, reconcileErrs...)
 	for {
 		shops, total, err := s.shopRepo.FindAllShopsAdmin(ctx, &repository.ShopAdminFilters{
 			IsActive: &isActive,
