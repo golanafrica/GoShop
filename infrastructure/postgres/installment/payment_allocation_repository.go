@@ -9,6 +9,7 @@ import (
 	"Goshop/domain/repository"
 	"Goshop/infrastructure/postgres"
 	"github.com/lib/pq"
+	"github.com/google/uuid"
 )
 
 // InstallmentPaymentAllocationRepository implémente repository.InstallmentPaymentAllocationRepository avec PostgreSQL.
@@ -71,4 +72,43 @@ func (r *InstallmentPaymentAllocationRepository) RecordAllocation(ctx context.Co
 		return fmt.Errorf("record installment payment allocation: %w", err)
 	}
 	return nil
+}
+var _ repository.InstallmentPaymentAllocationReader = (*InstallmentPaymentAllocationRepository)(nil)
+
+func (r *InstallmentPaymentAllocationRepository) queryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	if r.tx != nil {
+		return r.tx.QueryRowContext(ctx, query, args...)
+	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryRowContext(ctx, query, args...)
+	}
+	return r.db.QueryRowContext(ctx, query, args...)
+}
+
+// GetByInstallmentID récupère l'allocation de preuve de paiement d'une tranche.
+// Retourne nil, nil si aucune ligne n'est trouvée.
+func (r *InstallmentPaymentAllocationRepository) GetByInstallmentID(ctx context.Context, installmentID uuid.UUID) (*repository.InstallmentPaymentAllocation, error) {
+	const query = `
+		SELECT installment_id, order_id, shop_id, payment_id, provider, provider_ref, amount_cents, currency
+		FROM installment_payment_allocations
+		WHERE installment_id = $1
+	`
+	var alloc repository.InstallmentPaymentAllocation
+	err := r.queryRowContext(ctx, query, installmentID).Scan(
+		&alloc.InstallmentID,
+		&alloc.OrderID,
+		&alloc.ShopID,
+		&alloc.PaymentID,
+		&alloc.Provider,
+		&alloc.ProviderRef,
+		&alloc.AmountCents,
+		&alloc.Currency,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get installment payment allocation: %w", err)
+	}
+	return &alloc, nil
 }
