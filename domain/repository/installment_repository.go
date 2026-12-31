@@ -106,3 +106,7 @@ type InstallmentRefundGuard interface {
 type InstallmentPaymentAllocationReader interface {
 	GetByInstallmentID(ctx context.Context, installmentID uuid.UUID) (*InstallmentPaymentAllocation, error)
 }
+// InstallmentPaymentReconciliationReader définit une interface optionnelle pour lister les paiements réussis non alloués.
+type InstallmentPaymentReconciliationReader interface {
+	FindUnallocatedSucceededPayments(ctx context.Context, limit int) ([]*entity.Payment, error)
+}
