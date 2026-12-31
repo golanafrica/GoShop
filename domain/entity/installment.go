@@ -136,7 +136,22 @@ func (i *OrderInstallment) IsOverdue() bool {
 // Le montant total est divisé équitablement. Le reste (arrondi) est ajouté à la dernière tranche.
 // Ex: 10000 FCFA en 3 tranches -> 3333, 3333, 3334.
 func CalculateInstallmentAmount(totalAmountCents int64, nbTranches int) []int64 {
+	if nbTranches <= 0 {
+		return nil
+	}
 	amounts := make([]int64, nbTranches)
+	if totalAmountCents%100 == 0 && totalAmountCents >= int64(nbTranches)*100 {
+		totalUnits := totalAmountCents / 100
+		baseUnits := totalUnits / int64(nbTranches)
+		remUnits := totalUnits % int64(nbTranches)
+
+		for i := 0; i < nbTranches; i++ {
+			amounts[i] = baseUnits * 100
+		}
+		amounts[nbTranches-1] += remUnits * 100
+		return amounts
+	}
+
 	baseAmount := totalAmountCents / int64(nbTranches)
 	remainder := totalAmountCents % int64(nbTranches)
 
