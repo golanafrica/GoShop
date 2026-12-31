@@ -85,10 +85,17 @@ func (uc *ReleaseEscrowFundsUsecase) WithRefundGuard(g repository.InstallmentRef
 	uc.refundGuard = g
 	return uc
 }
+func lockOrderForUpdate(ctx context.Context, orderRepo repository.OrderRepository, orderID string) (*entity.Order, error) {
+	if locker, ok := interface{}(orderRepo).(repository.OrderLockingReader); ok {
+		return locker.FindByIDForUpdate(ctx, orderID)
+	}
+	return orderRepo.FindByID(ctx, orderID)
+}
 
-func (uc *ReleaseEscrowFundsUsecase) validateAndClaimOrderEscrow(ctx context.Context, escrowReservationRepo repository.InstallmentEscrowReservationRepository, disputeRepo repository.DisputeRepository, refundGuard repository.InstallmentRefundGuard, order *entity.Order, orderID string, shopUUID uuid.UUID, totalCents int64) error {
-	if uc.installmentRepo != nil {
-		installments, err := uc.installmentRepo.GetByOrderID(ctx, orderID)
+
+func (uc *ReleaseEscrowFundsUsecase) validateAndClaimOrderEscrow(ctx context.Context, installmentRepo repository.OrderInstallmentRepository, escrowReservationRepo repository.InstallmentEscrowReservationRepository, disputeRepo repository.DisputeRepository, refundGuard repository.InstallmentRefundGuard, order *entity.Order, orderID string, shopUUID uuid.UUID, totalCents int64) error {
+	if installmentRepo != nil {
+		installments, err := installmentRepo.GetByOrderID(ctx, orderID)
 		if err != nil {
 			return fmt.Errorf("échec de la récupération des tranches pour la commande %s: %w", orderID, err)
 		}
@@ -158,7 +165,7 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 	if uc.uow != nil {
 		var resp *ReleaseResponse
 		err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
-			order, err := uc.orderRepo.FindByID(txCtx, orderID)
+			order, err := lockOrderForUpdate(txCtx, uc.orderRepo, orderID)
 			if err != nil {
 				return fmt.Errorf("commande introuvable: %w", err)
 			}
@@ -189,7 +196,7 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 			if totalCents <= 0 {
 				return fmt.Errorf("montant commande invalide: %d", totalCents)
 			}
-			if err := uc.validateAndClaimOrderEscrow(txCtx, uc.escrowReservationRepo, uc.disputeRepo, uc.refundGuard, order, orderID, shopUUID, totalCents); err != nil {
+			if err := uc.validateAndClaimOrderEscrow(txCtx, uc.installmentRepo, uc.escrowReservationRepo, uc.disputeRepo, uc.refundGuard, order, orderID, shopUUID, totalCents); err != nil {
 				return err
 			}
 			commissionCents := (totalCents * int64(commissionRateBps)) / 10000
@@ -343,7 +350,8 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 	defer func() { _ = tx.Rollback() }()
 
 	// 1. Commande → shopID + montant
-	order, err := uc.orderRepo.FindByID(ctx, orderID)
+	orderRepoTx := uc.orderRepo.WithTX(tx)
+		order, err := lockOrderForUpdate(ctx, orderRepoTx, orderID)
 	if err != nil {
 		return nil, fmt.Errorf("commande introuvable: %w", err)
 	}
@@ -364,7 +372,13 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 	commissionRateBps := 500
 	if uc.commissionRateRepo != nil {
 		// Remplacez "installment" par la constante exacte de votre entité (ex: entity.TransactionTypeInstallment)
-		rate, err := uc.commissionRateRepo.FindByShopAndType(ctx, shopID, "installment")
+		commissionRateRepoTx := uc.commissionRateRepo
+		if withTX, ok := interface{}(uc.commissionRateRepo).(interface {
+			WithTX(tx repository.Tx) repository.CommissionRateRepository
+		}); ok {
+			commissionRateRepoTx = withTX.WithTX(tx)
+		}
+			rate, err := commissionRateRepoTx.FindByShopAndType(ctx, shopID, "installment")
 		if err == nil && rate != nil && rate.IsActive {
 			commissionRateBps = rate.RateBps
 			log.Info().Str("shop_id", shopID).Int("rate_bps", commissionRateBps).Msg("Using dynamic commission rate for installment release")
@@ -390,7 +404,28 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 	if disputeRepoTx != nil {
 		disputeRepoTx = disputeRepoTx.WithTX(tx)
 	}
-	if err := uc.validateAndClaimOrderEscrow(ctx, escrowReservationRepoTx, disputeRepoTx, uc.refundGuard, order, orderID, shopUUID, totalCents); err != nil {
+	installmentRepoTx := uc.installmentRepo
+	if uc.installmentRepo != nil {
+		if withTX, ok := interface{}(uc.installmentRepo).(interface {
+			WithTX(tx repository.Tx) repository.OrderInstallmentRepository
+		}); ok {
+			installmentRepoTx = withTX.WithTX(tx)
+		}
+	}
+	refundGuardTx := uc.refundGuard
+	if uc.refundGuard != nil {
+		if withTX, ok := interface{}(uc.refundGuard).(interface {
+			WithTX(repository.Tx) repository.InstallmentRefundGuard
+		}); ok {
+			refundGuardTx = withTX.WithTX(tx)
+		} else if payRepo, ok := interface{}(uc.refundGuard).(repository.PaymentRepository); ok {
+			if rg, ok := interface{}(payRepo.WithTX(tx)).(repository.InstallmentRefundGuard); ok {
+				refundGuardTx = rg
+			}
+		}
+	}
+	
+	if err := uc.validateAndClaimOrderEscrow(ctx, installmentRepoTx, escrowReservationRepoTx, disputeRepoTx, refundGuardTx, order, orderID, shopUUID, totalCents); err != nil {
 		return nil, err
 	}
 	commissionCents := (totalCents * int64(commissionRateBps)) / 10000
