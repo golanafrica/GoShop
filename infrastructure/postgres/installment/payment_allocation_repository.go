@@ -3,9 +3,11 @@ package installment
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 
+	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/infrastructure/postgres"
 	"github.com/lib/pq"
@@ -111,4 +113,72 @@ func (r *InstallmentPaymentAllocationRepository) GetByInstallmentID(ctx context.
 		return nil, fmt.Errorf("get installment payment allocation: %w", err)
 	}
 	return &alloc, nil
+}
+var _ repository.InstallmentPaymentReconciliationReader = (*InstallmentPaymentAllocationRepository)(nil)
+
+func (r *InstallmentPaymentAllocationRepository) queryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if r.tx != nil {
+		return r.tx.QueryContext(ctx, query, args...)
+	}
+	if tx := postgres.TxFromContext(ctx); tx != nil {
+		return tx.QueryContext(ctx, query, args...)
+	}
+	return r.db.QueryContext(ctx, query, args...)
+}
+
+// FindUnallocatedSucceededPayments retourne les paiements de tranches réussis sans allocation enregistrée.
+func (r *InstallmentPaymentAllocationRepository) FindUnallocatedSucceededPayments(ctx context.Context, limit int) ([]*entity.Payment, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	const query = `
+		SELECT p.id, p.shop_id, p.order_id, p.reference_type, p.reference_id,
+		       p.provider, p.provider_ref, p.amount_cents, p.currency,
+		       p.customer_phone, p.customer_email, p.description, p.status,
+		       p.metadata, p.initiated_at, p.completed_at, p.expires_at,
+		       p.created_at, p.updated_at, p.webhook_external_id,
+		       p.provider_fees_cents, p.refunded_amount_cents,
+		       p.commission_rate_bps, p.commission_cents, p.commission_status,
+		       p.commission_collected_at, p.version
+		FROM payments p
+		LEFT JOIN installment_payment_allocations a ON a.payment_id = p.id
+		WHERE p.reference_type = 'installment'
+		  AND p.status = 'success'
+		  AND a.payment_id IS NULL
+		ORDER BY p.created_at ASC
+		LIMIT $1
+	`
+	rows, err := r.queryContext(ctx, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("find unallocated succeeded installment payments: %w", err)
+	}
+	defer rows.Close()
+
+	var payments []*entity.Payment
+	for rows.Next() {
+		var p entity.Payment
+		var metadataBytes []byte
+		if err := rows.Scan(
+			&p.ID, &p.ShopID, &p.OrderID, &p.ReferenceType, &p.ReferenceID,
+			&p.Provider, &p.ProviderRef, &p.AmountCents, &p.Currency,
+			&p.CustomerPhone, &p.CustomerEmail, &p.Description, &p.Status,
+			&metadataBytes, &p.InitiatedAt, &p.CompletedAt, &p.ExpiresAt,
+			&p.CreatedAt, &p.UpdatedAt, &p.WebhookExternalID,
+			&p.ProviderFeesCents, &p.RefundedAmountCents,
+			&p.CommissionRateBps, &p.CommissionCents, &p.CommissionStatus,
+			&p.CommissionCollectedAt, &p.Version,
+		); err != nil {
+			return nil, fmt.Errorf("scan unallocated succeeded installment payment: %w", err)
+		}
+		if len(metadataBytes) > 0 {
+			if err := json.Unmarshal(metadataBytes, &p.Metadata); err != nil {
+				return nil, fmt.Errorf("unmarshal payment metadata: %w", err)
+			}
+		}
+		payments = append(payments, &p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate unallocated succeeded installment payments: %w", err)
+	}
+	return payments, nil
 }
