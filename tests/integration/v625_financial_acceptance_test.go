@@ -540,7 +540,7 @@ func TestV625_OpenDisputeUsecaseOnInstallmentOrderBlocksRelease(t *testing.T) {
 	require.True(t, errors.Is(err, repository.ErrInstallmentReleaseBlockedByDispute), "expected ErrInstallmentReleaseBlockedByDispute, got: %v", err)
 
 	var availableBalance int64
-	require.NoError(t, sharedDB.QueryRow(`SELECT balance_cents - pending_cents FROM merchant_wallets WHERE shop_id = $1`, fx.shopID).Scan(&availableBalance))
+	require.NoError(t, sharedDB.QueryRow(`SELECT balance_cents - held_cents FROM merchant_wallets WHERE shop_id = $1`, fx.shopID).Scan(&availableBalance))
 	require.Equal(t, int64(0), availableBalance)
 }
 
