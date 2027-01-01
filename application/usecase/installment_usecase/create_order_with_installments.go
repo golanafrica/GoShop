@@ -15,13 +15,14 @@ import (
 )
 
 type CreateInstallmentOrderUsecase struct {
-	txManager       repository.TxManager
-	uow             repository.UnitOfWork
-	orderRepo       repository.OrderRepository
-	planRepo        repository.InstallmentPlanRepository
-	customerRepo    repository.CustomerRepositoryInterface
-	scoreRepo       repository.CustomerReliabilityScoreRepository
-	installmentRepo repository.OrderInstallmentRepository
+	txManager             repository.TxManager
+	uow                   repository.UnitOfWork
+	orderRepo             repository.OrderRepository
+	planRepo              repository.InstallmentPlanRepository
+	customerRepo          repository.CustomerRepositoryInterface
+	scoreRepo             repository.CustomerReliabilityScoreRepository
+	installmentRepo       repository.OrderInstallmentRepository
+	minTrancheAmountCents int64
 }
 
 func NewCreateInstallmentOrderUsecase(
@@ -46,6 +47,24 @@ func NewCreateInstallmentOrderUsecase(
 func (uc *CreateInstallmentOrderUsecase) WithUnitOfWork(uow repository.UnitOfWork) *CreateInstallmentOrderUsecase {
 	uc.uow = uow
 	return uc
+}
+
+// WithMinTrancheAmountCents configure le montant minimum encaissable (en centimes FCFA) par tranche.
+func (uc *CreateInstallmentOrderUsecase) WithMinTrancheAmountCents(minCents int64) *CreateInstallmentOrderUsecase {
+	uc.minTrancheAmountCents = minCents
+	return uc
+}
+
+func (uc *CreateInstallmentOrderUsecase) validateInstallmentAmounts(amounts []int64) error {
+	if len(amounts) == 0 {
+		return fmt.Errorf("aucune tranche calculée pour le plan")
+	}
+	for i, amt := range amounts {
+		if err := entity.ValidateFCFAEncashableAmount(amt, uc.minTrancheAmountCents); err != nil {
+			return fmt.Errorf("tranche %d invalide: %w", i+1, err)
+		}
+	}
+	return nil
 }
 
 // Execute crée la commande ET les tranches de manière atomique.
@@ -104,6 +123,11 @@ func (uc *CreateInstallmentOrderUsecase) Execute(ctx context.Context, shopID, cu
 					score.Tier, maxInstallments, plan.NbTranches)
 			}
 
+			amounts := entity.CalculateInstallmentAmount(totalCents, plan.NbTranches)
+			if err := uc.validateInstallmentAmounts(amounts); err != nil {
+				return err
+			}
+
 			order.DeliveryZoneID = plan.DeliveryZoneID
 			order.InstallmentReleaseDelayDays = plan.InstallmentReleaseDelayDays
 
@@ -114,7 +138,6 @@ func (uc *CreateInstallmentOrderUsecase) Execute(ctx context.Context, shopID, cu
 			createdOrder = res
 			orderID := createdOrder.ID
 
-			amounts := entity.CalculateInstallmentAmount(totalCents, plan.NbTranches)
 			dueDates := entity.CalculateDueDates(time.Now().UTC(), plan.NbTranches, plan.DelaiJours)
 
 			var installments []*entity.OrderInstallment
@@ -212,6 +235,12 @@ func (uc *CreateInstallmentOrderUsecase) Execute(ctx context.Context, shopID, cu
 			score.Tier, maxInstallments, plan.NbTranches)
 	}
 
+	// 3. Calculer les montants et dates des tranches
+	amounts := entity.CalculateInstallmentAmount(totalCents, plan.NbTranches)
+	if err := uc.validateInstallmentAmounts(amounts); err != nil {
+		return nil, err
+	}
+
 	// 🆕 v5.1.0 : Copier les informations de délai dynamique du plan vers la commande
 	order.DeliveryZoneID = plan.DeliveryZoneID
 	order.InstallmentReleaseDelayDays = plan.InstallmentReleaseDelayDays
@@ -223,8 +252,6 @@ func (uc *CreateInstallmentOrderUsecase) Execute(ctx context.Context, shopID, cu
 	}
 	orderID := createdOrder.ID
 
-	// 3. Calculer les montants et dates des tranches
-	amounts := entity.CalculateInstallmentAmount(totalCents, plan.NbTranches)
 	dueDates := entity.CalculateDueDates(time.Now().UTC(), plan.NbTranches, plan.DelaiJours)
 
 	// 4. Générer les entités OrderInstallment
