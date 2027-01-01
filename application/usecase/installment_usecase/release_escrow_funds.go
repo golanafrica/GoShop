@@ -589,3 +589,8 @@ func (uc *ReleaseEscrowFundsUsecase) Execute(ctx context.Context, orderID string
 		AvailableCents:   wallet.AvailableCents(),
 	}, nil
 }
+// ReleaseInstallmentEscrow libère les fonds séquestrés d'une commande échelonnée (utilisé lors de la résolution d'un litige merchant_wins).
+func (uc *ReleaseEscrowFundsUsecase) ReleaseInstallmentEscrow(ctx context.Context, orderID string) error {
+	_, err := uc.Execute(ctx, orderID)
+	return err
+}
