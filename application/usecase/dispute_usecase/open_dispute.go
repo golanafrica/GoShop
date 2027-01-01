@@ -22,20 +22,22 @@ import (
 // Ouverture de litige atomique.
 //
 // Chemins :
-//  1. escrow funds_held  → Create(dispute) + escrow.Dispute() (bloque auto-release)
-//  2. escrow released    → Create(dispute) SEULEMENT (fonds déjà chez le marchand ;
-//                         remboursement post-release soumis au flux vérifié)
+//  1. escrow funds_held       → Create(dispute) + escrow.Dispute() (bloque auto-release)
+//  2. escrow released         → Create(dispute) SEULEMENT (fonds déjà chez le marchand ;
+//                               remboursement post-release soumis au flux vérifié)
+//  3. installment reservation → Create(dispute) SEULEMENT (pas de ligne escrow_accounts)
 //  Autres statuts (refunded, disputed, partial…) → refus
 // ============================================================
 
 var ErrActiveDispute = errors.New("an active dispute already exists for this order")
 
 type OpenDisputeUsecase struct {
-	disputeRepo repository.DisputeRepository
-	orderRepo   repository.OrderRepository
-	escrowRepo  repository.EscrowAccountRepository
-	txManager   repository.TxManager
-	uow         repository.UnitOfWork
+	disputeRepo             repository.DisputeRepository
+	orderRepo               repository.OrderRepository
+	escrowRepo              repository.EscrowAccountRepository
+	installmentEscrowReader repository.InstallmentEscrowReservationReader
+	txManager               repository.TxManager
+	uow                     repository.UnitOfWork
 }
 
 func NewOpenDisputeUsecase(
@@ -54,6 +56,11 @@ func NewOpenDisputeUsecase(
 
 func (uc *OpenDisputeUsecase) WithUnitOfWork(uow repository.UnitOfWork) *OpenDisputeUsecase {
 	uc.uow = uow
+	return uc
+}
+
+func (uc *OpenDisputeUsecase) WithInstallmentEscrowReader(r repository.InstallmentEscrowReservationReader) *OpenDisputeUsecase {
+	uc.installmentEscrowReader = r
 	return uc
 }
 
@@ -86,11 +93,6 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 	if order == nil || order.ShopID != req.ShopID.String() {
 		return nil, errors.New("dispute order does not belong to shop")
 	}
-	switch entity.OrderStatus(order.Status) {
-	case entity.OrderStatusConfirmed, entity.OrderStatusOutForDelivery, entity.OrderStatusDelivered:
-	default:
-		return nil, fmt.Errorf("cannot open dispute for order status: %s", order.Status)
-	}
 
 	// Locate escrow, then lock and re-read within the transaction. Never use
 	// the old status to overwrite a release performed by another worker.
@@ -98,9 +100,32 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 	if err != nil {
 		return nil, fmt.Errorf("escrow lookup: %w", err)
 	}
+	isInstallmentEscrow := false
 	if escrow == nil {
-		return nil, errors.New("escrow not found for this order")
+		if uc.installmentEscrowReader != nil {
+			hasReservation, err := uc.installmentEscrowReader.HasReservationForOrder(ctx, orderUUID)
+			if err != nil {
+				return nil, fmt.Errorf("installment escrow reservation lookup: %w", err)
+			}
+			if hasReservation {
+				isInstallmentEscrow = true
+			}
+		}
+		if !isInstallmentEscrow {
+			return nil, errors.New("escrow not found for this order")
+		}
 	}
+
+	switch entity.OrderStatus(order.Status) {
+	case entity.OrderStatusConfirmed, entity.OrderStatusOutForDelivery, entity.OrderStatusDelivered:
+	case entity.OrderStatusPending:
+		if !isInstallmentEscrow {
+			return nil, fmt.Errorf("cannot open dispute for order status: %s", order.Status)
+		}
+	default:
+		return nil, fmt.Errorf("cannot open dispute for order status: %s", order.Status)
+	}
+
 	if uc.uow != nil {
 		var (
 			newDispute  *entity.Dispute
@@ -111,7 +136,47 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 				if _, err := locker.FindByIDForUpdate(txCtx, req.OrderID); err != nil {
 					return fmt.Errorf("échec du verrouillage de la commande: %w", err)
 				}
-			}	
+			}
+
+			if isInstallmentEscrow {
+				hasReservation, err := uc.installmentEscrowReader.HasReservationForOrder(txCtx, orderUUID)
+				if err != nil {
+					return fmt.Errorf("installment escrow reservation lookup: %w", err)
+				}
+				if !hasReservation {
+					return errors.New("escrow not found for this order")
+				}
+				active, err := uc.disputeRepo.ExistsByOrderID(txCtx, orderUUID)
+				if err != nil {
+					return fmt.Errorf("check active dispute: %w", err)
+				}
+				if active {
+					return ErrActiveDispute
+				}
+
+				now := time.Now().UTC()
+				created := &entity.Dispute{
+					ID:            uuid.New(),
+					OrderID:       orderUUID,
+					ShopID:        req.ShopID,
+					InitiatorID:   req.InitiatorID,
+					InitiatorRole: req.InitiatorRole,
+					Reason:        req.Reason,
+					Status:        entity.DisputeStatusPending,
+					CreatedAt:     now,
+					UpdatedAt:     now,
+				}
+				if err := uc.disputeRepo.Create(txCtx, created); err != nil {
+					var pgErr *pq.Error
+					if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.Constraint == "uq_disputes_one_active_order" {
+						return ErrActiveDispute
+					}
+					return fmt.Errorf("create dispute: %w", err)
+				}
+				newDispute = created
+				return nil
+			}
+
 			lockedEscrow, err := uc.escrowRepo.FindByIDForUpdate(txCtx, escrow.ID.String())
 			if err != nil {
 				return fmt.Errorf("lock escrow: %w", err)
@@ -170,10 +235,14 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 			return nil, err
 		}
 
+		escrowStatus := "installment_reservation"
+		if !isInstallmentEscrow && escrow != nil {
+			escrowStatus = string(escrow.Status)
+		}
 		logger.Info().
 			Str("dispute_id", newDispute.ID.String()).
 			Str("order_id", req.OrderID).
-			Str("escrow_status", string(escrow.Status)).
+			Str("escrow_status", escrowStatus).
 			Bool("post_release", postRelease).
 			Msg("Dispute opened atomically")
 		return newDispute, nil
@@ -199,14 +268,33 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 		if _, err := locker.FindByIDForUpdate(ctx, req.OrderID); err != nil {
 			return nil, fmt.Errorf("échec du verrouillage de la commande: %w", err)
 		}
-	}	
-	escrow, err = escrowRepoTx.FindByIDForUpdate(ctx, escrow.ID.String())
-	if err != nil {
-		return nil, fmt.Errorf("lock escrow: %w", err)
 	}
-	if escrow == nil || escrow.OrderID == nil || *escrow.OrderID != orderUUID {
-		return nil, errors.New("escrow order mismatch")
+
+	var postRelease bool
+	if isInstallmentEscrow {
+		readerTx := uc.installmentEscrowReader
+		if withTX, ok := uc.installmentEscrowReader.(interface {
+			WithTX(tx *sql.Tx) repository.InstallmentEscrowReservationReader
+		}); ok {
+			readerTx = withTX.WithTX(tx)
+		}
+		hasReservation, err := readerTx.HasReservationForOrder(ctx, orderUUID)
+		if err != nil {
+			return nil, fmt.Errorf("installment escrow reservation lookup: %w", err)
+		}
+		if !hasReservation {
+			return nil, errors.New("escrow not found for this order")
+		}
+	} else {
+		escrow, err = escrowRepoTx.FindByIDForUpdate(ctx, escrow.ID.String())
+		if err != nil {
+			return nil, fmt.Errorf("lock escrow: %w", err)
+		}
+		if escrow == nil || escrow.OrderID == nil || *escrow.OrderID != orderUUID {
+			return nil, errors.New("escrow order mismatch")
+		}
 	}
+
 	active, err := disputeRepoTx.ExistsByOrderID(ctx, orderUUID)
 	if err != nil {
 		return nil, fmt.Errorf("check active dispute: %w", err)
@@ -215,12 +303,14 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 		return nil, ErrActiveDispute
 	}
 
-	switch escrow.Status {
-	case entity.EscrowAccountFundsHeld, entity.EscrowAccountFullyReleased:
-	default:
-		return nil, fmt.Errorf("cannot open dispute: escrow is already %s", escrow.Status)
+	if !isInstallmentEscrow {
+		switch escrow.Status {
+		case entity.EscrowAccountFundsHeld, entity.EscrowAccountFullyReleased:
+		default:
+			return nil, fmt.Errorf("cannot open dispute: escrow is already %s", escrow.Status)
+		}
+		postRelease = escrow.Status == entity.EscrowAccountFullyReleased
 	}
-	postRelease := escrow.Status == entity.EscrowAccountFullyReleased
 
 	now := time.Now().UTC()
 	newDispute := &entity.Dispute{
@@ -242,7 +332,7 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 		}
 		return nil, fmt.Errorf("create dispute: %w", err)
 	}
-	if !postRelease {
+	if !isInstallmentEscrow && !postRelease {
 		if err := escrow.Dispute(); err != nil {
 			return nil, fmt.Errorf("mark escrow disputed: %w", err)
 		}
@@ -256,10 +346,14 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 	}
 	committed = true
 
+	escrowStatus := "installment_reservation"
+	if !isInstallmentEscrow && escrow != nil {
+		escrowStatus = string(escrow.Status)
+	}
 	logger.Info().
 		Str("dispute_id", newDispute.ID.String()).
 		Str("order_id", req.OrderID).
-		Str("escrow_status", string(escrow.Status)).
+		Str("escrow_status", escrowStatus).
 		Bool("post_release", postRelease).
 		Msg("Dispute opened atomically")
 	return newDispute, nil
