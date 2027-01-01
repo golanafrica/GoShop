@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	orderdto "Goshop/application/dto/order_dto"
 	"Goshop/application/metrics"
 	orderusecase "Goshop/application/usecase/order_usecase"
 	"Goshop/interfaces/utils"
@@ -12,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 )
+var _ *orderdto.OrderResponseDto
 
 // CashOrderHandler gère les endpoints pour le workflow cash à la livraison
 type CashOrderHandler struct {
