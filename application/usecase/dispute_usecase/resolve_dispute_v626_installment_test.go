@@ -53,6 +53,7 @@ func (m *v626ResolveOrderRepoMock) FindByIDAdmin(ctx context.Context, id string)
 
 type v626ResolvePaymentRepoMock struct {
 	repository.PaymentRepository
+	repository.RefundDisputeAdjudicationRepository
 	activeAdjudication bool
 	err                error
 }
