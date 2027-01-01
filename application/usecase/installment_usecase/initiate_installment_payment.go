@@ -261,7 +261,7 @@ func (uc *InitiateInstallmentPaymentUsecase) Execute(ctx context.Context, req In
 		newPayment.ProviderRef = &ref
 	}
 	if providerResp.Metadata != nil {
-		for k, v := range providerResp.Metadata {
+		for k, v := range entity.SanitizePersistedClientMetadata(providerResp.Metadata) {
 			newPayment.Metadata[k] = v
 		}
 	}
