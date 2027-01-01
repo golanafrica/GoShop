@@ -908,7 +908,7 @@ func (a *App) setupRouter() {
 	).WithUnitOfWork(txmanagerRepo).WithEscrowReservationRepo(installmentEscrowReservationRepo).WithPaymentRepo(paymentRepo).WithAllocationRepo(installmentPaymentAllocationRepo).WithRequirePaymentProof(true).WithTxnRepo(walletTxnRepo).WithRequireLedger(true)
 	initiateInstallmentPaymentUC := installmentusecase.NewInitiateInstallmentPaymentUsecase(
 		orderInstallmentRepo, postgresOrderRepo, paymentRepo, paymentRegistry, shopRepo,
-	).WithProcessInstallmentPaymentUC(processInstallmentPaymentUC)
+	).WithProcessInstallmentPaymentUC(processInstallmentPaymentUC).WithMinTrancheAmountCents(entity.DefaultMinProviderAmountCents)
 	processWebhookUC.WithInstallmentProcessor(processInstallmentPaymentUC)
 	checkPaymentStatusUC.WithInstallmentProcessor(processInstallmentPaymentUC)
 	completePaymentUC.WithInstallmentProcessor(processInstallmentPaymentUC)
