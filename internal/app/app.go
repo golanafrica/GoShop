@@ -1232,7 +1232,8 @@ func (a *App) setupRouter() {
 		revokeAllAPIKeysUC,
 		getAPIKeyStatsUC,
 	)
-
+	openDisputeUC.WithInstallmentEscrowReader(installmentEscrowReservationRepo)
+	
 	disputeHandler := disputehandler.NewDisputeHandler(
 		openDisputeUC,
 		resolveDisputeUC,

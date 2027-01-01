@@ -110,3 +110,8 @@ type InstallmentPaymentAllocationReader interface {
 type InstallmentPaymentReconciliationReader interface {
 	FindUnallocatedSucceededPayments(ctx context.Context, limit int) ([]*entity.Payment, error)
 }
+
+// InstallmentEscrowReservationReader définit une interface optionnelle pour vérifier l'existence d'une réservation d'escrow échelonné.
+type InstallmentEscrowReservationReader interface {
+	HasReservationForOrder(ctx context.Context, orderID uuid.UUID) (bool, error)
+}
