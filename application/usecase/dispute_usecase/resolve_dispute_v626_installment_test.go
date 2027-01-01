@@ -87,7 +87,7 @@ type v626ResolveInstallmentReleaserMock struct {
 func (m *v626ResolveInstallmentReleaserMock) ReleaseInstallmentEscrow(ctx context.Context, orderID string) error {
 	m.calls++
 	m.lastOrderID = orderID
-	if shop, ok := tenant.FromContext(ctx); ok && shop != nil {
+	if shop, err := tenant.FromContext(ctx); err == nil && shop != nil {
 		m.lastShopID = shop.ID
 		m.hasTenant = true
 	}
@@ -109,7 +109,7 @@ func newV626ResolveFixture(status entity.OrderStatus) (*entity.Dispute, *v626Res
 		ID:         orderID.String(),
 		ShopID:     shopID.String(),
 		CustomerID: uuid.NewString(),
-		Status:     status,
+		Status:     string(status),
 	}
 	return dispute,
 		&v626ResolveDisputeRepoMock{dispute: dispute},
