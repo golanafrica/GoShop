@@ -7,6 +7,7 @@ import (
 
 	"Goshop/application/metrics"
 	shopusecase "Goshop/application/usecase/shop_usecase"
+	"Goshop/domain/entity"
 	"Goshop/domain/repository"
 	"Goshop/domain/tenant"
 	"Goshop/interfaces/utils"
@@ -15,6 +16,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 )
+
+var _ *entity.ProductTontineSettings
 
 // TontineSettingsHandler gère la configuration tontine par boutique
 type TontineSettingsHandler struct {
