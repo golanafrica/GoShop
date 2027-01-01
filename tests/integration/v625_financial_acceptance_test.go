@@ -352,7 +352,7 @@ func TestV625_ConcurrentTrancheInitiationAllowsOnlyOneProviderCall(t *testing.T)
 	for _, e := range errs {
 		if e == nil {
 			successCount++
-		} else if errors.Is(e, repository.ErrInstallmentPaymentInProgress) {
+		} else if errors.Is(e, installmentusecase.ErrInstallmentPaymentInProgress) {
 			inProgressCount++
 		} else {
 			t.Fatalf("unexpected error during concurrent initiation: %v", e)
@@ -535,9 +535,9 @@ func TestV625_OpenDisputeUsecaseOnInstallmentOrderBlocksRelease(t *testing.T) {
 		releaseUC = releaseUC.WithRefundGuard(guard)
 	}
 
-	err = releaseUC.Execute(fx.ctx, fx.orderID.String())
+	_, err = releaseUC.Execute(fx.ctx, fx.orderID.String())
 	require.Error(t, err)
-	require.True(t, errors.Is(err, installmentusecase.ErrInstallmentReleaseBlockedByDispute), "expected ErrInstallmentReleaseBlockedByDispute, got: %v", err)
+	require.True(t, errors.Is(err, repository.ErrInstallmentReleaseBlockedByDispute), "expected ErrInstallmentReleaseBlockedByDispute, got: %v", err)
 
 	var availableBalance int64
 	require.NoError(t, sharedDB.QueryRow(`SELECT balance_cents - pending_cents FROM merchant_wallets WHERE shop_id = $1`, fx.shopID).Scan(&availableBalance))
