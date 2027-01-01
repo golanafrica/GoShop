@@ -268,7 +268,7 @@ func TestV625_OTPCompletePaymentSettlesInstallmentWithoutClassicEscrow(t *testin
 	require.NoError(t, sharedDB.QueryRow(`SELECT COUNT(*) FROM installment_payment_allocations WHERE order_id = $1`, fx.orderID).Scan(&allocCount))
 	require.Equal(t, 1, allocCount)
 
-	require.NoError(t, sharedDB.QueryRow(`SELECT COUNT(*) FROM wallet_transactions WHERE shop_id = $1 AND type = 'sale_credit'`, fx.shopID).Scan(&saleCreditCount))
+	require.NoError(t, sharedDB.QueryRow(`SELECT COUNT(*) FROM wallet_transactions WHERE shop_id = $1 AND transaction_type = 'sale_credit'`, fx.shopID).Scan(&saleCreditCount))
 	require.Equal(t, 1, saleCreditCount)
 
 	require.NoError(t, sharedDB.QueryRow(`SELECT COALESCE(SUM(amount_cents), 0) FROM wallet_transactions WHERE shop_id = $1`, fx.shopID).Scan(&ledgerSum))
