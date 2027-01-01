@@ -273,11 +273,7 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 	var postRelease bool
 	if isInstallmentEscrow {
 		readerTx := uc.installmentEscrowReader
-		if withTX, ok := uc.installmentEscrowReader.(interface {
-			WithTX(tx *sql.Tx) repository.InstallmentEscrowReservationReader
-		}); ok {
-			readerTx = withTX.WithTX(tx)
-		}
+			if txRes, ok := uc.installmentEscrowReader.(interface{ WithTX(repository.Tx) repository.InstallmentEscrowReservationRepository }); ok { if r, ok := txRes.WithTX(tx).(repository.InstallmentEscrowReservationReader); ok { readerTx = r } }
 		hasReservation, err := readerTx.HasReservationForOrder(ctx, orderUUID)
 		if err != nil {
 			return nil, fmt.Errorf("installment escrow reservation lookup: %w", err)
