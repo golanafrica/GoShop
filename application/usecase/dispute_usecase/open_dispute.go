@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"Goshop/domain/entity"
@@ -99,7 +98,7 @@ func (uc *OpenDisputeUsecase) Execute(ctx context.Context, req *OpenDisputeReque
 	// the old status to overwrite a release performed by another worker.
 	escrow, err := uc.escrowRepo.FindByOrderID(ctx, req.OrderID)
 	if err != nil {
-		if uc.installmentEscrowReader != nil && (errors.Is(err, sql.ErrNoRows) || strings.Contains(strings.ToLower(err.Error()), "not found")) {
+		if uc.installmentEscrowReader != nil && (errors.Is(err, repository.ErrEscrowNotFound) || errors.Is(err, sql.ErrNoRows)) {
 			escrow = nil
 			err = nil
 		} else {
