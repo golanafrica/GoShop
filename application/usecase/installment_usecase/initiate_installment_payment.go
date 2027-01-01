@@ -59,7 +59,8 @@ type InitiateInstallmentPaymentUsecase struct {
 	paymentRepo          repository.PaymentRepository
 	registry             InstallmentPaymentRegistry
 	shopRepo             repository.ShopRepository
-	processInstallmentUC InstallmentPaymentExecutor
+	processInstallmentUC  InstallmentPaymentExecutor
+	minTrancheAmountCents int64
 }
 
 // NewInitiateInstallmentPaymentUsecase crée une nouvelle instance du usecase d'initiation de paiement de tranche.
@@ -82,6 +83,12 @@ func NewInitiateInstallmentPaymentUsecase(
 // WithProcessInstallmentPaymentUC configure le usecase exécuté lors d'un succès immédiat (ONE_STEP).
 func (uc *InitiateInstallmentPaymentUsecase) WithProcessInstallmentPaymentUC(exec InstallmentPaymentExecutor) *InitiateInstallmentPaymentUsecase {
 	uc.processInstallmentUC = exec
+	return uc
+}
+
+// WithMinTrancheAmountCents configure le montant minimum encaissable pour une tranche.
+func (uc *InitiateInstallmentPaymentUsecase) WithMinTrancheAmountCents(minCents int64) *InitiateInstallmentPaymentUsecase {
+	uc.minTrancheAmountCents = minCents
 	return uc
 }
 
@@ -154,6 +161,9 @@ func (uc *InitiateInstallmentPaymentUsecase) Execute(ctx context.Context, req In
 	if targetInst.AmountCents <= 0 {
 		return nil, fmt.Errorf("installment tranche %d amount must be positive", req.TrancheNum)
 	}
+	if err := entity.ValidateFCFAEncashableAmount(targetInst.AmountCents, uc.minTrancheAmountCents); err != nil {
+		return nil, fmt.Errorf("installment tranche %d: %w", req.TrancheNum, err)
+	}
 
 	existingPayments, err := uc.paymentRepo.FindByOrderID(ctx, orderUUID)
 	if err != nil {
@@ -173,6 +183,9 @@ func (uc *InitiateInstallmentPaymentUsecase) Execute(ctx context.Context, req In
 	newPayment, err := entity.NewPayment(shopUUID, orderUUID, req.Provider, targetInst.AmountCents)
 	if err != nil {
 		return nil, fmt.Errorf("create payment entity: %w", err)
+	}
+	if err := entity.ValidatePaymentCurrency(newPayment.Currency); err != nil {
+		return nil, fmt.Errorf("invalid payment currency: %w", err)
 	}
 
 	refType := "installment"
@@ -194,14 +207,7 @@ func (uc *InitiateInstallmentPaymentUsecase) Execute(ctx context.Context, req In
 		newPayment.Description = &desc
 	}
 
-	newPayment.Metadata = make(map[string]interface{})
-	for k, v := range req.Metadata {
-		switch k {
-		case "otp", "pin", "escrow_created", "escrow_id", "provider_intent_id", "provider_transaction_id", "pay_in_channel", "commission_status", "commission_cents", "refunded_amount_cents", "webhook_external_id":
-			continue
-		}
-		newPayment.Metadata[k] = v
-	}
+	newPayment.Metadata = entity.SanitizePersistedClientMetadata(req.Metadata)
 	newPayment.Metadata["tranche_num"] = targetInst.TrancheNumber
 	newPayment.Metadata["installment_id"] = targetInst.ID
 
@@ -218,20 +224,17 @@ func (uc *InitiateInstallmentPaymentUsecase) Execute(ctx context.Context, req In
 	providerReq := &payment.PaymentRequest{
 		PaymentID:   newPayment.ID.String(),
 		AmountCents: targetInst.AmountCents,
-		Currency:    entity.CurrencyXOF,
+		Currency:    newPayment.Currency,
 		PhoneNumber: req.PhoneNumber,
 		CustomerRef: customerRef,
 		Description: req.Description,
 		CallbackURL: req.CallbackURL,
-		Metadata: map[string]interface{}{
+		Metadata: entity.MergeClientMetadataForProvider(map[string]interface{}{
 			"order_id":       order.ID,
 			"shop_id":        req.ShopID,
 			"tranche_num":    targetInst.TrancheNumber,
 			"installment_id": targetInst.ID,
-		},
-	}
-	for k, v := range req.Metadata {
-		providerReq.Metadata[k] = v
+		}, req.Metadata),
 	}
 
 	providerResp, err := provider.InitiatePayment(ctx, providerReq)
@@ -287,7 +290,7 @@ func (uc *InitiateInstallmentPaymentUsecase) Execute(ctx context.Context, req In
 			ShopID:      req.ShopID,
 			PaymentID:   newPayment.ID.String(),
 			Provider:    string(req.Provider),
-			Currency:    string(entity.CurrencyXOF),
+			Currency:    string(newPayment.Currency),
 		}); err != nil {
 			return nil, fmt.Errorf("settle confirmed installment payment: %w", err)
 		}
