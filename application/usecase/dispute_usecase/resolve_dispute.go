@@ -35,6 +35,11 @@ type DisputeWalletCreditor interface {
 type disputeWalletContextCreditor interface {
 	Execute(context.Context, *walletusecase.CreditWalletRequest) (*walletusecase.CreditWalletResponse, error)
 }
+// InstallmentEscrowReleaser libère les fonds séquestrés d'une commande échelonnée après résolution merchant_wins.
+type InstallmentEscrowReleaser interface {
+	ReleaseInstallmentEscrow(ctx context.Context, orderID string) error
+}
+
 
 type ResolveDisputeUsecase struct {
 	disputeRepo     repository.DisputeRepository
@@ -45,6 +50,8 @@ type ResolveDisputeUsecase struct {
 	notificationSvc service.NotificationService
 	paymentRepo     repository.PaymentRepository
 	uow             repository.UnitOfWork
+installmentEscrowReader   repository.InstallmentEscrowReservationReader
+installmentEscrowReleaser InstallmentEscrowReleaser
 }
 
 func NewResolveDisputeUsecase(
@@ -69,6 +76,15 @@ func NewResolveDisputeUsecase(
 
 func (uc *ResolveDisputeUsecase) WithUnitOfWork(uow repository.UnitOfWork) *ResolveDisputeUsecase {
 	uc.uow = uow
+	return uc
+}
+
+func (uc *ResolveDisputeUsecase) WithInstallmentEscrow(
+	reader repository.InstallmentEscrowReservationReader,
+	releaser InstallmentEscrowReleaser,
+) *ResolveDisputeUsecase {
+	uc.installmentEscrowReader = reader
+	uc.installmentEscrowReleaser = releaser
 	return uc
 }
 
@@ -121,10 +137,23 @@ func (uc *ResolveDisputeUsecase) Execute(ctx context.Context, req *ResolveDisput
 
 	orderID := dispute.OrderID.String()
 	escrow, err := uc.escrowRepo.FindByOrderID(ctx, orderID)
+if err != nil && uc.installmentEscrowReader != nil && (errors.Is(err, repository.ErrEscrowNotFound) || errors.Is(err, sql.ErrNoRows)) {
+	escrow = nil
+	err = nil
+}
 	if err != nil {
 		return nil, fmt.Errorf("escrow lookup: %w", err)
 	}
 	if escrow == nil {
+if uc.installmentEscrowReader != nil {
+	hasReservation, resErr := uc.installmentEscrowReader.HasReservationForOrder(ctx, dispute.OrderID)
+	if resErr != nil {
+		return nil, fmt.Errorf("installment escrow reservation lookup: %w", resErr)
+	}
+	if hasReservation {
+		return uc.resolveInstallmentMerchantWins(ctx, req, dispute, adjudications)
+	}
+}
 		return nil, ErrEscrowNotDisputed
 	}
 	if uc.uow != nil {
@@ -328,4 +357,137 @@ func (uc *ResolveDisputeUsecase) Execute(ctx context.Context, req *ResolveDisput
 	}
 	logger.Info().Str("dispute_id", current.ID.String()).Msg("Dispute resolved in favor of merchant")
 	return current, nil
+}
+func (uc *ResolveDisputeUsecase) resolveInstallmentMerchantWins(ctx context.Context, req *ResolveDisputeRequest, dispute *entity.Dispute, adjudications repository.RefundDisputeAdjudicationRepository) (_ *entity.Dispute, err error) {
+logger := zerolog.Ctx(ctx)
+orderID := dispute.OrderID.String()
+var (
+current *entity.Dispute
+order   *entity.Order
+)
+if uc.uow != nil {
+if err := uc.uow.WithinTx(ctx, func(txCtx context.Context) error {
+reloaded, err := uc.disputeRepo.FindByID(txCtx, req.DisputeID)
+if err != nil {
+return fmt.Errorf("re-read locked dispute: %w", err)
+}
+if !isActiveDispute(reloaded) || reloaded.OrderID != dispute.OrderID || reloaded.ShopID != dispute.ShopID {
+return ErrDisputeAlreadyResolved
+}
+verifiedOrder, err := uc.orderRepo.FindByIDAdmin(txCtx, orderID)
+if err != nil {
+return fmt.Errorf("verify dispute order: %w", err)
+}
+if verifiedOrder == nil || verifiedOrder.ShopID != reloaded.ShopID.String() {
+return errors.New("dispute order/shop mismatch")
+}
+active, err := adjudications.HasActiveRefundDisputeAdjudication(txCtx, reloaded.ID)
+if err != nil {
+return fmt.Errorf("recheck refund adjudication: %w", err)
+}
+if active {
+return repository.ErrRefundResponsibilityReview
+}
+hasReservation, err := uc.installmentEscrowReader.HasReservationForOrder(txCtx, reloaded.OrderID)
+if err != nil {
+return fmt.Errorf("recheck installment escrow reservation: %w", err)
+}
+if !hasReservation {
+return ErrEscrowNotDisputed
+}
+if entity.OrderStatus(verifiedOrder.Status) == entity.OrderStatusDelivered && uc.installmentEscrowReleaser == nil {
+return errors.New("installment escrow releaser unavailable")
+}
+reloaded.Status = entity.DisputeStatusResolvedMerchant
+reloaded.ResolutionNotes = &req.Notes
+reloaded.UpdatedAt = time.Now().UTC()
+if err := uc.disputeRepo.Update(txCtx, reloaded); err != nil {
+return fmt.Errorf("update dispute: %w", err)
+}
+current = reloaded
+order = verifiedOrder
+return nil
+}); err != nil {
+return nil, err
+}
+} else {
+tx, err := uc.txManager.BeginTx(ctx)
+if err != nil {
+return nil, fmt.Errorf("begin resolve transaction: %w", err)
+}
+committed := false
+defer func() {
+if !committed {
+if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+err = errors.Join(err, fmt.Errorf("rollback resolve transaction: %w", rollbackErr))
+}
+}
+}()
+disputeRepoTx := uc.disputeRepo.WithTX(tx)
+orderRepoTx := uc.orderRepo.WithTX(tx)
+adjudicationsTx, ok := uc.paymentRepo.WithTX(tx).(repository.RefundDisputeAdjudicationRepository)
+if !ok {
+return nil, errors.New("transactional refund adjudication repository unavailable")
+}
+reloaded, err := disputeRepoTx.FindByID(ctx, req.DisputeID)
+if err != nil {
+return nil, fmt.Errorf("re-read locked dispute: %w", err)
+}
+if !isActiveDispute(reloaded) || reloaded.OrderID != dispute.OrderID || reloaded.ShopID != dispute.ShopID {
+return nil, ErrDisputeAlreadyResolved
+}
+verifiedOrder, err := orderRepoTx.FindByIDAdmin(ctx, orderID)
+if err != nil {
+return nil, fmt.Errorf("verify dispute order: %w", err)
+}
+if verifiedOrder == nil || verifiedOrder.ShopID != reloaded.ShopID.String() {
+return nil, errors.New("dispute order/shop mismatch")
+}
+active, err := adjudicationsTx.HasActiveRefundDisputeAdjudication(ctx, reloaded.ID)
+if err != nil {
+return nil, fmt.Errorf("recheck refund adjudication: %w", err)
+}
+if active {
+return nil, repository.ErrRefundResponsibilityReview
+}
+hasReservation, err := uc.installmentEscrowReader.HasReservationForOrder(ctx, reloaded.OrderID)
+if err != nil {
+return nil, fmt.Errorf("recheck installment escrow reservation: %w", err)
+}
+if !hasReservation {
+return nil, ErrEscrowNotDisputed
+}
+if entity.OrderStatus(verifiedOrder.Status) == entity.OrderStatusDelivered && uc.installmentEscrowReleaser == nil {
+return nil, errors.New("installment escrow releaser unavailable")
+}
+reloaded.Status = entity.DisputeStatusResolvedMerchant
+reloaded.ResolutionNotes = &req.Notes
+reloaded.UpdatedAt = time.Now().UTC()
+if err := disputeRepoTx.Update(ctx, reloaded); err != nil {
+return nil, fmt.Errorf("update dispute: %w", err)
+}
+if err := tx.Commit(); err != nil {
+return nil, fmt.Errorf("commit dispute resolution: %w", err)
+}
+committed = true
+current = reloaded
+order = verifiedOrder
+}
+if entity.OrderStatus(order.Status) == entity.OrderStatusDelivered && uc.installmentEscrowReleaser != nil {
+shopCtx := tenant.WithTenant(ctx, &entity.Shop{ID: current.ShopID})
+if err := uc.installmentEscrowReleaser.ReleaseInstallmentEscrow(shopCtx, orderID); err != nil {
+return nil, fmt.Errorf("release installment escrow after merchant_wins: %w", err)
+}
+}
+if uc.notificationSvc != nil {
+notifyCtx := tenant.WithTenant(context.Background(), &entity.Shop{ID: current.ShopID})
+if notifyErr := uc.notificationSvc.NotifyClientDisputeResolved(notifyCtx, order.CustomerID, orderID, req.Resolution, 0); notifyErr != nil {
+logger.Warn().Err(notifyErr).Msg("Failed to send client dispute notification")
+}
+if notifyErr := uc.notificationSvc.NotifyMerchantDisputeResolved(notifyCtx, current.ShopID.String(), orderID, req.Resolution); notifyErr != nil {
+logger.Warn().Err(notifyErr).Msg("Failed to send merchant dispute notification")
+}
+}
+logger.Info().Str("dispute_id", current.ID.String()).Msg("Dispute resolved in favor of merchant")
+return current, nil
 }
