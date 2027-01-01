@@ -78,7 +78,7 @@ func (r *DeliverRequest) Validate() error {
 // @Accept json
 // @Produce json
 // @Param id path string true "ID de la commande (UUID)"
-// @Success 200 {object} entity.Order
+// @Success 200 {object} orderdto.OrderResponseDto
 // @Failure 400 {object} utils.AppError "Payload invalide ou commande non éligible"
 // @Failure 401 {object} utils.AppError "Non autorisé"
 // @Failure 404 {object} utils.AppError "Commande introuvable"
@@ -133,7 +133,7 @@ func (h *CashOrderHandler) AcceptOrder(w http.ResponseWriter, r *http.Request) e
 // @Produce json
 // @Param id path string true "ID de la commande (UUID)"
 // @Param request body orders.RejectRequest true "Motif du rejet"
-// @Success 200 {object} entity.Order
+// @Success 200 {object} orderdto.OrderResponseDto
 // @Failure 400 {object} utils.AppError "Payload invalide ou motif manquant"
 // @Failure 401 {object} utils.AppError "Non autorisé"
 // @Failure 404 {object} utils.AppError "Commande introuvable"
@@ -198,7 +198,7 @@ func (h *CashOrderHandler) RejectOrder(w http.ResponseWriter, r *http.Request) e
 // @Accept json
 // @Produce json
 // @Param id path string true "ID de la commande (UUID)"
-// @Success 200 {object} entity.Order
+// @Success 200 {object} orderdto.OrderResponseDto
 // @Failure 400 {object} utils.AppError "Commande non éligible pour la livraison"
 // @Failure 401 {object} utils.AppError "Non autorisé"
 // @Failure 404 {object} utils.AppError "Commande introuvable"
@@ -253,7 +253,7 @@ func (h *CashOrderHandler) OutForDelivery(w http.ResponseWriter, r *http.Request
 // @Produce json
 // @Param id path string true "ID de la commande (UUID)"
 // @Param request body orders.DeliverRequest true "Détails de la livraison (montant reçu, notes)"
-// @Success 200 {object} entity.Order
+// @Success 200 {object} orderdto.OrderResponseDto
 // @Failure 400 {object} utils.AppError "Payload invalide ou montant incorrect"
 // @Failure 401 {object} utils.AppError "Non autorisé"
 // @Failure 404 {object} utils.AppError "Commande introuvable"
@@ -329,7 +329,7 @@ func (h *CashOrderHandler) DeliverOrder(w http.ResponseWriter, r *http.Request) 
 // @Accept json
 // @Produce json
 // @Param id path string true "ID de la commande (UUID)"
-// @Success 200 {object} entity.Order
+// @Success 200 {object} orderdto.OrderResponseDto
 // @Failure 400 {object} utils.AppError "Commande non éligible à l'annulation"
 // @Failure 401 {object} utils.AppError "Non autorisé"
 // @Failure 404 {object} utils.AppError "Commande introuvable"
