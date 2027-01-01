@@ -248,11 +248,21 @@ func (uc *InitiateInstallmentPaymentUsecase) Execute(ctx context.Context, req In
 			}
 			newPayment.Metadata["reconciliation_required"] = true
 			newPayment.Metadata["last_init_error"] = err.Error()
-			_ = uc.paymentRepo.Update(ctx, newPayment)
+			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			updateErr := uc.paymentRepo.Update(persistCtx, newPayment)
+			cancel()
+			if updateErr != nil {
+				return nil, fmt.Errorf("installment payment initiation outcome uncertain (reconciliation required; persist metadata failed: %v): %w", updateErr, err)
+			}
 			return nil, fmt.Errorf("installment payment initiation outcome uncertain (reconciliation required): %w", err)
 		}
 		_ = newPayment.MarkFailed(err.Error())
-		_ = uc.paymentRepo.Update(ctx, newPayment)
+		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		updateErr := uc.paymentRepo.Update(persistCtx, newPayment)
+		cancel()
+		if updateErr != nil {
+			return nil, fmt.Errorf("initiate installment payment with provider (persist failed status error: %v): %w", updateErr, err)
+		}
 		return nil, fmt.Errorf("initiate installment payment with provider: %w", err)
 	}
 

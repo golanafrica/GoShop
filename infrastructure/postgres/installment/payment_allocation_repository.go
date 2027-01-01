@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"Goshop/domain/entity"
 	"Goshop/domain/repository"
@@ -128,27 +129,58 @@ func (r *InstallmentPaymentAllocationRepository) queryContext(ctx context.Contex
 
 // FindUnallocatedSucceededPayments retourne les paiements de tranches réussis sans allocation enregistrée.
 func (r *InstallmentPaymentAllocationRepository) FindUnallocatedSucceededPayments(ctx context.Context, limit int) ([]*entity.Payment, error) {
+	return r.FindUnallocatedSucceededPaymentsAfter(ctx, time.Time{}, "", limit)
+}
+
+// FindUnallocatedSucceededPaymentsAfter retourne les paiements de tranches réussis sans allocation enregistrée, paginés par curseur (created_at, id).
+func (r *InstallmentPaymentAllocationRepository) FindUnallocatedSucceededPaymentsAfter(ctx context.Context, afterCreatedAt time.Time, afterID string, limit int) ([]*entity.Payment, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	const query = `
-		SELECT p.id, p.shop_id, p.order_id, p.reference_type, p.reference_id,
-		       p.provider, p.provider_ref, p.amount_cents, p.currency,
-		       p.customer_phone, p.customer_email, p.description, p.status,
-		       p.metadata, p.initiated_at, p.completed_at, p.expires_at,
-		       p.created_at, p.updated_at, p.webhook_external_id,
-		       p.provider_fees_cents, p.refunded_amount_cents,
-		       p.commission_rate_bps, p.commission_cents, p.commission_status,
-		       p.commission_collected_at, p.version
-		FROM payments p
-		LEFT JOIN installment_payment_allocations a ON a.payment_id = p.id
-		WHERE p.reference_type = 'installment'
-		  AND p.status = 'success'
-		  AND a.payment_id IS NULL
-		ORDER BY p.created_at ASC
-		LIMIT $1
-	`
-	rows, err := r.queryContext(ctx, query, limit)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if !afterCreatedAt.IsZero() && afterID != "" {
+		const query = `
+			SELECT p.id, p.shop_id, p.order_id, p.reference_type, p.reference_id,
+			       p.provider, p.provider_ref, p.amount_cents, p.currency,
+			       p.customer_phone, p.customer_email, p.description, p.status,
+			       p.metadata, p.initiated_at, p.completed_at, p.expires_at,
+			       p.created_at, p.updated_at, p.webhook_external_id,
+			       p.provider_fees_cents, p.refunded_amount_cents,
+			       p.commission_rate_bps, p.commission_cents, p.commission_status,
+			       p.commission_collected_at, p.version
+			FROM payments p
+			LEFT JOIN installment_payment_allocations a ON a.payment_id = p.id
+			WHERE p.reference_type = 'installment'
+			  AND p.status = 'success'
+			  AND a.payment_id IS NULL
+			  AND (p.created_at > $1 OR (p.created_at = $1 AND p.id > $2::uuid))
+			ORDER BY p.created_at ASC, p.id ASC
+			LIMIT $3
+		`
+		rows, err = r.queryContext(ctx, query, afterCreatedAt, afterID, limit)
+	} else {
+		const query = `
+			SELECT p.id, p.shop_id, p.order_id, p.reference_type, p.reference_id,
+			       p.provider, p.provider_ref, p.amount_cents, p.currency,
+			       p.customer_phone, p.customer_email, p.description, p.status,
+			       p.metadata, p.initiated_at, p.completed_at, p.expires_at,
+			       p.created_at, p.updated_at, p.webhook_external_id,
+			       p.provider_fees_cents, p.refunded_amount_cents,
+			       p.commission_rate_bps, p.commission_cents, p.commission_status,
+			       p.commission_collected_at, p.version
+			FROM payments p
+			LEFT JOIN installment_payment_allocations a ON a.payment_id = p.id
+			WHERE p.reference_type = 'installment'
+			  AND p.status = 'success'
+			  AND a.payment_id IS NULL
+			ORDER BY p.created_at ASC, p.id ASC
+			LIMIT $1
+		`
+		rows, err = r.queryContext(ctx, query, limit)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("find unallocated succeeded installment payments: %w", err)
 	}

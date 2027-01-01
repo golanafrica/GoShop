@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"time"
 
 	"Goshop/domain/entity"
 	"github.com/google/uuid"
@@ -109,6 +110,11 @@ type InstallmentPaymentAllocationReader interface {
 // InstallmentPaymentReconciliationReader définit une interface optionnelle pour lister les paiements réussis non alloués.
 type InstallmentPaymentReconciliationReader interface {
 	FindUnallocatedSucceededPayments(ctx context.Context, limit int) ([]*entity.Payment, error)
+}
+
+// InstallmentPaymentReconciliationPaginatedReader étend la réconciliation avec une pagination par curseur (created_at, id).
+type InstallmentPaymentReconciliationPaginatedReader interface {
+	FindUnallocatedSucceededPaymentsAfter(ctx context.Context, afterCreatedAt time.Time, afterID string, limit int) ([]*entity.Payment, error)
 }
 
 // InstallmentEscrowReservationReader définit une interface optionnelle pour vérifier l'existence d'une réservation d'escrow échelonné.
