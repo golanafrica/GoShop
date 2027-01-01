@@ -29,6 +29,7 @@ type InitiatePaymentUsecase struct {
 	shopPaymentRepo ShopPaymentSettingsRepository
 	escrowRepo      repository.EscrowAccountRepository
 	uow             repository.UnitOfWork
+	minAmountCents  int64
 }
 
 // NewInitiatePaymentUsecase crée une nouvelle instance
@@ -50,6 +51,12 @@ func NewInitiatePaymentUsecase(
 
 func (uc *InitiatePaymentUsecase) WithUnitOfWork(uow repository.UnitOfWork) *InitiatePaymentUsecase {
 	uc.uow = uow
+	return uc
+}
+
+// WithMinAmountCents configure le montant minimum encaissable (en centimes FCFA) pour un paiement standard.
+func (uc *InitiatePaymentUsecase) WithMinAmountCents(minCents int64) *InitiatePaymentUsecase {
+	uc.minAmountCents = minCents
 	return uc
 }
 
@@ -117,6 +124,9 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 	totalCents := calculateOrderTotal(order)
 	if totalCents <= 0 {
 		return nil, fmt.Errorf("order total must be positive")
+	}
+	if err := entity.ValidateFCFAEncashableAmount(totalCents, uc.minAmountCents); err != nil {
+		return nil, err
 	}
 
 	// 6. Créer l'entité Payment
@@ -226,7 +236,7 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 
 	// 11. Fusionner les metadata du provider (sans écraser operator/flow/otp)
 	if providerResp.Metadata != nil {
-		for k, v := range providerResp.Metadata {
+		for k, v := range entity.SanitizePersistedClientMetadata(providerResp.Metadata) {
 			newPayment.Metadata[k] = v
 		}
 	}

@@ -445,7 +445,7 @@ func (a *App) setupRouter() {
 		paymentRegistry,
 		shopRepo,
 		escrowRepo,
-	).WithUnitOfWork(txmanagerRepo)
+	).WithUnitOfWork(txmanagerRepo).WithMinAmountCents(entity.DefaultMinProviderAmountCents)
 
 	checkPaymentStatusUC := paymentusecase.NewCheckPaymentStatusUsecase(
 		paymentRepo,
@@ -894,7 +894,7 @@ func (a *App) setupRouter() {
 		postgresCustomerRepo,
 		customerReliabilityScoreRepo,
 		orderInstallmentRepo,
-	).WithUnitOfWork(txmanagerRepo)
+	).WithUnitOfWork(txmanagerRepo).WithMinTrancheAmountCents(entity.DefaultMinProviderAmountCents)
 
 	getInstallmentsUC := installmentusecase.NewGetInstallmentsUsecase(orderInstallmentRepo)
 	releaseEscrowFundsUC := installmentusecase.NewReleaseEscrowFundsUsecase(
