@@ -5,8 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"Goshop/domain/repository"
+	"Goshop/domain/entity"
+	"Goshop/domain/tenant"
+	"github.com/google/uuid"
 )
 
 // ReconcileSummary résume le résultat d'une passe de réconciliation des paiements de tranches.
@@ -46,17 +50,26 @@ func (uc *ReconcileInstallmentPaymentsUsecase) Execute(ctx context.Context, limi
 		return nil, errors.New("installment payment processor is required")
 	}
 
-	payments, err := uc.reconciler.FindUnallocatedSucceededPayments(ctx, limit)
-	if err != nil {
-		return nil, fmt.Errorf("find unallocated succeeded payments: %w", err)
+	pageSize := limit
+	if pageSize <= 0 {
+		pageSize = 50
 	}
+	const maxReconcilePages = 20
 
 	summary := &ReconcileSummary{}
-	for _, p := range payments {
+	processPayment := func(p *entity.Payment) {
 		if p == nil {
-			continue
+			return
 		}
 		summary.Checked++
+
+		paymentCtx := ctx
+		if p.ShopID != uuid.Nil {
+			existingShop, err := tenant.FromContext(ctx)
+			if err != nil || existingShop == nil || existingShop.ID != p.ShopID {
+				paymentCtx = tenant.WithTenant(ctx, &entity.Shop{ID: p.ShopID})
+			}
+		}
 
 		trancheNum := 0
 		if p.Metadata != nil {
@@ -75,11 +88,11 @@ func (uc *ReconcileInstallmentPaymentsUsecase) Execute(ctx context.Context, limi
 		}
 
 		if trancheNum < 1 && uc.installmentRepo != nil && p.ReferenceID != nil && strings.TrimSpace(*p.ReferenceID) != "" {
-			installments, err := uc.installmentRepo.GetByOrderID(ctx, p.OrderID.String())
+			installments, err := uc.installmentRepo.GetByOrderID(paymentCtx, p.OrderID.String())
 			if err != nil {
 				summary.Failed++
 				summary.Errors = append(summary.Errors, fmt.Errorf("payment %s: load installments for order %s: %w", p.ID.String(), p.OrderID.String(), err))
-				continue
+				return
 			}
 			refID := strings.TrimSpace(*p.ReferenceID)
 			for _, inst := range installments {
@@ -93,7 +106,7 @@ func (uc *ReconcileInstallmentPaymentsUsecase) Execute(ctx context.Context, limi
 		if trancheNum < 1 {
 			summary.Failed++
 			summary.Errors = append(summary.Errors, fmt.Errorf("payment %s: unable to resolve tranche number for order %s", p.ID.String(), p.OrderID.String()))
-			continue
+			return
 		}
 
 		ref := ""
@@ -101,7 +114,7 @@ func (uc *ReconcileInstallmentPaymentsUsecase) Execute(ctx context.Context, limi
 			ref = strings.TrimSpace(*p.ProviderRef)
 		}
 
-		err := uc.processor.Execute(ctx, ProcessPaymentRequest{
+		err := uc.processor.Execute(paymentCtx, ProcessPaymentRequest{
 			ShopID:      p.ShopID.String(),
 			OrderID:     p.OrderID.String(),
 			TrancheNum:  trancheNum,
@@ -114,10 +127,45 @@ func (uc *ReconcileInstallmentPaymentsUsecase) Execute(ctx context.Context, limi
 		if err != nil {
 			summary.Failed++
 			summary.Errors = append(summary.Errors, fmt.Errorf("payment %s (order %s tranche %d): %w", p.ID.String(), p.OrderID.String(), trancheNum, err))
-			continue
+			return
 		}
 		summary.Reconciled++
 	}
 
+	if paginated, ok := uc.reconciler.(repository.InstallmentPaymentReconciliationPaginatedReader); ok {
+		var afterCreatedAt time.Time
+		afterID := ""
+		for page := 0; page < maxReconcilePages; page++ {
+			payments, err := paginated.FindUnallocatedSucceededPaymentsAfter(ctx, afterCreatedAt, afterID, pageSize)
+			if err != nil {
+				return summary, fmt.Errorf("find unallocated succeeded payments: %w", err)
+			}
+			if len(payments) == 0 {
+				break
+			}
+			for _, p := range payments {
+				processPayment(p)
+			}
+			last := payments[len(payments)-1]
+			if last != nil {
+				afterCreatedAt = last.CreatedAt
+				afterID = last.ID.String()
+			}
+			if len(payments) < pageSize {
+				break
+			}
+		}
+		return summary, nil
+	}
+
+	payments, err := uc.reconciler.FindUnallocatedSucceededPayments(ctx, pageSize)
+	if err != nil {
+		return nil, fmt.Errorf("find unallocated succeeded payments: %w", err)
+	}
+	for _, p := range payments {
+		processPayment(p)
+	}
+
 	return summary, nil
 }
+
