@@ -18,6 +18,7 @@ type InstallmentEscrowReservationRepository struct {
 }
 
 var _ repository.InstallmentEscrowReservationRepository = (*InstallmentEscrowReservationRepository)(nil)
+var _ repository.InstallmentEscrowReservationReader = (*InstallmentEscrowReservationRepository)(nil)
 
 // NewInstallmentEscrowReservationRepository crée une nouvelle instance du repository.
 func NewInstallmentEscrowReservationRepository(db *sql.DB) *InstallmentEscrowReservationRepository {
@@ -128,4 +129,14 @@ func (r *InstallmentEscrowReservationRepository) ClaimRelease(ctx context.Contex
 		return fmt.Errorf("%w: order=%s", repository.ErrInstallmentEscrowNotFound, orderID)
 	}
 	return fmt.Errorf("diagnostic installment escrow reservation: %w", err)
+}
+
+// HasReservationForOrder vérifie si une réservation d'escrow échelonné existe pour la commande donnée.
+func (r *InstallmentEscrowReservationRepository) HasReservationForOrder(ctx context.Context, orderID uuid.UUID) (bool, error) {
+	const query = `SELECT EXISTS(SELECT 1 FROM installment_escrow_reservations WHERE order_id = $1)`
+	var exists bool
+	if err := r.queryRowContext(ctx, query, orderID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check installment escrow reservation existence: %w", err)
+	}
+	return exists, nil
 }
