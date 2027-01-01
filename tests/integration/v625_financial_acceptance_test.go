@@ -415,7 +415,7 @@ func TestV625_DurableReconciliationAfterConfirmedUnallocatedPayment(t *testing.T
 	require.Equal(t, 0, preAllocCount)
 
 	reconcileUC := installmentusecase.NewReconcileInstallmentPaymentsUsecase(
-		paymentRepo,
+		allocRepo,
 		installmentRepo,
 		processUC,
 	)
