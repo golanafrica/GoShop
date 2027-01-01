@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	paymentdto "Goshop/application/dto/payment_dto"
@@ -126,10 +125,10 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 		return nil, fmt.Errorf("create payment entity: %w", err)
 	}
 
-	if newPayment.Currency != entity.CurrencyXOF && newPayment.Currency != entity.CurrencyXAF {
-		return nil, fmt.Errorf("unsupported payment currency: %s", newPayment.Currency)
+	if err := entity.ValidatePaymentCurrency(newPayment.Currency); err != nil {
+		return nil, err
 	}
-
+	
 	newPayment.CustomerPhone = &req.PhoneNumber
 	if req.CustomerEmail != "" {
 		newPayment.CustomerEmail = &req.CustomerEmail
@@ -139,16 +138,7 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 	}
 
 	// Préparer les metadata dès le départ (operator, flow, otp…)
-	newPayment.Metadata = make(map[string]interface{})
-	if req.Metadata != nil {
-		for k, v := range req.Metadata {
-			switch strings.ToLower(strings.TrimSpace(k)) {
-			case "otp", "pin", "escrow_pending", "escrow_created", "escrow_id", "provider_intent_id", "provider_transaction_id", "pay_in_channel", "commission_status", "commission_cents", "refunded_amount_cents", "webhook_external_id", "reference_type", "reference_id", "tranche_num", "installment_id":
-				continue
-			}
-			newPayment.Metadata[k] = v
-		}
-	}
+	newPayment.Metadata = entity.SanitizePersistedClientMetadata(req.Metadata)
 
 	// 7. Check availability before persistence: a disabled/unqualified
 	// provider must not leave an orphan PENDING payment. This does not
@@ -173,22 +163,13 @@ func (uc *InitiatePaymentUsecase) Execute(ctx context.Context, req *paymentdto.I
 		CustomerRef: shop.OwnerID,
 		Description: req.Description,
 		CallbackURL: req.CallbackURL,
-		Metadata: map[string]interface{}{
-			"order_id": order.ID,
-			"shop_id":  shop.ID.String(),
-		},
+		Metadata: entity.MergeClientMetadataForProvider(map[string]interface{}{
+"order_id": order.ID,
+"shop_id":  shop.ID.String(),
+}, req.Metadata),
 	}
 
-	// Fusionner les metadata de la requête (ex: flow, operator, otp)
-	if req.Metadata != nil {
-		for k, v := range req.Metadata {
-			switch strings.ToLower(strings.TrimSpace(k)) {
-			case "order_id", "shop_id", "escrow_pending", "escrow_created", "escrow_id", "provider_intent_id", "provider_transaction_id", "pay_in_channel", "commission_status", "commission_cents", "refunded_amount_cents", "webhook_external_id", "reference_type", "reference_id", "tranche_num", "installment_id":
-				continue
-			}
-			providerReq.Metadata[k] = v
-		}
-	}
+
 
 	providerResp, err := provider.InitiatePayment(ctx, providerReq)
 	if err != nil {
