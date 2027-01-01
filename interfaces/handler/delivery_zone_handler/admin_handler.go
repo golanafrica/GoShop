@@ -22,8 +22,8 @@ func NewAdminDeliveryZoneHandler(uc *delivery_zone_usecase.AdminDeliveryZoneUsec
 // @Tags Admin Delivery Zones
 // @Accept json
 // @Produce json
-// @Param request body delivery_zone_dto.CreateZoneRequest true "Détails de la zone"
-// @Success 201 {object} delivery_zone_dto.ZoneResponse
+// @Param request body deliveryzonedto.CreateZoneRequest true "Détails de la zone"
+// @Success 201 {object} deliveryzonedto.ZoneResponse
 // @Failure 400 {object} utils.AppError
 // @Failure 500 {object} utils.AppError
 // @Security ApiKeyAuth
@@ -56,7 +56,7 @@ func (h *AdminDeliveryZoneHandler) CreateZone(w http.ResponseWriter, r *http.Req
 // @Summary Lister toutes les zones de livraison actives
 // @Tags Admin Delivery Zones
 // @Produce json
-// @Success 200 {array} delivery_zone_dto.ZoneResponse
+// @Success 200 {array} deliveryzonedto.ZoneResponse
 // @Failure 500 {object} utils.AppError
 // @Security ApiKeyAuth
 // @Router /api/admin/delivery-zones [get]
@@ -76,8 +76,8 @@ func (h *AdminDeliveryZoneHandler) ListZones(w http.ResponseWriter, r *http.Requ
 // @Accept json
 // @Produce json
 // @Param id path string true "ID de la zone"
-// @Param request body delivery_zone_dto.UpdateZoneRequest true "Détails de la mise à jour"
-// @Success 200 {object} delivery_zone_dto.ZoneResponse
+// @Param request body deliveryzonedto.UpdateZoneRequest true "Détails de la mise à jour"
+// @Success 200 {object} deliveryzonedto.ZoneResponse
 // @Failure 400 {object} utils.AppError
 // @Failure 500 {object} utils.AppError
 // @Security ApiKeyAuth
