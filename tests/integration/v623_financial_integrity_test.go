@@ -520,7 +520,7 @@ func TestV623_MultiTenantTwoShopsIndependentBalancesAndIsolation(t *testing.T) {
 	fxA := setupV623ShopFixture(t, string(entity.OrderStatusDelivered), 10000)
 	fxB := setupV623ShopFixture(t, string(entity.OrderStatusDelivered), 20000)
 
-	_, err := sharedDB.Exec(`UPDATE orders SET delivered_at = NOW() - INTERVAL '40 days' WHERE id IN ($1, $2)`, fxA.orderID, fxB.orderID)
+	_, err := sharedDB.Exec(`UPDATE orders SET delivered_at = NOW() - INTERVAL '40 days', installment_release_delay_days = 7 WHERE id IN ($1, $2)`, fxA.orderID, fxB.orderID)
 	require.NoError(t, err)
 
 	for i := 1; i <= 2; i++ {
