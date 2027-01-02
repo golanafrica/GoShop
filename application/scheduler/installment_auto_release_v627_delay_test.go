@@ -72,7 +72,7 @@ func TestV627_AutoReleaseRefusesMissingOrInvalidDelay(t *testing.T) {
 			{
 				ID:      uuid.New().String(),
 				OrderID: o.ID,
-				Status:  entity.InstallmentStatusPaid,
+				Status:  "paid",
 				PaidAt:  &paidAt,
 			},
 		}
@@ -120,7 +120,7 @@ func TestV627_AutoReleaseWaitsForConfiguredDelay(t *testing.T) {
 					{
 						ID:      uuid.New().String(),
 						OrderID: order.ID,
-						Status:  entity.InstallmentStatusPaid,
+						Status:  "paid",
 						PaidAt:  &paidAt,
 					},
 				},
