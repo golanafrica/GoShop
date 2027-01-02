@@ -55,6 +55,16 @@ func (uc *CreateInstallmentOrderUsecase) WithMinTrancheAmountCents(minCents int6
 	return uc
 }
 
+func resolveInstallmentReleaseDelayDays(planDelay int) (int, error) {
+	if planDelay == 0 {
+		return entity.DefaultInstallmentReleaseDelayDays, nil
+	}
+	if planDelay < entity.MinInstallmentReleaseDelayDays || planDelay > entity.MaxInstallmentReleaseDelayDays {
+		return 0, fmt.Errorf("délai de libération échelonnée invalide: %d jours (autorisé: %d-%d)", planDelay, entity.MinInstallmentReleaseDelayDays, entity.MaxInstallmentReleaseDelayDays)
+	}
+	return planDelay, nil
+}
+
 func (uc *CreateInstallmentOrderUsecase) validateInstallmentAmounts(amounts []int64) error {
 	if len(amounts) == 0 {
 		return fmt.Errorf("aucune tranche calculée pour le plan")
@@ -128,8 +138,12 @@ func (uc *CreateInstallmentOrderUsecase) Execute(ctx context.Context, shopID, cu
 				return err
 			}
 
+			delayDays, err := resolveInstallmentReleaseDelayDays(plan.InstallmentReleaseDelayDays)
+			if err != nil {
+				return err
+			}
 			order.DeliveryZoneID = plan.DeliveryZoneID
-			order.InstallmentReleaseDelayDays = plan.InstallmentReleaseDelayDays
+			order.InstallmentReleaseDelayDays = delayDays
 
 			res, err := uc.orderRepo.Create(txCtx, order)
 			if err != nil {
@@ -241,9 +255,13 @@ func (uc *CreateInstallmentOrderUsecase) Execute(ctx context.Context, shopID, cu
 		return nil, err
 	}
 
+	delayDays, err := resolveInstallmentReleaseDelayDays(plan.InstallmentReleaseDelayDays)
+	if err != nil {
+		return nil, err
+	}
 	// 🆕 v5.1.0 : Copier les informations de délai dynamique du plan vers la commande
 	order.DeliveryZoneID = plan.DeliveryZoneID
-	order.InstallmentReleaseDelayDays = plan.InstallmentReleaseDelayDays
+	order.InstallmentReleaseDelayDays = delayDays
 
 	// ✅ CORRECTION : Capturer les deux valeurs de retour (*entity.Order, error)
 	createdOrder, err := orderRepoTx.Create(ctx, order)
