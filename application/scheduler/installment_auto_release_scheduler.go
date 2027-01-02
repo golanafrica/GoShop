@@ -191,6 +191,16 @@ func (s *InstallmentAutoReleaseScheduler) runAutoReleaseForTenant(ctx context.Co
 
 		var releaseDate time.Time
 		if order.DeliveredAt != nil {
+			if order.InstallmentReleaseDelayDays < entity.MinInstallmentReleaseDelayDays || order.InstallmentReleaseDelayDays > entity.MaxInstallmentReleaseDelayDays {
+				if summary != nil {
+					summary.FailedOrderCount++
+				}
+				s.logger.Error().
+					Str("order_id", order.ID).
+					Int("delay_days", order.InstallmentReleaseDelayDays).
+					Msg("Refusing auto-release: missing or invalid installment_release_delay_days")
+				continue
+			}
 			releaseDate = order.DeliveredAt.AddDate(0, 0, order.InstallmentReleaseDelayDays)
 		} else {
 			releaseDate = order.CreatedAt.AddDate(0, 0, 30) // Fallback de sécurité
