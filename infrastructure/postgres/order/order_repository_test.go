@@ -44,18 +44,25 @@ func TestOrderRepository_Create(t *testing.T) {
 		INSERT INTO orders (
 			shop_id, customer_id, total_cents, status, 
 			payment_method, reserved_until,
+			delivery_zone_id, installment_release_delay_days,
 			created_at, updated_at
 		) 
-		VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
-		RETURNING id, shop_id, customer_id, total_cents, status, payment_method, reserved_until, created_at, updated_at
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+		RETURNING id, shop_id, customer_id, total_cents, status, 
+		          payment_method, reserved_until,
+		          delivery_zone_id, installment_release_delay_days,
+		          created_at, updated_at
 	`
 
 	rows := sqlmock.NewRows([]string{
-		"id", "shop_id", "customer_id", "total_cents", "status", "payment_method", "reserved_until", "created_at", "updated_at",
-	}).AddRow("order-1", testShop.ID.String(), "1234", 50000, "PENDING", "mobile_money", nil, time.Now(), time.Now())
+		"id", "shop_id", "customer_id", "total_cents", "status",
+		"payment_method", "reserved_until",
+		"delivery_zone_id", "installment_release_delay_days",
+		"created_at", "updated_at",
+	}).AddRow("order-1", testShop.ID.String(), "1234", 50000, "PENDING", "mobile_money", nil, nil, nil, time.Now(), time.Now())
 
 	mock.ExpectQuery(regexp.QuoteMeta(expectedQuery)).
-		WithArgs(testShop.ID.String(), orderEntity.CustomerID, orderEntity.TotalCents, orderEntity.Status, "mobile_money", nil).
+		WithArgs(testShop.ID.String(), orderEntity.CustomerID, orderEntity.TotalCents, orderEntity.Status, "mobile_money", nil, nil, nil).
 		WillReturnRows(rows)
 
 	result, err := repo.Create(contextWithTenant(), orderEntity)
@@ -74,28 +81,31 @@ func TestOrderRepository_FindByID(t *testing.T) {
 
 	repo := order.NewOrderPostgresInfra(db)
 
-	// 1️⃣ Requête principale : orders (avec shop_id)
-	// Il faut fournir TOUTES les colonnes que le code réel essaie de scanner (15 colonnes)
+	// 1⃣ Requête principale : orders (avec shop_id)
+	// Il faut fournir TOUTES les colonnes que le code réel essaie de scanner (17 colonnes)
 	orderRows := sqlmock.NewRows([]string{
 		"id", "shop_id", "customer_id", "total_cents", "status", "created_at", "updated_at",
 		"payment_method", "accepted_at", "rejected_at", "delivered_at", "cancelled_at",
 		"delivery_notes", "amount_received_cents", "reserved_until",
+		"delivery_zone_id", "installment_release_delay_days",
 	}).AddRow("order-1", testShop.ID.String(), "cust-123", 100000, "PENDING", time.Now(), time.Now(),
-		"mobile_money", nil, nil, nil, nil, "", int64(0), nil)
+		"mobile_money", nil, nil, nil, nil, "", int64(0), nil, nil, 0)
 
 	expectedQuery := `
-		SELECT id, shop_id, customer_id, total_cents, status, created_at, updated_at,
-		       payment_method, accepted_at, rejected_at, delivered_at, cancelled_at,
-		       delivery_notes, amount_received_cents, reserved_until
-		FROM orders 
-		WHERE id = $1 AND shop_id = $2
+		SELECT o.id, o.shop_id, o.customer_id, o.total_cents, o.status, o.created_at, o.updated_at,
+		       o.payment_method, o.accepted_at, o.rejected_at, o.delivered_at, o.cancelled_at,
+		       o.delivery_notes, o.amount_received_cents, o.reserved_until,
+		       o.delivery_zone_id, COALESCE(o.installment_release_delay_days, dz.installment_release_delay_days, 0)
+		FROM orders o
+		LEFT JOIN delivery_zones dz ON o.delivery_zone_id = dz.id
+		WHERE o.id = $1 AND o.shop_id = $2
 	`
 
 	mock.ExpectQuery(regexp.QuoteMeta(expectedQuery)).
 		WithArgs("order-1", testShop.ID.String()).
 		WillReturnRows(orderRows)
 
-	// 2️⃣ Requête secondaire : order_items
+	// 2⃣ Requête secondaire : order_items
 	itemRows := sqlmock.NewRows([]string{
 		"id", "order_id", "product_id", "quantity", "price_cents", "subtotal_cents",
 	}).AddRow(
@@ -110,10 +120,10 @@ func TestOrderRepository_FindByID(t *testing.T) {
 		WithArgs("order-1").
 		WillReturnRows(itemRows)
 
-	// 3️⃣ Exécution
+	// 3⃣ Exécution
 	result, err := repo.FindByID(contextWithTenant(), "order-1")
 
-	// 4️⃣ Assertions
+	// 4⃣ Assertions
 	assert.NoError(t, err)
 	assert.Equal(t, testShop.ID.String(), result.ShopID)
 	assert.Equal(t, "cust-123", result.CustomerID)
@@ -136,17 +146,17 @@ func TestOrderRepository_FindAll(t *testing.T) {
 	rows := sqlmock.NewRows([]string{
 		"order_id", "shop_id", "customer_id", "total_cents", "status", "created_at", "updated_at",
 		"payment_method", "accepted_at", "rejected_at", "delivered_at", "cancelled_at",
-		"delivery_notes", "amount_received_cents", "reserved_until", "delivery_zone_id",
+		"delivery_notes", "amount_received_cents", "reserved_until", "delivery_zone_id", "installment_release_delay_days",
 		"item_id", "product_id", "quantity", "price_cents", "subtotal_cents",
 	}).
 		AddRow("order-1", testShop.ID.String(), "cust-1", 200000, "PENDING", date1, date1,
-			"mobile_money", nil, nil, nil, nil, "", int64(0), nil, nil,
+			"mobile_money", nil, nil, nil, nil, "", int64(0), nil, nil, 0,
 			"item-1", "prod-1", 1, 100000, 100000).
 		AddRow("order-1", testShop.ID.String(), "cust-1", 200000, "PENDING", date1, date1,
-			"mobile_money", nil, nil, nil, nil, "", int64(0), nil, nil,
+			"mobile_money", nil, nil, nil, nil, "", int64(0), nil, nil, 0,
 			"item-2", "prod-2", 1, 100000, 100000).
 		AddRow("order-2", testShop.ID.String(), "cust-2", 50000, "PENDING", date2, date2,
-			"mobile_money", nil, nil, nil, nil, "", int64(0), nil, nil,
+			"mobile_money", nil, nil, nil, nil, "", int64(0), nil, nil, 0,
 			nil, nil, nil, nil, nil)
 
 	expectedQuery := `
@@ -167,12 +177,14 @@ func TestOrderRepository_FindAll(t *testing.T) {
 			o.amount_received_cents,
 			o.reserved_until,
 			o.delivery_zone_id,
+			COALESCE(o.installment_release_delay_days, dz.installment_release_delay_days, 0) AS installment_release_delay_days,
 			oi.id AS item_id,
 			oi.product_id,
 			oi.quantity,
 			oi.price_cents,
 			oi.subtotal_cents
 		FROM orders o
+		LEFT JOIN delivery_zones dz ON o.delivery_zone_id = dz.id
 		LEFT JOIN order_items oi ON o.id = oi.order_id
 		WHERE o.shop_id = $1
 		ORDER BY o.created_at DESC

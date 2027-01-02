@@ -306,7 +306,7 @@ func TestV622_InstallmentPaymentEscrowHoldAndAutoReleaseMultiTenant(t *testing.T
 
 	_, err := sharedDB.Exec(`
 		UPDATE orders
-		SET delivered_at = NOW() - INTERVAL '40 days'
+		SET delivered_at = NOW() - INTERVAL '40 days', installment_release_delay_days = 7
 		WHERE id = $1
 	`, fx.orderID)
 	require.NoError(t, err)

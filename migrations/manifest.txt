@@ -109,3 +109,4 @@
 104_harden_installment_escrow_reservations.sql
 105_installment_payment_allocations.sql
 106_one_active_payment_per_installment.sql
+107_order_installment_release_delay.sql
