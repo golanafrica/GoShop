@@ -256,17 +256,27 @@ func (or *OrderPostgresInfra) Create(ctx context.Context, order *entity.Order) (
 		paymentMethod = string(entity.PaymentMethodMobileMoney)
 	}
 
+	var delayParam interface{}
+	if order.InstallmentReleaseDelayDays > 0 {
+		delayParam = order.InstallmentReleaseDelayDays
+	}
+
 	query := `
 		INSERT INTO orders (
 			shop_id, customer_id, total_cents, status, 
 			payment_method, reserved_until,
+			delivery_zone_id, installment_release_delay_days,
 			created_at, updated_at
 		) 
-		VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
 		RETURNING id, shop_id, customer_id, total_cents, status, 
 		          payment_method, reserved_until,
+		          delivery_zone_id, installment_release_delay_days,
 		          created_at, updated_at
 	`
+
+	var deliveryZoneID sql.NullString
+	var releaseDelayDays sql.NullInt64
 
 	err = or.queryRowContext(ctx, query,
 		shopID,
@@ -275,6 +285,8 @@ func (or *OrderPostgresInfra) Create(ctx context.Context, order *entity.Order) (
 		order.Status,
 		paymentMethod,
 		order.ReservedUntil,
+		order.DeliveryZoneID,
+		delayParam,
 	).Scan(
 		&order.ID,
 		&order.ShopID,
@@ -283,12 +295,21 @@ func (or *OrderPostgresInfra) Create(ctx context.Context, order *entity.Order) (
 		&order.Status,
 		&order.PaymentMethod,
 		&order.ReservedUntil,
+		&deliveryZoneID,
+		&releaseDelayDays,
 		&order.CreatedAt,
 		&order.UpdatedAt,
 	)
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create order: %w", err)
+	}
+
+	if deliveryZoneID.Valid {
+		order.DeliveryZoneID = &deliveryZoneID.String
+	}
+	if releaseDelayDays.Valid {
+		order.InstallmentReleaseDelayDays = int(releaseDelayDays.Int64)
 	}
 
 	return order, nil
@@ -302,14 +323,18 @@ func (or *OrderPostgresInfra) FindByID(ctx context.Context, id string) (*entity.
 	}
 
 	query := `
-		SELECT id, shop_id, customer_id, total_cents, status, created_at, updated_at,
-		       payment_method, accepted_at, rejected_at, delivered_at, cancelled_at,
-		       delivery_notes, amount_received_cents, reserved_until
-		FROM orders 
-		WHERE id = $1 AND shop_id = $2
+		SELECT o.id, o.shop_id, o.customer_id, o.total_cents, o.status, o.created_at, o.updated_at,
+		       o.payment_method, o.accepted_at, o.rejected_at, o.delivered_at, o.cancelled_at,
+		       o.delivery_notes, o.amount_received_cents, o.reserved_until,
+		       o.delivery_zone_id, COALESCE(o.installment_release_delay_days, dz.installment_release_delay_days, 0)
+		FROM orders o
+		LEFT JOIN delivery_zones dz ON o.delivery_zone_id = dz.id
+		WHERE o.id = $1 AND o.shop_id = $2
 	`
 
 	order := &entity.Order{}
+	var deliveryZoneID sql.NullString
+	var releaseDelayDays int
 	err = or.queryRowContext(ctx, query, id, shopID).Scan(
 		&order.ID,
 		&order.ShopID,
@@ -326,6 +351,8 @@ func (or *OrderPostgresInfra) FindByID(ctx context.Context, id string) (*entity.
 		&order.DeliveryNotes,
 		&order.AmountReceivedCents,
 		&order.ReservedUntil,
+		&deliveryZoneID,
+		&releaseDelayDays,
 	)
 
 	if err != nil {
@@ -334,6 +361,11 @@ func (or *OrderPostgresInfra) FindByID(ctx context.Context, id string) (*entity.
 		}
 		return nil, fmt.Errorf("failed to fetch order: %w", err)
 	}
+
+	if deliveryZoneID.Valid {
+		order.DeliveryZoneID = &deliveryZoneID.String
+	}
+	order.InstallmentReleaseDelayDays = releaseDelayDays
 
 	// Récupérer les items de la commande
 	queryItem := `SELECT id, order_id, product_id, quantity, price_cents, subtotal_cents 
@@ -394,12 +426,14 @@ func (or *OrderPostgresInfra) FindAll(ctx context.Context) ([]*entity.Order, err
 			o.amount_received_cents,
 			o.reserved_until,
 			o.delivery_zone_id,
+			COALESCE(o.installment_release_delay_days, dz.installment_release_delay_days, 0) AS installment_release_delay_days,
 			oi.id AS item_id,
 			oi.product_id,
 			oi.quantity,
 			oi.price_cents,
 			oi.subtotal_cents
 		FROM orders o
+		LEFT JOIN delivery_zones dz ON o.delivery_zone_id = dz.id
 		LEFT JOIN order_items oi ON o.id = oi.order_id
 		WHERE o.shop_id = $1
 		ORDER BY o.created_at DESC
@@ -430,7 +464,8 @@ func (or *OrderPostgresInfra) FindAll(ctx context.Context) ([]*entity.Order, err
 			deliveryNotes       sql.NullString
 			amountReceivedCents sql.NullInt64
 			reservedUntil       sql.NullTime
-			deliveryZoneID      sql.NullString
+			deliveryZoneID              sql.NullString
+			installmentReleaseDelayDays int
 
 			itemID        sql.NullString
 			productID     sql.NullString
@@ -456,6 +491,7 @@ func (or *OrderPostgresInfra) FindAll(ctx context.Context) ([]*entity.Order, err
 			&amountReceivedCents,
 			&reservedUntil,
 			&deliveryZoneID,
+			&installmentReleaseDelayDays,
 			&itemID,
 			&productID,
 			&quantity,
@@ -475,8 +511,9 @@ func (or *OrderPostgresInfra) FindAll(ctx context.Context) ([]*entity.Order, err
 				TotalCents: totalCents,
 				Status:     status,
 				CreatedAt:  createdAt,
-				UpdatedAt:  updatedAt,
-				Items:      []*entity.OrderItem{},
+				UpdatedAt:                   updatedAt,
+				InstallmentReleaseDelayDays: installmentReleaseDelayDays,
+				Items:                       []*entity.OrderItem{},
 			}
 
 			if paymentMethod.Valid {
@@ -766,14 +803,18 @@ func (or *OrderPostgresInfra) scanOrderWithCashFields(rows *sql.Rows) (*entity.O
 // Utilisé par le scheduler auto-release qui tourne en dehors d'un contexte HTTP
 func (or *OrderPostgresInfra) FindByIDAdmin(ctx context.Context, id string) (*entity.Order, error) {
 	query := `
-		SELECT id, shop_id, customer_id, total_cents, status, created_at, updated_at,
-		       payment_method, accepted_at, rejected_at, delivered_at, cancelled_at,
-		       delivery_notes, amount_received_cents, reserved_until
-		FROM orders 
-		WHERE id = $1
+		SELECT o.id, o.shop_id, o.customer_id, o.total_cents, o.status, o.created_at, o.updated_at,
+		       o.payment_method, o.accepted_at, o.rejected_at, o.delivered_at, o.cancelled_at,
+		       o.delivery_notes, o.amount_received_cents, o.reserved_until,
+		       o.delivery_zone_id, COALESCE(o.installment_release_delay_days, dz.installment_release_delay_days, 0)
+		FROM orders o
+		LEFT JOIN delivery_zones dz ON o.delivery_zone_id = dz.id
+		WHERE o.id = $1
 	`
 
 	order := &entity.Order{}
+	var deliveryZoneID sql.NullString
+	var releaseDelayDays int
 	err := or.queryRowContext(ctx, query, id).Scan(
 		&order.ID,
 		&order.ShopID,
@@ -790,6 +831,8 @@ func (or *OrderPostgresInfra) FindByIDAdmin(ctx context.Context, id string) (*en
 		&order.DeliveryNotes,
 		&order.AmountReceivedCents,
 		&order.ReservedUntil,
+		&deliveryZoneID,
+		&releaseDelayDays,
 	)
 
 	if err != nil {
@@ -798,6 +841,11 @@ func (or *OrderPostgresInfra) FindByIDAdmin(ctx context.Context, id string) (*en
 		}
 		return nil, fmt.Errorf("failed to fetch order: %w", err)
 	}
+
+	if deliveryZoneID.Valid {
+		order.DeliveryZoneID = &deliveryZoneID.String
+	}
+	order.InstallmentReleaseDelayDays = releaseDelayDays
 
 	// Récupérer les items de la commande
 	queryItem := `SELECT id, order_id, product_id, quantity, price_cents, subtotal_cents 
@@ -843,15 +891,19 @@ func (or *OrderPostgresInfra) FindByIDForUpdate(ctx context.Context, id string) 
 	}
 
 	query := `
-		SELECT id, shop_id, customer_id, total_cents, status, created_at, updated_at,
-		       payment_method, accepted_at, rejected_at, delivered_at, cancelled_at,
-		       delivery_notes, amount_received_cents, reserved_until
-		FROM orders 
-		WHERE id = $1 AND shop_id = $2
-		FOR UPDATE
+		SELECT o.id, o.shop_id, o.customer_id, o.total_cents, o.status, o.created_at, o.updated_at,
+		       o.payment_method, o.accepted_at, o.rejected_at, o.delivered_at, o.cancelled_at,
+		       o.delivery_notes, o.amount_received_cents, o.reserved_until,
+		       o.delivery_zone_id, COALESCE(o.installment_release_delay_days, dz.installment_release_delay_days, 0)
+		FROM orders o
+		LEFT JOIN delivery_zones dz ON o.delivery_zone_id = dz.id
+		WHERE o.id = $1 AND o.shop_id = $2
+		FOR UPDATE OF o
 	`
 
 	order := &entity.Order{}
+	var deliveryZoneID sql.NullString
+	var releaseDelayDays int
 	err = or.queryRowContext(ctx, query, id, shopID).Scan(
 		&order.ID,
 		&order.ShopID,
@@ -868,6 +920,8 @@ func (or *OrderPostgresInfra) FindByIDForUpdate(ctx context.Context, id string) 
 		&order.DeliveryNotes,
 		&order.AmountReceivedCents,
 		&order.ReservedUntil,
+		&deliveryZoneID,
+		&releaseDelayDays,
 	)
 
 	if err != nil {
@@ -876,6 +930,11 @@ func (or *OrderPostgresInfra) FindByIDForUpdate(ctx context.Context, id string) 
 		}
 		return nil, fmt.Errorf("failed to fetch order: %w", err)
 	}
+
+	if deliveryZoneID.Valid {
+		order.DeliveryZoneID = &deliveryZoneID.String
+	}
+	order.InstallmentReleaseDelayDays = releaseDelayDays
 
 	// Récupérer les items de la commande
 	queryItem := `SELECT id, order_id, product_id, quantity, price_cents, subtotal_cents 
