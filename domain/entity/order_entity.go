@@ -30,6 +30,11 @@ const (
 	PaymentMethodMobileMoney    PaymentMethod = "mobile_money"
 	PaymentMethodCashOnDelivery PaymentMethod = "cash_on_delivery"
 )
+const (
+	MinInstallmentReleaseDelayDays     = 3
+	MaxInstallmentReleaseDelayDays     = 30
+	DefaultInstallmentReleaseDelayDays = 7
+)
 
 // Order représente une commande dans le système
 type Order struct {
